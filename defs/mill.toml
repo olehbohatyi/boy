@@ -1,0 +1,13 @@
+name = "mill"
+info = "Build tool for Scala and Java"
+from = "github"
+repo = "com-lihaoyi/mill"
+tags = "{version}"
+bins = ["mill"]
+site = "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/{version}"
+sums = "{file}.sha1"
+
+# Mill's bootstrap script: it downloads the Mill build a project asks for (and a JDK) into the user cache.
+[plat]
+macos-x86_64  = { file = "mill-dist-{version}-mill.sh", path = "mill" }
+macos-aarch64 = { file = "mill-dist-{version}-mill.sh", path = "mill" }
