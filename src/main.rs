@@ -7,6 +7,7 @@ mod list;
 mod lock;
 mod net;
 mod oracle;
+mod python;
 mod registry;
 mod remove;
 mod search;

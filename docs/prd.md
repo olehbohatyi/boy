@@ -69,8 +69,8 @@ All keys have four letters.
 |---|---|---|
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
 | `info` | no | One-line description, shown and searched by `boy s`. Every registry definition has one. |
-| `from` | yes | Source type. Selects the implementation that fetches it: `github` or `oracle`. |
-| `repo` | yes | Where the program lives in that source: for `github` the repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`. |
+| `from` | yes | Source type. Selects the implementation that fetches it: `github`, `oracle` or `python`. |
+| `repo` | yes | Where the program lives in that source: for `github` the repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `python` the Python series, for example `3.15`. |
 | `tags` | no | Release tag pattern. Default `v{version}`. |
 | `bins` | yes | Commands the package provides. Each gets a symlink in `bins/`. With several commands, each is found in the same folder as `path`. |
 | `sums` | no | Name of the checksum file in the release, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
@@ -125,7 +125,7 @@ boy 0.3.0 and older understand neither `{file}`, BSD lines nor a bare hash, and 
 
 ### 6.3 Sources
 
-`from` is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7) and `oracle` (section 7.1). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle` and say so when asked to install such a program.
+`from` is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7), `oracle` (section 7.1) and `python` (section 7.2). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program.
 
 ### 6.4 Per-program setup (planned)
 
@@ -182,6 +182,19 @@ For Oracle JDK, which is not published on GitHub. It needs no account and no tok
 - **Checksum:** as for `github`; Oracle publishes a bare hash beside each file, so `sums = "{file}.sha256"`.
 
 A new major version is a change to `repo` in the definition.
+
+### 7.2 The python Source
+
+For Python from python-build-standalone (`astral-sh/python-build-standalone`), whose releases are tagged by date, such as `20261201`, and hold every Python series. The Python version is only in the file names: `cpython-3.15.2+20261201-x86_64-apple-darwin-install_only.tar.gz`. `repo` is the Python series, for example `3.15`. `tags` is not used.
+
+- **Version:** boy's version is `<python>+<tag>`, for example `3.15.2+20261201`. It is a valid version for `boy i python@3.15.2+20261201` and appears in `boy l`.
+- **Latest version:** the tag comes from the `releases/latest` redirect, as for `github`. boy then downloads the release's `SHA256SUMS`, which lists every file, and finds the files that match the platform's `file` template (with `{version}` in place of the Python version and the tag). The highest patch of the series wins; pre-releases such as `3.16.0a2` are skipped.
+- **Download:** `https://github.com/astral-sh/python-build-standalone/releases/download/<tag>/<file>`. A pinned version exists if its file does.
+- **Checksum:** `sums = "SHA256SUMS"`.
+
+Each new date is a new version, even when the Python patch is the same. A virtual environment keeps the path of the interpreter it was made with, so it breaks when `boy u` removes that version; use `python3 -m venv` again, or a tool that manages its own interpreters.
+
+A new series (`3.16`) is a change to `repo` in the definition.
 
 ## 8. Version 1 Commands
 
@@ -250,7 +263,7 @@ The utilities themselves are not part of boy version 1.
 - Linux (v1.1) and Windows (later).
 - Building packages from source.
 - Dependency management between packages.
-- Sources other than `github` and `oracle`.
+- Sources other than `github`, `oracle` and `python`.
 - GitHub API access and tokens.
 - Guessing release files without a definition.
 - Checking whether a downloaded binary supports the running macOS version. Testing each program before adding it to the registry covers this for now.
