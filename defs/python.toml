@@ -1,0 +1,11 @@
+name = "python"
+info = "Python interpreter and pip (python-build-standalone)"
+from = "python"
+repo = "3.15"
+bins = ["python3", "python", "pip3", "pip"]
+sums = "SHA256SUMS"
+
+# `repo` is the Python series. Each release is a new version, `<python>+<date>`.
+[plat]
+macos-x86_64  = { file = "cpython-{version}-x86_64-apple-darwin-install_only.tar.gz", path = "python/bin/python3" }
+macos-aarch64 = { file = "cpython-{version}-aarch64-apple-darwin-install_only.tar.gz", path = "python/bin/python3" }
