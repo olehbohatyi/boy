@@ -1,0 +1,11 @@
+name = "ruff"
+info = "Fast Python linter and code formatter"
+from = "github"
+repo = "astral-sh/ruff"
+tags = "{version}"
+bins = ["ruff"]
+sums = "{file}.sha256"
+
+[plat]
+macos-x86_64  = { file = "ruff-x86_64-apple-darwin.tar.gz", path = "ruff-x86_64-apple-darwin/ruff" }
+macos-aarch64 = { file = "ruff-aarch64-apple-darwin.tar.gz", path = "ruff-aarch64-apple-darwin/ruff" }
