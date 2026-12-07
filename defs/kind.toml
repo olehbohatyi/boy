@@ -1,0 +1,10 @@
+name = "kind"
+info = "Run local Kubernetes clusters in Docker"
+from = "github"
+repo = "kubernetes-sigs/kind"
+bins = ["kind"]
+sums = "{file}.sha256sum"
+
+[plat]
+macos-x86_64  = { file = "kind-darwin-amd64", path = "kind" }
+macos-aarch64 = { file = "kind-darwin-arm64", path = "kind" }
