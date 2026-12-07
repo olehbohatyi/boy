@@ -1,0 +1,11 @@
+name = "helm"
+info = "Package manager for Kubernetes"
+from = "github"
+repo = "helm/helm"
+bins = ["helm"]
+site = "https://get.helm.sh"
+sums = "{file}.sha256sum"
+
+[plat]
+macos-x86_64  = { file = "helm-v{version}-darwin-amd64.tar.gz", path = "darwin-amd64/helm" }
+macos-aarch64 = { file = "helm-v{version}-darwin-arm64.tar.gz", path = "darwin-arm64/helm" }
