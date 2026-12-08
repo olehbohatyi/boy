@@ -7,9 +7,9 @@ curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | sh
 ```
 
 ```
-boy i <name>[@version]  install
+boy i <name>[@version]  insert
 boy r <name>            remove
-boy l                   list installed
+boy l                   listed
 boy s [query]           search
 boy u [name]            update
 ```
