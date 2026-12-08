@@ -23,9 +23,9 @@ const HELP: &str = concat!(
     "boy ",
     env!("CARGO_PKG_VERSION"),
     "\n\n",
-    "  i <name>[@version]  install\n",
+    "  i <name>[@version]  insert\n",
     "  r <name>            remove\n",
-    "  l                   list installed\n",
+    "  l                   listed\n",
     "  s [query]           search\n",
     "  u [name]            update\n",
 );
