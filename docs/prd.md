@@ -198,6 +198,8 @@ A new series (`3.16`) is a change to `repo` in the definition.
 
 ## 8. Version 1 Commands
 
+The help and the README name each command with a six-letter word, on purpose: `i` insert, `r` remove, `l` listed, `s` search, `u` update. The text below describes what they do, so it still says install and list.
+
 | Command | Behavior |
 |---|---|
 | `boy i <name>` | Install the latest version and record it in `lock.toml`. |
