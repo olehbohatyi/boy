@@ -1,0 +1,11 @@
+name = "ty"
+info = "Fast Python type checker and language server"
+from = "github"
+repo = "astral-sh/ty"
+tags = "{version}"
+bins = ["ty"]
+sums = "{file}.sha256"
+
+[plat]
+macos-x86_64  = { file = "ty-x86_64-apple-darwin.tar.gz", path = "ty-x86_64-apple-darwin/ty" }
+macos-aarch64 = { file = "ty-aarch64-apple-darwin.tar.gz", path = "ty-aarch64-apple-darwin/ty" }
