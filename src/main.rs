@@ -5,6 +5,7 @@ mod home;
 mod install;
 mod list;
 mod lock;
+mod macho;
 mod net;
 mod oracle;
 mod python;

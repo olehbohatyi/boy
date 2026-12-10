@@ -10,7 +10,7 @@ use crate::{github, oracle, python};
 pub enum Source {
     Github,
     Oracle,
-    Python,
+    PythonOrg,
 }
 
 impl Source {
@@ -22,9 +22,9 @@ impl Source {
                 oracle::check_major(&def.repo)?;
                 Ok(Self::Oracle)
             }
-            "python" => {
+            "pythonorg" => {
                 python::check_series(&def.repo)?;
-                Ok(Self::Python)
+                Ok(Self::PythonOrg)
             }
             other => bail!(
                 "`{}` uses source `{other}`, which this boy does not support",
@@ -41,8 +41,11 @@ impl Source {
                 let version = oracle::latest_version(&def.repo)?;
                 def.tag_pattern().tag(&version)
             }
-            // The version is not in the tag: it comes from the release's file names.
-            Self::Python => return python::latest(&def.repo, &def.current_plat()?.file),
+            // python.org has no tags; the version stands in for one.
+            Self::PythonOrg => {
+                let version = python::latest(&def.repo, &def.current_plat()?.file)?;
+                return Ok((version.clone(), version));
+            }
         };
         let version = def
             .tag_pattern()
@@ -61,7 +64,10 @@ impl Source {
     /// `file` is the release file name for this platform.
     pub fn pinned(self, def: &Def, version: &str, file: &str) -> Result<(String, String)> {
         let tag = match self {
-            Self::Python => python::tag_of(version, &def.repo)?,
+            Self::PythonOrg => {
+                python::check_version(version, &def.repo)?;
+                version.to_string()
+            }
             _ => def.tag_pattern().tag(version),
         };
         let (found, place) = match self {
@@ -73,7 +79,7 @@ impl Source {
                 let url = self.url(def, &tag, file);
                 (oracle::exists(&url)?, format!("not found: {url}"))
             }
-            Self::Python => {
+            Self::PythonOrg => {
                 let url = self.url(def, &tag, file);
                 (python::exists(&url)?, format!("not found: {url}"))
             }
@@ -97,7 +103,7 @@ impl Source {
                 None => github::download_url(&def.repo, tag, file),
             },
             Self::Oracle => oracle::download_url(&def.repo, file),
-            Self::Python => python::download_url(tag, file),
+            Self::PythonOrg => python::download_url(tag, file),
         }
     }
 }
@@ -118,7 +124,10 @@ mod tests {
     fn knows_its_sources() {
         assert_eq!(Source::of(&def("github", "a/b")).unwrap(), Source::Github);
         assert_eq!(Source::of(&def("oracle", "27")).unwrap(), Source::Oracle);
-        assert_eq!(Source::of(&def("python", "3.15")).unwrap(), Source::Python);
+        assert_eq!(
+            Source::of(&def("pythonorg", "3.15")).unwrap(),
+            Source::PythonOrg
+        );
         let err = Source::of(&def("ftp", "a")).unwrap_err().to_string();
         assert!(err.contains("does not support"), "{err}");
     }
@@ -133,7 +142,7 @@ mod tests {
     #[test]
     fn a_python_repo_must_be_a_python_series() {
         for bad in ["", "3", "3.15.2", "astral-sh/python-build-standalone"] {
-            assert!(Source::of(&def("python", bad)).is_err(), "{bad}");
+            assert!(Source::of(&def("pythonorg", bad)).is_err(), "{bad}");
         }
     }
 
@@ -159,8 +168,8 @@ mod tests {
             "https://download.oracle.com/java/27/archive/x.tar.gz"
         );
         assert_eq!(
-            Source::Python.url(&def("python", "3.15"), "20261201", "x.tar.gz"),
-            "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/x.tar.gz"
+            Source::PythonOrg.url(&def("pythonorg", "3.15"), "3.15.3", "x.pkg"),
+            "https://www.python.org/ftp/python/3.15.3/x.pkg"
         );
     }
 }

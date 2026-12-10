@@ -69,8 +69,8 @@ All keys have four letters.
 |---|---|---|
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
 | `info` | no | One-line description, shown and searched by `boy s`. Every registry definition has one. |
-| `from` | yes | Source type. Selects the implementation that fetches it: `github`, `oracle` or `python`. |
-| `repo` | yes | Where the program lives in that source: for `github` the repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `python` the Python series, for example `3.15`. |
+| `from` | yes | Source type. Selects the implementation that fetches it: `github`, `oracle` or `pythonorg`. |
+| `repo` | yes | Where the program lives in that source: for `github` the repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `pythonorg` the Python series, for example `3.15`. |
 | `tags` | no | Release tag pattern. Default `v{version}`. |
 | `bins` | yes | Commands the package provides. Each gets a symlink in `bins/`. With several commands, each is found in the same folder as `path`. |
 | `sums` | no | Name of the checksum file in the release, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
@@ -125,7 +125,7 @@ boy 0.3.0 and older understand neither `{file}`, BSD lines nor a bare hash, and 
 
 ### 6.3 Sources
 
-`from` is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7), `oracle` (section 7.1) and `python` (section 7.2). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program.
+`from` is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7), `oracle` (section 7.1) and `pythonorg` (section 7.2). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle`, and boy 0.7.1 and older do not support `pythonorg`; they say so when asked to install such a program. boy 0.7 had a `python` source (python-build-standalone), which `pythonorg` replaces.
 
 ### 6.4 Per-program setup (planned)
 
@@ -183,20 +183,27 @@ For Oracle JDK, which is not published on GitHub. It needs no account and no tok
 
 A new major version is a change to `repo` in the definition.
 
-### 7.2 The python Source
+### 7.2 The pythonorg Source
 
-For Python from python-build-standalone (`astral-sh/python-build-standalone`), whose releases are tagged by date, such as `20261201`, and hold every Python series. The Python version is only in the file names: `cpython-3.15.2+20261201-x86_64-apple-darwin-install_only.tar.gz`. `repo` is the Python series, for example `3.15`. `tags` is not used.
+For the official Python from python.org, as its macOS package: `python-3.15.3-macos11.pkg`, one universal file for Intel and Apple Silicon. `repo` is the Python series, for example `3.15`. `tags` and `sums` are not used. `path` is `bin/python3`.
 
-- **Version:** boy's version is `<python>+<tag>`, for example `3.15.2+20261201`. It is a valid version for `boy i python@3.15.2+20261201` and appears in `boy l`.
-- **Latest version:** the tag comes from the `releases/latest` redirect, as for `github`. boy then downloads the release's `SHA256SUMS`, which lists every file, and finds the files that match the platform's `file` template (with `{version}` in place of the Python version and the tag). The highest patch of the series wins; pre-releases such as `3.16.0a2` are skipped.
-- **Download:** `https://github.com/astral-sh/python-build-standalone/releases/download/<tag>/<file>`. A pinned version exists if its file does.
-- **Checksum:** `sums = "SHA256SUMS"`.
+- **Latest version:** `https://www.python.org/ftp/python/` lists a folder per version. boy takes the highest patch of the series whose folder holds the platform's file; a security release without a macOS package is skipped, and so are pre-releases.
+- **Download:** `https://www.python.org/ftp/python/<version>/<file>`. A pinned version exists if its file does.
+- **Check:** python.org publishes no checksum file for the package, so boy checks its signature with `pkgutil --check-signature`. It must be signed by the Python Software Foundation (team `BMM5U3QVKW`), otherwise boy refuses to install.
 
-Each new date is a new version, even when the Python patch is the same. A virtual environment keeps the path of the interpreter it was made with, so it breaks when `boy u` removes that version; use `python3 -m venv` again, or a tool that manages its own interpreters.
+The package is made to be installed into `/Library/Frameworks`. boy does not run its installer. It makes the framework work from the boy home instead:
+
+1. Unpack with `pkgutil --expand-full` and keep only the framework's `Versions/<series>/` folder as the package.
+2. In every Mach-O file, rewrite the library paths that start with `/Library/Frameworks/Python.framework/Versions/<series>/` to `@loader_path/...`. boy does this itself: `install_name_tool` belongs to the Command Line Tools.
+3. Re-sign each changed file locally with `codesign --sign -`. The Python Software Foundation's signature on those files is lost; the check above happens before.
+4. Add `sitecustomize.py`, which points `SSL_CERT_FILE` at the macOS certificates (`/etc/ssl/cert.pem`) unless it is already set.
+5. Install the bundled pip with `ensurepip`, write `pip` and `pip3` as small scripts that run the `python3` beside them, and add `python`.
+
+`pkgutil` and `codesign` are part of macOS.
+
+A virtual environment keeps the path of the interpreter it was made with, so it breaks when `boy u` removes that version; use `python3 -m venv` again, or a tool that manages its own interpreters.
 
 A new series (`3.16`) is a change to `repo` in the definition.
-
-**TODO: move to the python.org builds.** Take the macOS package (`https://www.python.org/ftp/python/<version>/python-<version>-macos11.pkg`) instead of python-build-standalone. Not built yet. It has absolute paths into `/Library/Frameworks`, so boy would have to unpack it with `pkgutil --expand-full`, rewrite those paths to relative ones without `install_name_tool` (boy needs no Command Line Tools), re-sign the changed files, point Python at the system certificates and fix the `pip` scripts. A trial on a copy of an installed 3.14 ran after the paths were rewritten; the 3.15 package itself has not been tried.
 
 ## 8. Version 1 Commands
 
@@ -267,7 +274,7 @@ The utilities themselves are not part of boy version 1.
 - Linux (v1.1) and Windows (later).
 - Building packages from source.
 - Dependency management between packages.
-- Sources other than `github`, `oracle` and `python`.
+- Sources other than `github`, `oracle` and `pythonorg`.
 - GitHub API access and tokens.
 - Guessing release files without a definition.
 - Checking whether a downloaded binary supports the running macOS version. Testing each program before adding it to the registry covers this for now.

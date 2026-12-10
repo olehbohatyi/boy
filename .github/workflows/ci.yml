@@ -67,6 +67,26 @@ jobs:
             grep -q "not available for this system" "$RUNNER_TEMP/err"
             [ -z "$(ls -A "$home/bins")" ] && [ -z "$(ls -A "$home/pkgs")" ] && [ ! -e "$home/lock.toml" ]
           fi
+      - name: Python from python.org installs and runs from the boy home
+        run: |
+          home="$RUNNER_TEMP/python-home"
+          mkdir -p "$home/defs"
+          cat > "$home/defs/python.toml" <<'EOF'
+          name = "python"
+          from = "pythonorg"
+          repo = "3.15"
+          bins = ["python3", "python", "pip3", "pip"]
+          [plat]
+          macos-x86_64  = { file = "python-{version}-macos11.pkg", path = "bin/python3" }
+          macos-aarch64 = { file = "python-{version}-macos11.pkg", path = "bin/python3" }
+          EOF
+          BOY_HOME="$home" target/${{ matrix.target }}/release/boy i python
+          mv "$home" "$home-moved"
+          "$home-moved/bins/python" -c 'import sys, ssl, sqlite3, tkinter; print(sys.version, sys.prefix)'
+          "$home-moved/bins/python3" -c 'import urllib.request; urllib.request.urlopen("https://www.python.org", timeout=60)'
+          "$home-moved/bins/python3" -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" --version
+          "$home-moved/bins/pip" --version
       - uses: actions/upload-artifact@v4
         with:
           name: boy-${{ matrix.target }}

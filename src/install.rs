@@ -9,6 +9,7 @@ use crate::defs::{self, Def};
 use crate::home::Home;
 use crate::lock::{Entry, Lock};
 use crate::net;
+use crate::python;
 use crate::registry;
 use crate::source::Source;
 use crate::sums;
@@ -81,12 +82,20 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
     let plat = def.current_plat()?;
     let file = defs::expand(&plat.file, version);
     let exe = safe_relative(&defs::expand(&plat.path, version))?;
-    let kind = Kind::of(&file);
+    let kind = match source {
+        Source::PythonOrg => Kind::PythonPkg,
+        _ => Kind::of(&file),
+    };
 
     // Download into temp/, then move into place, so pkgs/ never holds a half file.
     let part = home.temp().join(format!("{name}-{version}.part"));
-    let fetched = net::download(&source.url(def, tag, &file), &part)
-        .and_then(|()| check_sums(home, def, source, tag, version, &file, &part));
+    let fetched = net::download(&source.url(def, tag, &file), &part).and_then(|()| {
+        // python.org has no checksum file; the package's signature is checked instead.
+        match kind {
+            Kind::PythonPkg => Ok(()),
+            _ => check_sums(home, def, source, tag, version, &file, &part),
+        }
+    });
     if let Err(e) = fetched {
         let _ = std::fs::remove_file(&part);
         return Err(e);
@@ -94,7 +103,7 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
 
     // Unpack into a staging folder in temp/, then move it into pkgs/ in one step.
     let stage = home.temp().join(format!("{name}-{version}.d"));
-    let staged = stage_release(&part, kind, &stage, &exe, &def.bins, &file);
+    let staged = stage_release(&part, kind, version, &stage, &exe, &def.bins, &file);
     let _ = std::fs::remove_file(&part);
     if let Err(e) = staged {
         let _ = std::fs::remove_dir_all(&stage);
@@ -151,6 +160,7 @@ fn drop_old_version(home: &Home, name: &str, old: &Entry, new_bins: &[String]) {
 fn stage_release(
     part: &Path,
     kind: Kind,
+    version: &str,
     stage: &Path,
     exe: &Path,
     bins: &[String],
@@ -159,13 +169,18 @@ fn stage_release(
     if stage.exists() {
         std::fs::remove_dir_all(stage)?;
     }
-    std::fs::create_dir_all(stage)?;
-    if kind == Kind::Bare {
-        let dest = stage.join(exe);
-        std::fs::create_dir_all(dest.parent().expect("inside stage"))?;
-        std::fs::copy(part, &dest)?;
-    } else {
-        archive::extract(part, kind, stage)?;
+    match kind {
+        Kind::Bare => {
+            let dest = stage.join(exe);
+            std::fs::create_dir_all(dest.parent().expect("inside stage"))?;
+            std::fs::copy(part, &dest)?;
+        }
+        // The package's framework folder becomes the stage folder itself.
+        Kind::PythonPkg => python::unpack(part, version, stage)?,
+        _ => {
+            std::fs::create_dir_all(stage)?;
+            archive::extract(part, kind, stage)?;
+        }
     }
     let root = stage.canonicalize()?;
     for bin in bins {
@@ -472,8 +487,8 @@ mod tests {
 
         let stage = dir.path().join("stage");
         let bins = vec!["jq".to_string()];
-        let err =
-            stage_release(&tarball, Kind::TarGz, &stage, Path::new("jq"), &bins, "f").unwrap_err();
+        let exe = Path::new("jq");
+        let err = stage_release(&tarball, Kind::TarGz, "1", &stage, exe, &bins, "f").unwrap_err();
         assert!(err.to_string().contains("outside"), "{err}");
     }
 
