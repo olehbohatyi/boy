@@ -196,6 +196,8 @@ Each new date is a new version, even when the Python patch is the same. A virtua
 
 A new series (`3.16`) is a change to `repo` in the definition.
 
+**TODO: move to the python.org builds.** Take the macOS package (`https://www.python.org/ftp/python/<version>/python-<version>-macos11.pkg`) instead of python-build-standalone. Not built yet. It has absolute paths into `/Library/Frameworks`, so boy would have to unpack it with `pkgutil --expand-full`, rewrite those paths to relative ones without `install_name_tool` (boy needs no Command Line Tools), re-sign the changed files, point Python at the system certificates and fix the `pip` scripts. A trial on a copy of an installed 3.14 ran after the paths were rewritten; the 3.15 package itself has not been tried.
+
 ## 8. Version 1 Commands
 
 The help and the README name each command with a six-letter word, on purpose: `i` insert, `r` remove, `l` listed, `s` search, `u` update. The text below describes what they do, so it still says install and list.
