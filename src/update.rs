@@ -9,6 +9,7 @@ use crate::defs::Def;
 use crate::home::Home;
 use crate::install;
 use crate::lock::Lock;
+use crate::net;
 use crate::registry;
 use crate::source::Source;
 
@@ -29,12 +30,14 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     // 1. Refresh the registry. Offline, the local copy still lets boy check versions.
     eprintln!("updating the registry");
     if let Err(e) = registry::refresh(home) {
-        eprintln!("warning: {e:#}; using the local copy");
+        eprintln!("warning: {e:#} (using the local copy)");
     }
 
     // 2. Upgrade. `boy u` skips pinned packages; `boy u <name>` updates and unpins.
     let mut updated = Vec::new();
     let mut failed = Vec::new();
+    // Not checked at all, because the network did not answer.
+    let mut unchecked = Vec::new();
     for (name, entry) in &lock.pkgs {
         let wanted = match only {
             Some(only) => only == name,
@@ -46,16 +49,16 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
         match upgrade(home, name, &entry.version, entry.pinned) {
             Ok(Some(new)) => updated.push(format!("{name} {} -> {new}", entry.version)),
             Ok(None) => {}
+            // The retries already said which host is down; say it once, not per program.
+            Err(e) if net::unreachable_host(&e).is_some() => unchecked.push(name.clone()),
             Err(e) => {
                 eprintln!("warning: cannot update {name}: {e:#}");
                 failed.push(name.clone());
             }
         }
     }
-    if updated.is_empty() {
-        println!("everything is up to date");
-    } else {
-        println!("updated: {}", updated.join(", "));
+    if let Some(line) = status(&updated, &failed, &unchecked) {
+        println!("{line}");
     }
 
     // 3. Clear old versions, including ones kept by an earlier `n`.
@@ -70,10 +73,37 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
         }
     }
 
-    if !failed.is_empty() {
-        bail!("could not update {}", failed.join(", "));
+    if let Some(problem) = problem(&failed, &unchecked) {
+        bail!("{problem}");
     }
     Ok(())
+}
+
+/// What `boy u` says about the upgrade step: nothing when some programs could not be
+/// checked, because then it cannot tell that everything is up to date.
+fn status(updated: &[String], failed: &[String], unchecked: &[String]) -> Option<String> {
+    if !updated.is_empty() {
+        Some(format!("updated: {}", updated.join(", ")))
+    } else if failed.is_empty() && unchecked.is_empty() {
+        Some("everything is up to date".to_string())
+    } else {
+        None
+    }
+}
+
+/// The error that ends `boy u` when something could not be done.
+fn problem(failed: &[String], unchecked: &[String]) -> Option<String> {
+    let mut parts = Vec::new();
+    if !failed.is_empty() {
+        parts.push(format!("could not update {}", failed.join(", ")));
+    }
+    if !unchecked.is_empty() {
+        parts.push(format!(
+            "could not check {}; check the internet connection and run `boy u` again",
+            unchecked.join(", ")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// Install the latest release next to the current one and switch to it.
@@ -149,6 +179,44 @@ fn ask(question: &str, input: &mut impl BufRead) -> bool {
 mod tests {
     use super::*;
     use crate::lock::Entry;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn up_to_date_is_said_only_when_everything_was_checked() {
+        let none = names(&[]);
+        let some = names(&["jq"]);
+        assert_eq!(
+            status(&none, &none, &none).as_deref(),
+            Some("everything is up to date")
+        );
+        assert_eq!(
+            status(&names(&["jq 1 -> 2"]), &none, &some).as_deref(),
+            Some("updated: jq 1 -> 2")
+        );
+        // Offline: nothing was checked, so nothing is claimed.
+        assert_eq!(status(&none, &none, &some), None);
+        assert_eq!(status(&none, &some, &none), None);
+    }
+
+    #[test]
+    fn the_final_error_names_what_failed_and_what_to_check() {
+        let none = names(&[]);
+        assert_eq!(problem(&none, &none), None);
+        assert_eq!(
+            problem(&names(&["a"]), &none).as_deref(),
+            Some("could not update a")
+        );
+        let offline = problem(&none, &names(&["a", "b"])).unwrap();
+        assert!(offline.starts_with("could not check a, b; check the internet connection"));
+        assert!(
+            problem(&names(&["x"]), &names(&["a"]))
+                .unwrap()
+                .contains("; could not check a")
+        );
+    }
 
     #[test]
     fn answers() {

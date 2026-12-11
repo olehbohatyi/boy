@@ -2,15 +2,12 @@
 
 use anyhow::{Context, Result};
 
-use crate::net::agent;
+use crate::net::{self, agent};
 
 /// The latest release tag, read from the `releases/latest` redirect.
 pub fn latest_tag(repo: &str) -> Result<String> {
     let url = format!("https://github.com/{repo}/releases/latest");
-    let resp = agent(0)
-        .get(&url)
-        .call()
-        .with_context(|| format!("cannot reach {url}"))?;
+    let resp = net::send(&url, || Ok(agent(0).get(&url).call()?))?;
     let location = resp
         .headers()
         .get("location")
@@ -23,11 +20,11 @@ pub fn latest_tag(repo: &str) -> Result<String> {
 /// Whether the repository has a release with this tag (its public release page exists).
 pub fn tag_exists(repo: &str, tag: &str) -> Result<bool> {
     let url = format!("https://github.com/{repo}/releases/tag/{tag}");
-    match agent(0).head(&url).call() {
+    net::send(&url, || match agent(0).head(&url).call() {
         Ok(resp) => Ok(resp.status().is_success()),
         Err(ureq::Error::StatusCode(404)) => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("cannot reach {url}")),
-    }
+        Err(e) => Err(e.into()),
+    })
 }
 
 fn tag_from_location(location: &str) -> Option<String> {

@@ -171,6 +171,8 @@ boy uses no GitHub API and no tokens. It only follows public links.
 
 All requests, redirects included, must be `https`.
 
+**When the network fails:** a failure that may pass (no connection, a timeout, a busy server answering 5xx or 429) is tried again four times, after 1, 2, 4 and 8 seconds, and boy says so on each try. A missing file (404) or a refusal is not tried again. If the host still does not answer, boy stops with one line that names it and says to check the internet connection, and does not ask that host again in the same run. Nothing is changed on a failed request.
+
 Because none of this goes through the API, there is no rate limit to worry about, however many packages are installed.
 
 ### 7.1 The oracle Source
@@ -235,7 +237,7 @@ updated: jq 1.7.1 -> 1.8.2, just 1.58.0 -> 1.59.0
 remove old versions (jq 1.7.1, just 1.58.0)? [Y/n]
 ```
 
-Answering `n` keeps the old versions, and the next `boy u` asks again. An empty answer means yes; no answer at all (closed input, for example in a script) keeps them. With nothing newer, boy prints `everything is up to date`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error.
+Answering `n` keeps the old versions, and the next `boy u` asks again. An empty answer means yes; no answer at all (closed input, for example in a script) keeps them. With nothing newer, boy prints `everything is up to date`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, the programs that could not be checked are named in one line, `boy u` does not say that everything is up to date, and it exits with an error.
 
 ## 9. Install and Self-Update
 
