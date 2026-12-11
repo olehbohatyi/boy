@@ -227,11 +227,6 @@ pub fn download(url: &str, dest: &Path) -> Result<()> {
         file.flush()
             .map_err(|e| Failure::local(e, format!("cannot write {}", dest.display())))
     })
-    .map_err(|e| match unreachable_host(&e) {
-        // Already says what to check; the link would only add noise.
-        Some(_) => e,
-        None => e.context(format!("cannot download {url}")),
-    })
 }
 
 /// A writer that notes when the failure is on this computer, not on the network.
@@ -261,6 +256,23 @@ mod tests {
     fn refuses_plain_http() {
         let err = text("http://127.0.0.1:1/x").unwrap_err();
         assert!(format!("{err:#}").contains("https"), "{err:#}");
+    }
+
+    /// The error already names the link; a download must not wrap it in another line.
+    #[test]
+    fn a_failed_download_says_what_failed_without_a_wrapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = download("http://127.0.0.1:1/file", &dir.path().join("f")).unwrap_err();
+        assert!(err.chain().count() == 1, "{err:#}");
+        assert_eq!(
+            send_not_found("https://site.invalid/f").to_string(),
+            "not found: https://site.invalid/f"
+        );
+    }
+
+    /// The error of a request the server answers with 404.
+    fn send_not_found(url: &str) -> anyhow::Error {
+        attempt::<()>(url, &WAITS, |_| {}, || status(404).map_or(Ok(()), Err)).unwrap_err()
     }
 
     /// Run `attempt` with failures from `fail`, recording the calls and the waits.
