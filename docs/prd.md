@@ -202,7 +202,7 @@ A new series (`3.16`) is a change to `repo` in the definition.
 
 ## 8. Version 1 Commands
 
-The help and the README name each command with a six-letter word, on purpose: `i` insert, `r` remove, `l` listed, `s` search, `u` update. The text below describes what they do, so it still says install and list.
+The help and the README name each command with a six-letter word, on purpose: `i` insert, `r` remove, `l` listed, `s` search, `u` update. boy's messages use the same words (`inserted`, `nothing inserted`); the text below still says install and list where it describes what happens.
 
 | Command | Behavior |
 |---|---|
@@ -214,7 +214,7 @@ The help and the README name each command with a six-letter word, on purpose: `i
 | `boy u` | Refresh the registry, update every package that is not pinned, then clean up. |
 | `boy u <name>` | Update one package. This also unpins it. |
 
-`boy l` prints one line per package, sorted by name, in aligned columns; pinned packages are marked. With nothing installed it prints `nothing installed`.
+`boy l` prints one line per package, sorted by name, in aligned columns; pinned packages are marked. With nothing installed it prints `nothing inserted`.
 
 ```
 hyperfine  2.0.0
@@ -226,7 +226,7 @@ just       1.59.0
 
 ```
 hyperfine  Command-line benchmarking tool
-jq         Command-line JSON processor      installed 1.8.2
+jq         Command-line JSON processor      inserted 1.8.2
 just       Command runner for project tasks
 ```
 

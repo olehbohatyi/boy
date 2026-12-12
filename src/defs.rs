@@ -490,8 +490,8 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "jdk").unwrap();
         assert_eq!(
-            crate::source::Source::of(&def).unwrap(),
-            crate::source::Source::Oracle
+            crate::from::Source::of(&def).unwrap(),
+            crate::from::Source::Oracle
         );
         assert_eq!(def.tag_pattern().tag("27.0.1.1"), "27.0.1.1");
         assert_eq!(def.sums.as_deref(), Some("{file}.sha256"));

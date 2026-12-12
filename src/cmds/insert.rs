@@ -1,20 +1,20 @@
-//! `boy i <name>`.
+//! `boy i <name>`: insert a program.
 
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::archive::{self, Kind};
 use crate::defs::{self, Def};
+use crate::from::Source;
 use crate::home::Home;
+use crate::http;
 use crate::lock::{Entry, Lock};
-use crate::net;
-use crate::registry;
-use crate::source::Source;
+use crate::pack::{self, Kind};
 use crate::sums;
+use crate::sync;
 
 /// Install the latest release of `name`, or with `pin` that exact version, pinned.
-pub fn install(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
+pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
     if let Some(version) = pin {
         defs::check_version(version)?;
     }
@@ -24,7 +24,7 @@ pub fn install(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
         Some(def) => def,
         None => {
             eprintln!("updating the registry");
-            registry::refresh(home)?;
+            sync::refresh(home)?;
             Def::load(&home.defs(), name)?
         }
     };
@@ -39,7 +39,7 @@ pub fn install(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
         match pin {
             Some(version) if version == entry.version => {
                 if entry.pinned {
-                    println!("{name} {version} is already installed and pinned");
+                    println!("{name} {version} is already inserted and pinned");
                 } else {
                     entry.pinned = true;
                     lock.save(&home.lock())?;
@@ -49,7 +49,7 @@ pub fn install(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
             }
             Some(_) => previous = Some(entry.clone()),
             None => {
-                println!("{name} {} is already installed", entry.version);
+                println!("{name} {} is already inserted", entry.version);
                 return Ok(());
             }
         }
@@ -68,7 +68,7 @@ pub fn install(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
             drop_old_version(home, name, &old, &def.bins);
             println!("switched {name} {} -> {version}{pinned}", old.version);
         }
-        None => println!("installed {name} {version}{pinned}"),
+        None => println!("inserted {name} {version}{pinned}"),
     }
     Ok(())
 }
@@ -85,7 +85,7 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
 
     // Download into temp/, then move into place, so pkgs/ never holds a half file.
     let part = home.temp().join(format!("{name}-{version}.part"));
-    let fetched = net::download(&source.url(def, tag, &file), &part)
+    let fetched = http::download(&source.url(def, tag, &file), &part)
         .and_then(|()| check_sums(home, def, source, tag, version, &file, &part));
     if let Err(e) = fetched {
         let _ = std::fs::remove_file(&part);
@@ -165,7 +165,7 @@ fn stage_release(
         std::fs::create_dir_all(dest.parent().expect("inside stage"))?;
         std::fs::copy(part, &dest)?;
     } else {
-        archive::extract(part, kind, stage)?;
+        pack::extract(part, kind, stage)?;
     }
     let root = stage.canonicalize()?;
     for bin in bins {
@@ -195,14 +195,14 @@ fn check_sums(
 ) -> Result<()> {
     let Some(sums) = &def.sums else {
         eprintln!(
-            "warning: `{}` has no checksum file; installing unverified",
+            "warning: `{}` has no checksum file; inserting unverified",
             def.name
         );
         return Ok(());
     };
     let (sums_file, per_file) = sums_name(sums, version, file);
     let sums_path = home.temp().join(format!("{}-{version}.sums", def.name));
-    net::download(&source.url(def, tag, &sums_file), &sums_path)?;
+    http::download(&source.url(def, tag, &sums_file), &sums_path)?;
     let text = std::fs::read_to_string(&sums_path);
     let _ = std::fs::remove_file(&sums_path);
     let text = text.with_context(|| format!("cannot read `{sums_file}`"))?;
@@ -276,7 +276,7 @@ mod tests {
         );
         std::fs::write(home.defs().join("only.toml"), def).unwrap();
 
-        let err = install(&home, "only", None).unwrap_err().to_string();
+        let err = insert(&home, "only", None).unwrap_err().to_string();
         assert!(err.contains("not available for this system"), "{err}");
         assert!(
             err.ends_with(&format!("it has releases for {other}")),
@@ -338,10 +338,10 @@ mod tests {
     /// Hits the network; run with `cargo test -- --ignored`.
     #[test]
     #[ignore]
-    fn installs_on_a_clean_home_by_fetching_the_registry() {
+    fn inserts_on_a_clean_home_by_fetching_the_registry() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path());
-        install(&home, "jq", None).unwrap();
+        insert(&home, "jq", None).unwrap();
         assert!(home.defs().join("jq.toml").exists());
         assert!(home.bins().join("jq").exists());
         assert!(Lock::load(&home.lock()).unwrap().pkgs.contains_key("jq"));
@@ -351,14 +351,14 @@ mod tests {
     /// A real `.tar.xz` release, with `runtime/` kept next to the binary.
     #[test]
     #[ignore]
-    fn installs_helix_from_tar_xz_with_its_runtime() {
+    fn inserts_helix_from_tar_xz_with_its_runtime() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path());
         home.ensure().unwrap();
         let repo_defs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         std::fs::copy(repo_defs.join("helix.toml"), home.defs().join("helix.toml")).unwrap();
 
-        install(&home, "helix", Some("25.07.1")).unwrap();
+        insert(&home, "helix", Some("25.07.1")).unwrap();
 
         let link = home.bins().join("hx");
         let target = std::fs::read_link(&link).unwrap();
@@ -372,16 +372,16 @@ mod tests {
     /// Hits the network; run with `cargo test -- --ignored`.
     #[test]
     #[ignore]
-    fn installs_and_pins_a_given_version() {
+    fn inserts_and_pins_a_given_version() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path());
-        install(&home, "jq", Some("1.7.1")).unwrap();
+        insert(&home, "jq", Some("1.7.1")).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["jq"].clone();
         assert_eq!((entry.version.as_str(), entry.pinned), ("1.7.1", true));
         assert!(home.pkgs().join("jq").join("1.7.1").join("jq").exists());
 
         // Another version switches to it and drops the old one.
-        install(&home, "jq", Some("1.8.2")).unwrap();
+        insert(&home, "jq", Some("1.8.2")).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["jq"].clone();
         assert_eq!((entry.version.as_str(), entry.pinned), ("1.8.2", true));
         assert!(!home.pkgs().join("jq").join("1.7.1").exists());
@@ -391,7 +391,7 @@ mod tests {
         );
 
         // A missing version is explained and changes nothing.
-        let err = install(&home, "jq", Some("0.0.0")).unwrap_err();
+        let err = insert(&home, "jq", Some("0.0.0")).unwrap_err();
         assert!(err.to_string().contains("no release 0.0.0"), "{err}");
         assert_eq!(
             Lock::load(&home.lock()).unwrap().pkgs["jq"].version,

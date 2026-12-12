@@ -19,14 +19,16 @@ cargo test -- --ignored   # tests that hit the network
 - `src/main.rs`: command dispatch (`i`, `r`, `l`, `s`, `u`).
 - `src/home.rs`: the boy home (`BOY_HOME`, else found from the boy binary, else `~/.boy`) and its folders `bins/`, `pkgs/`, `defs/`, `temp/`, `lock.toml`.
 - `src/defs.rs`: program definitions (`defs/<name>.toml`), tag patterns, platform keys.
-- `src/source.rs`: dispatch on a definition's `from`; `src/net.rs`: shared HTTP.
-- `src/github.rs`: the `github` source. Public release links only.
-- `src/oracle.rs`: the `oracle` source (Oracle JDK).
-- `src/python.rs`: the `python` source (python-build-standalone; the version is `<python>+<date tag>`).
+- `src/lock.rs`: `lock.toml`.
+- `src/from.rs`: dispatch on a definition's `from`; `src/from/`: one module per source.
+  - `github.rs`: public release links only.
+  - `oracle.rs`: Oracle JDK.
+  - `python.rs`: python-build-standalone; the version is `<python>+<date tag>`.
+- `src/http.rs`: shared HTTP.
 - `src/sums.rs`: checks against a release's checksum file (SHA-256; SHA-1 for per-file `.sha1`).
-- `src/archive.rs`: unpacking `.tar.gz`, `.tar.xz` and `.zip`.
-- `src/registry.rs`: the local registry copy, refreshed from this repository's archive by direct link.
-- `src/install.rs`, `src/list.rs`, `src/remove.rs`, `src/search.rs`, `src/update.rs`: commands.
+- `src/pack.rs`: unpacking `.tar.gz`, `.tar.xz` and `.zip`.
+- `src/sync.rs`: the local registry copy, refreshed from this repository's archive by direct link.
+- `src/cmds.rs`, `src/cmds/`: the commands `insert`, `listed`, `remove`, `search`, `update`.
 - `defs/`: the registry, one TOML file per program.
 - `install.sh`: the first install (POSIX sh), served raw from `main`; it is the only place that may touch a shell startup file, and only after the user says yes.
 
@@ -38,6 +40,7 @@ cargo test -- --ignored   # tests that hit the network
 - **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved.
 - **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `name`, `info`, `from`, `repo`, `tags`, `sums`, `plat`, `file`, `path`). Unknown keys in a definition are an error.
 - **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing.
+- **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, six in `src/from/` and `src/cmds/`.
 - Unit tests live next to the code (`#[cfg(test)]`); tests that need the network are `#[ignore]`. A bug fix comes with a test.
 - Error messages are lowercase, start without `error:` (main adds `boy:`), and say what to check.
 

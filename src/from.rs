@@ -4,7 +4,9 @@
 use anyhow::{Context, Result, bail};
 
 use crate::defs::{self, Def};
-use crate::{github, oracle, python};
+mod github;
+mod oracle;
+mod python;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Source {

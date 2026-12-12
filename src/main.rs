@@ -1,23 +1,18 @@
-mod archive;
+mod cmds;
 mod defs;
-mod github;
+mod from;
 mod home;
-mod install;
-mod list;
+mod http;
 mod lock;
-mod net;
-mod oracle;
-mod python;
-mod registry;
-mod remove;
-mod search;
-mod source;
+mod pack;
 mod sums;
-mod update;
+mod sync;
 
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
+
+use cmds::{insert, listed, remove, search, update};
 
 const HELP: &str = concat!(
     "boy ",
@@ -58,11 +53,11 @@ fn run(cmd: &str, args: &[&str]) -> Result<()> {
     let home = home::Home::discover()?;
     match (cmd, args) {
         ("i", [arg]) => match arg.split_once('@') {
-            Some((name, version)) => install::install(&home, name, Some(version)),
-            None => install::install(&home, arg, None),
+            Some((name, version)) => insert::insert(&home, name, Some(version)),
+            None => insert::insert(&home, arg, None),
         },
         ("i", _) => bail!("usage: boy i <name>[@version]"),
-        ("l", []) => list::list(&home),
+        ("l", []) => listed::listed(&home),
         ("l", _) => bail!("usage: boy l"),
         ("r", [name]) => remove::remove(&home, name),
         ("r", _) => bail!("usage: boy r <name>"),
