@@ -164,6 +164,11 @@ fn stage_release(
         let dest = stage.join(exe);
         std::fs::create_dir_all(dest.parent().expect("inside stage"))?;
         std::fs::copy(part, &dest)?;
+        // Run under another name the file would not know what it is.
+        let own = |bin: &String| exe.file_name() == Some(bin.as_ref());
+        if bins.len() > 1 && !bins.iter().any(own) {
+            bail!("`{}` is none of the `bins` (check `path`)", exe.display());
+        }
         // One file for several commands: it tells them apart by the name it is run as.
         for bin in bins {
             let other = stage.join(bin_path(exe, bin, bins.len()));
@@ -270,7 +275,18 @@ fn link(target: &Path, link: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A definition without this system's platform stops before any network or change.
+    #[test]
+    fn a_bare_binary_saved_under_none_of_its_commands_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("part");
+        std::fs::write(&part, "#!/bin/sh\n").unwrap();
+        let stage = dir.path().join("stage");
+        let bins = ["rustup", "cargo"].map(String::from);
+        let err = stage_release(&part, Kind::Bare, &stage, Path::new("foo"), &bins, "f");
+        let err = err.unwrap_err().to_string();
+        assert!(err.contains("check `path`"), "{err}");
+    }
+
     #[test]
     fn a_bare_binary_answers_to_every_command() {
         let dir = tempfile::tempdir().unwrap();
@@ -286,6 +302,7 @@ mod tests {
         }
     }
 
+    /// A definition without this system's platform stops before any network or change.
     #[test]
     fn a_program_without_this_platform_is_refused_and_nothing_changes() {
         let dir = tempfile::tempdir().unwrap();
