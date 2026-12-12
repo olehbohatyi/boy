@@ -24,6 +24,7 @@ cargo test -- --ignored   # tests that hit the network
   - `github.rs`: public release links only.
   - `oracle.rs`: Oracle JDK.
   - `python.rs`: python-build-standalone; the version is `<python>+<date tag>`.
+  - `rustup.rs`: `rustup-init` from static.rust-lang.org, run as `rustup`, `cargo`, `rustc`...
 - `src/http.rs`: shared HTTP.
 - `src/sums.rs`: checks against a release's checksum file (SHA-256; SHA-1 for per-file `.sha1`).
 - `src/pack.rs`: unpacking `.tar.gz`, `.tar.xz` and `.zip`.

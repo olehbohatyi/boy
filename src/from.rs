@@ -7,12 +7,14 @@ use crate::defs::{self, Def};
 mod github;
 mod oracle;
 mod python;
+mod rustup;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Source {
     Github,
     Oracle,
     Python,
+    Rustup,
 }
 
 impl Source {
@@ -27,6 +29,10 @@ impl Source {
             "python" => {
                 python::check_series(&def.repo)?;
                 Ok(Self::Python)
+            }
+            "rustup" => {
+                rustup::check_channel(&def.repo)?;
+                Ok(Self::Rustup)
             }
             other => bail!(
                 "`{}` uses source `{other}`, which this boy does not support",
@@ -45,6 +51,11 @@ impl Source {
             }
             // The version is not in the tag: it comes from the release's file names.
             Self::Python => return python::latest(&def.repo, &def.current_plat()?.file),
+            // rustup has no tags: the version is the whole name of a release.
+            Self::Rustup => {
+                let version = rustup::latest_version()?;
+                return Ok((version.clone(), version));
+            }
         };
         let version = def
             .tag_pattern()
@@ -64,6 +75,7 @@ impl Source {
     pub fn pinned(self, def: &Def, version: &str, file: &str) -> Result<(String, String)> {
         let tag = match self {
             Self::Python => python::tag_of(version, &def.repo)?,
+            Self::Rustup => version.to_string(),
             _ => def.tag_pattern().tag(version),
         };
         let (found, place) = match self {
@@ -78,6 +90,10 @@ impl Source {
             Self::Python => {
                 let url = self.url(def, &tag, file);
                 (python::exists(&url)?, format!("not found: {url}"))
+            }
+            Self::Rustup => {
+                let url = self.url(def, &tag, file);
+                (rustup::exists(&url)?, format!("not found: {url}"))
             }
         };
         if !found {
@@ -100,6 +116,7 @@ impl Source {
             },
             Self::Oracle => oracle::download_url(&def.repo, file),
             Self::Python => python::download_url(tag, file),
+            Self::Rustup => rustup::download_url(tag, file),
         }
     }
 }

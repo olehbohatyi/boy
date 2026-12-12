@@ -69,8 +69,8 @@ All keys have four letters.
 |---|---|---|
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
 | `info` | no | One-line description, shown and searched by `boy s`. Every registry definition has one. |
-| `from` | yes | Source type. Selects the implementation that fetches it: `github`, `oracle` or `python`. |
-| `repo` | yes | Where the program lives in that source: for `github` the repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `python` the Python series, for example `3.15`. |
+| `from` | yes | Source type. Selects the implementation that fetches it: `github`, `oracle`, `python` or `rustup`. |
+| `repo` | yes | Where the program lives in that source: for `github` the repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `python` the Python series, for example `3.15`; for `rustup` the channel, `stable`. |
 | `tags` | no | Release tag pattern. Default `v{version}`. |
 | `bins` | yes | Commands the package provides. Each gets a symlink in `bins/`. With several commands, each is found in the same folder as `path`. |
 | `sums` | no | Name of the checksum file in the release, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
@@ -110,6 +110,8 @@ macos-aarch64 = { file = "hyperfine-v{version}-aarch64-apple-darwin.tar.gz", pat
 
 Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, and bare binaries.
 
+A bare binary with several `bins` is one program under several names: boy saves it as `path` and makes the other names links to it inside the package. `path` must then end in one of the `bins`.
+
 Checksums are SHA-256 (for the one exception see below). The `sums` file may use either line style, and lines for other files or other algorithms are ignored:
 
 - `<hash>  <file>`, as written by `sha256sum`;
@@ -125,7 +127,7 @@ boy 0.3.0 and older understand neither `{file}`, BSD lines nor a bare hash, and 
 
 ### 6.3 Sources
 
-`from` is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7), `oracle` (section 7.1) and `python` (section 7.2). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program.
+`from` is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7), `oracle` (section 7.1), `python` (section 7.2) and `rustup` (section 7.3). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program. boy 0.7.3 and older do not support `rustup`.
 
 ### 6.4 Per-program setup (planned)
 
@@ -199,6 +201,16 @@ Each new date is a new version, even when the Python patch is the same. A virtua
 A new series (`3.16`) is a change to `repo` in the definition.
 
 **TODO: move to the python.org builds.** Take the macOS package (`https://www.python.org/ftp/python/<version>/python-<version>-macos11.pkg`) instead of python-build-standalone. Not built yet. It has absolute paths into `/Library/Frameworks`, so boy would have to unpack it with `pkgutil --expand-full`, rewrite those paths to relative ones without `install_name_tool` (boy needs no Command Line Tools), re-sign the changed files, point Python at the system certificates and fix the `pip` scripts. A trial on a copy of an installed 3.14 ran after the paths were rewritten; the 3.15 package itself has not been tried.
+
+### 7.3 rustup
+
+For rustup, from `static.rust-lang.org`. `repo` is the channel and must be `stable`. `tags` is not used.
+
+- **Version:** `version` in `https://static.rust-lang.org/rustup/release-stable.toml`.
+- **File:** `https://static.rust-lang.org/rustup/archive/<version>/<file>`, where `file` is `<target triple>/rustup-init`. Its checksum file is next to it (`{file}.sha256`) and names it without the folder.
+- **Commands:** boy does not run `rustup-init`. The same binary is `rustup`, `cargo`, `rustc` and the other commands, by the name it is run as.
+
+Toolchains and Cargo's files are rustup's own data and go where rustup puts them (`~/.rustup`, `~/.cargo`); boy does not manage them, and removing rustup leaves them. rustup updates itself only when rustup-init installed it, so under boy the user runs `rustup set auto-self-update disable` once, and updates rustup with `boy u`.
 
 ## 8. Version 1 Commands
 

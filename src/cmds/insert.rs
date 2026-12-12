@@ -164,6 +164,15 @@ fn stage_release(
         let dest = stage.join(exe);
         std::fs::create_dir_all(dest.parent().expect("inside stage"))?;
         std::fs::copy(part, &dest)?;
+        // One file for several commands: it tells them apart by the name it is run as.
+        for bin in bins {
+            let other = stage.join(bin_path(exe, bin, bins.len()));
+            if other != dest {
+                let name = exe.file_name().expect("a plain relative path");
+                std::os::unix::fs::symlink(name, &other)
+                    .with_context(|| format!("cannot create {}", other.display()))?;
+            }
+        }
     } else {
         pack::extract(part, kind, stage)?;
     }
@@ -207,7 +216,9 @@ fn check_sums(
     let _ = std::fs::remove_file(&sums_path);
     let text = text.with_context(|| format!("cannot read `{sums_file}`"))?;
     let algo = sums::Algo::of(&sums_file, per_file);
-    sums::verify(part, &text, file, per_file, algo)
+    // A checksum file names files without the folder they are downloaded from.
+    let listed = file.rsplit_once('/').map_or(file, |(_, name)| name);
+    sums::verify(part, &text, listed, per_file, algo)
 }
 
 /// The checksum file's name in the release, and whether it belongs to `file` alone.
@@ -260,6 +271,21 @@ mod tests {
     use super::*;
 
     /// A definition without this system's platform stops before any network or change.
+    #[test]
+    fn a_bare_binary_answers_to_every_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("part");
+        std::fs::write(&part, "#!/bin/sh\n").unwrap();
+        let stage = dir.path().join("stage");
+        let bins = ["rustup", "cargo", "rustc"].map(String::from);
+        stage_release(&part, Kind::Bare, &stage, Path::new("rustup"), &bins, "f").unwrap();
+
+        for bin in ["cargo", "rustc"] {
+            let target = std::fs::read_link(stage.join(bin)).unwrap();
+            assert_eq!(target, Path::new("rustup"), "{bin}");
+        }
+    }
+
     #[test]
     fn a_program_without_this_platform_is_refused_and_nothing_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -488,5 +514,45 @@ mod tests {
         let f = dir.path().join("real");
         std::fs::write(&f, "x").unwrap();
         assert!(link(Path::new("b"), &f).is_err());
+    }
+
+    #[test]
+    #[ignore = "downloads from static.rust-lang.org"]
+    fn inserts_rustup_with_its_proxies() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        std::fs::write(
+            home.defs().join("rustup.toml"),
+            r#"
+            name = "rustup"
+            from = "rustup"
+            repo = "stable"
+            bins = ["rustup", "cargo"]
+            sums = "{file}.sha256"
+
+            [plat]
+            macos-x86_64  = { file = "x86_64-apple-darwin/rustup-init", path = "rustup" }
+            macos-aarch64 = { file = "aarch64-apple-darwin/rustup-init", path = "rustup" }
+            "#,
+        )
+        .unwrap();
+
+        insert(&home, "rustup", Some("1.29.3")).unwrap();
+
+        for (bin, says) in [("rustup", "rustup 1.29.3"), ("cargo", "no default")] {
+            let out = std::process::Command::new(home.bins().join(bin))
+                .arg("--version")
+                // Not the project folder, whose `rust-toolchain.toml` rustup would follow.
+                .current_dir(dir.path())
+                .env("RUSTUP_HOME", dir.path().join("rustup-home"))
+                .env("CARGO_HOME", dir.path().join("cargo-home"))
+                .env_remove("RUSTUP_TOOLCHAIN")
+                .output()
+                .unwrap();
+            let text = [out.stdout, out.stderr].concat();
+            let text = String::from_utf8_lossy(&text);
+            assert!(text.contains(says), "{bin}: {text}");
+        }
     }
 }
