@@ -1,0 +1,11 @@
+name = "lightpanda"
+info = "Headless browser for AI agents and automation"
+from = "github"
+repo = "lightpanda-io/browser"
+tags = "{version}"
+bins = ["lightpanda"]
+
+# The release has no checksum file.
+[plat]
+macos-x86_64  = { file = "lightpanda-x86_64-macos", path = "lightpanda" }
+macos-aarch64 = { file = "lightpanda-aarch64-macos", path = "lightpanda" }
