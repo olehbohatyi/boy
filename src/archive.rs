@@ -13,6 +13,8 @@ pub enum Kind {
     TarGz,
     TarXz,
     Zip,
+    /// The macOS package from python.org; `python::unpack` handles it.
+    PythonPkg,
 }
 
 impl Kind {
@@ -80,7 +82,7 @@ pub fn extract(archive: &Path, kind: Kind, dest: &Path) -> Result<()> {
             let _ = std::fs::remove_file(&tar_path);
             result
         }
-        Kind::Bare => bail!("not an archive"),
+        Kind::Bare | Kind::PythonPkg => bail!("not an archive"),
     }
 }
 
