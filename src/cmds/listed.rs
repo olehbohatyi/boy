@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::home::Home;
 use crate::lock::Lock;
 
-pub fn list(home: &Home) -> Result<()> {
+pub fn listed(home: &Home) -> Result<()> {
     let lock = Lock::load(&home.lock())?;
     print!("{}", render(&lock));
     Ok(())
@@ -20,7 +20,7 @@ pub fn list(home: &Home) -> Result<()> {
 /// ```
 fn render(lock: &Lock) -> String {
     if lock.pkgs.is_empty() {
-        return "nothing installed\n".into();
+        return "nothing inserted\n".into();
     }
     let name_w = lock.pkgs.keys().map(String::len).max().unwrap_or(0);
     let ver_w = lock
@@ -58,7 +58,7 @@ mod tests {
 
     #[test]
     fn empty() {
-        assert_eq!(render(&Lock::default()), "nothing installed\n");
+        assert_eq!(render(&Lock::default()), "nothing inserted\n");
     }
 
     #[test]

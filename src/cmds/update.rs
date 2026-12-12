@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
+use crate::cmds::insert;
 use crate::defs::Def;
+use crate::from::Source;
 use crate::home::Home;
-use crate::install;
+use crate::http;
 use crate::lock::Lock;
-use crate::net;
-use crate::registry;
-use crate::source::Source;
+use crate::sync;
 
 pub fn update(home: &Home, only: Option<&str>) -> Result<()> {
     update_with(home, only, &mut std::io::stdin().lock())
@@ -24,12 +24,12 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     if let Some(name) = only
         && !lock.pkgs.contains_key(name)
     {
-        bail!("`{name}` is not installed");
+        bail!("`{name}` is not inserted");
     }
 
     // 1. Refresh the registry. Offline, the local copy still lets boy check versions.
     eprintln!("updating the registry");
-    if let Err(e) = registry::refresh(home) {
+    if let Err(e) = sync::refresh(home) {
         eprintln!("warning: {e:#} (using the local copy)");
     }
 
@@ -50,7 +50,7 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
             Ok(Some(new)) => updated.push(format!("{name} {} -> {new}", entry.version)),
             Ok(None) => {}
             // The retries already said which host is down; say it once, not per program.
-            Err(e) if net::unreachable_host(&e).is_some() => unchecked.push(name.clone()),
+            Err(e) if http::unreachable_host(&e).is_some() => unchecked.push(name.clone()),
             Err(e) => {
                 eprintln!("warning: cannot update {name}: {e:#}");
                 failed.push(name.clone());
@@ -122,7 +122,7 @@ fn upgrade(home: &Home, name: &str, current: &str, pinned: bool) -> Result<Optio
         }
         return Ok(None);
     }
-    install::put_version(home, &def, &tag, &version, false)?;
+    insert::put_version(home, &def, &tag, &version, false)?;
     Ok(Some(version))
 }
 
@@ -287,7 +287,7 @@ mod tests {
     #[ignore]
     fn pinned_stays_and_named_update_moves_and_unpins() {
         let (_d, home) = home();
-        install::install(&home, "jq", Some("1.7.1")).unwrap();
+        insert::insert(&home, "jq", Some("1.7.1")).unwrap();
 
         // No answer to the cleanup question: old versions are kept.
         update_with(&home, None, &mut "".as_bytes()).unwrap();

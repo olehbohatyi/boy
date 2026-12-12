@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::{defs, net};
+use crate::{defs, http};
 
 const VERSIONS: &str = "https://java.oraclecloud.com/javaVersions";
 
@@ -30,7 +30,7 @@ pub fn check_major(repo: &str) -> Result<()> {
 
 /// The latest release of a Java major version.
 pub fn latest_version(major: &str) -> Result<String> {
-    let text = net::text(VERSIONS)?;
+    let text = http::text(VERSIONS)?;
     pick_version(&text, major)
 }
 
@@ -57,7 +57,7 @@ pub fn download_url(major: &str, file: &str) -> String {
 
 /// Whether the file is there to download.
 pub fn exists(url: &str) -> Result<bool> {
-    net::exists(url)
+    http::exists(url)
 }
 
 #[cfg(test)]

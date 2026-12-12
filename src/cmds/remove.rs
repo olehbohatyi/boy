@@ -10,7 +10,7 @@ use crate::lock::Lock;
 pub fn remove(home: &Home, name: &str) -> Result<()> {
     let mut lock = Lock::load(&home.lock())?;
     let Some(entry) = lock.pkgs.get(name).cloned() else {
-        bail!("`{name}` is not installed");
+        bail!("`{name}` is not inserted");
     };
 
     home.ensure()?;
@@ -87,7 +87,7 @@ mod tests {
     use crate::lock::Entry;
 
     /// A home with `name` installed the way `boy i` leaves it.
-    fn installed(home: &Home, lock: &mut Lock, name: &str, version: &str) {
+    fn inserted(home: &Home, lock: &mut Lock, name: &str, version: &str) {
         let dir = home.pkgs().join(name).join(version);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(name), "bin").unwrap();
@@ -122,8 +122,8 @@ mod tests {
     fn removes_package_links_and_lock_entry_only() {
         let (_dir, home) = setup();
         let mut lock = Lock::default();
-        installed(&home, &mut lock, "jq", "1.8.2");
-        installed(&home, &mut lock, "just", "1.59.0");
+        inserted(&home, &mut lock, "jq", "1.8.2");
+        inserted(&home, &mut lock, "just", "1.59.0");
         lock.save(&home.lock()).unwrap();
 
         remove(&home, "jq").unwrap();
@@ -141,7 +141,7 @@ mod tests {
     fn leaves_a_link_that_points_elsewhere() {
         let (_dir, home) = setup();
         let mut lock = Lock::default();
-        installed(&home, &mut lock, "jq", "1.8.2");
+        inserted(&home, &mut lock, "jq", "1.8.2");
         lock.save(&home.lock()).unwrap();
         std::fs::remove_file(home.bins().join("jq")).unwrap();
         std::os::unix::fs::symlink("/usr/bin/true", home.bins().join("jq")).unwrap();
@@ -159,8 +159,8 @@ mod tests {
     fn a_missing_link_does_not_touch_other_packages() {
         let (_dir, home) = setup();
         let mut lock = Lock::default();
-        installed(&home, &mut lock, "jq", "1.8.2");
-        installed(&home, &mut lock, "just", "1.59.0");
+        inserted(&home, &mut lock, "jq", "1.8.2");
+        inserted(&home, &mut lock, "just", "1.59.0");
         lock.save(&home.lock()).unwrap();
         std::fs::remove_file(home.bins().join("jq")).unwrap();
 
@@ -183,7 +183,7 @@ mod tests {
     fn a_failed_lock_save_puts_everything_back() {
         let (_dir, home) = setup();
         let mut lock = Lock::default();
-        installed(&home, &mut lock, "jq", "1.8.2");
+        inserted(&home, &mut lock, "jq", "1.8.2");
         lock.save(&home.lock()).unwrap();
         // Make saving the lock fail: its temporary file's place is taken by a folder.
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
@@ -202,6 +202,6 @@ mod tests {
     fn unknown_package_is_an_error() {
         let (_dir, home) = setup();
         let err = remove(&home, "nope").unwrap_err();
-        assert!(err.to_string().contains("not installed"));
+        assert!(err.to_string().contains("not inserted"));
     }
 }

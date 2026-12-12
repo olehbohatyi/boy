@@ -7,13 +7,13 @@ use anyhow::{Context, Result};
 use crate::defs::Def;
 use crate::home::Home;
 use crate::lock::Lock;
-use crate::registry;
+use crate::sync;
 
 pub fn search(home: &Home, query: Option<&str>) -> Result<()> {
     // Only the very first search fetches the registry; after that it works offline.
     if !has_definitions(&home.defs()) {
         eprintln!("updating the registry");
-        registry::refresh(home)?;
+        sync::refresh(home)?;
     }
     let all = load_all(&home.defs())?;
     let lock = Lock::load(&home.lock())?;
@@ -70,7 +70,7 @@ fn matches(def: &Def, query: Option<&str>) -> bool {
 ///
 /// ```text
 /// hyperfine  Command-line benchmarking tool
-/// jq         Command-line JSON processor      installed 1.8.2
+/// jq         Command-line JSON processor      inserted 1.8.2
 /// ```
 fn render(found: &[&Def], lock: &Lock) -> String {
     let name_w = found.iter().map(|d| d.name.len()).max().unwrap_or(0);
@@ -79,7 +79,7 @@ fn render(found: &[&Def], lock: &Lock) -> String {
     for def in found {
         let line = match lock.pkgs.get(&def.name) {
             Some(e) => format!(
-                "{:name_w$}  {:info_w$}  installed {}",
+                "{:name_w$}  {:info_w$}  inserted {}",
                 def.name, def.info, e.version
             ),
             None => format!("{:name_w$}  {}", def.name, def.info),
@@ -113,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_aligned_with_installed_marker() {
+    fn renders_aligned_with_inserted_marker() {
         let jq = def("jq", "Command-line JSON processor", &["jq"]);
         let hf = def(
             "hyperfine",
@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(
             render(&[&hf, &jq], &lock),
             "hyperfine  Command-line benchmarking tool\n\
-             jq         Command-line JSON processor     installed 1.8.2\n"
+             jq         Command-line JSON processor     inserted 1.8.2\n"
         );
     }
 

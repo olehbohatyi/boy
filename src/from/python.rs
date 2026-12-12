@@ -5,8 +5,9 @@
 
 use anyhow::{Context, Result, bail};
 
+use super::github;
 use crate::defs::TagPattern;
-use crate::{github, net};
+use crate::http;
 
 /// Where the releases live; the definition's `repo` is the Python series instead.
 pub const REPO: &str = "astral-sh/python-build-standalone";
@@ -28,7 +29,7 @@ pub fn check_series(repo: &str) -> Result<()> {
 pub fn latest(series: &str, file: &str) -> Result<(String, String)> {
     let tag = github::latest_tag(REPO)?;
     let url = github::download_url(REPO, &tag, SUMS);
-    let sums = net::text(&url)?;
+    let sums = http::text(&url)?;
     let version = pick_version(&sums, series, file, &tag)?;
     Ok((tag, version))
 }
@@ -92,7 +93,7 @@ pub fn download_url(tag: &str, file: &str) -> String {
 
 /// Whether the file is there to download.
 pub fn exists(url: &str) -> Result<bool> {
-    net::exists(url)
+    http::exists(url)
 }
 
 #[cfg(test)]
