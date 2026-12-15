@@ -112,6 +112,8 @@ Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, and bare binaries.
 
 A bare binary with several `bins` is one program under several names: boy saves it as `path` and makes the other names links to it inside the package. `path` must then end in one of the `bins`.
 
+A symbolic link inside a `.zip` is unpacked as a link, as in a `.tar`; a link whose target leaves the package folder is refused. A macOS app in a `.zip` needs its links to keep its signature valid.
+
 Checksums are SHA-256 (for the one exception see below). The `sums` file may use either line style, and lines for other files or other algorithms are ignored:
 
 - `<hash>  <file>`, as written by `sha256sum`;
