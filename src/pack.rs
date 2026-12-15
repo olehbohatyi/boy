@@ -1,8 +1,8 @@
 //! Unpacking release files.
 
 use std::fs::File;
-use std::io::BufReader;
-use std::path::Path;
+use std::io::{BufReader, Read};
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail};
 
@@ -42,18 +42,28 @@ pub fn extract(archive: &Path, kind: Kind, dest: &Path) -> Result<()> {
         }
         Kind::Zip => {
             let mut zip = zip::ZipArchive::new(reader).context("cannot open .zip")?;
+            let root = dest.canonicalize()?;
             for i in 0..zip.len() {
                 let mut entry = zip.by_index(i)?;
                 let Some(rel) = entry.enclosed_name() else {
                     bail!("unsafe path in .zip entry {i}");
                 };
-                let out = dest.join(rel);
+                let out = dest.join(&rel);
                 if entry.is_dir() {
                     std::fs::create_dir_all(&out)?;
                     continue;
                 }
-                if let Some(parent) = out.parent() {
-                    std::fs::create_dir_all(parent)?;
+                let parent = out.parent().expect("inside dest");
+                std::fs::create_dir_all(parent)?;
+                if entry.is_symlink() {
+                    // The entry's data is the link's target.
+                    let mut target = String::new();
+                    entry.read_to_string(&mut target)?;
+                    // The real folder the link goes in: its own path may hold links.
+                    check_link(&root, &parent.canonicalize()?, &rel, &target)?;
+                    std::os::unix::fs::symlink(&target, &out)
+                        .with_context(|| format!("cannot create {}", out.display()))?;
+                    continue;
                 }
                 let mut f = File::create(&out)?;
                 std::io::copy(&mut entry, &mut f)?;
@@ -82,6 +92,38 @@ pub fn extract(archive: &Path, kind: Kind, dest: &Path) -> Result<()> {
         }
         Kind::Bare => bail!("not an archive"),
     }
+}
+
+/// A link made from a `.zip` entry must stay inside the package, whatever else the
+/// archive holds. So the target is relative and has `..` only at its start, and those
+/// do not climb above `root`, counted from `parent`, the real folder the link is in
+/// (no links left in it). Every link then ends inside `root`; a later one that goes
+/// through it does too. Checking the text alone would not be enough: `a/b -> ..`
+/// followed by `c -> a/b/..` leaves `root`.
+fn check_link(root: &Path, parent: &Path, link: &Path, target: &str) -> Result<()> {
+    let outside = || {
+        anyhow::anyhow!(
+            "`{}` in the .zip points outside the package",
+            link.display()
+        )
+    };
+    let mut depth = parent
+        .strip_prefix(root)
+        .map_err(|_| outside())?
+        .components()
+        .count();
+    let mut climbing = true;
+    for part in Path::new(target).components() {
+        match part {
+            Component::ParentDir if climbing => {
+                depth = depth.checked_sub(1).ok_or_else(outside)?;
+            }
+            Component::Normal(_) => climbing = false,
+            Component::CurDir => {}
+            _ => return Err(outside()),
+        }
+    }
+    Ok(())
 }
 
 /// Decompress an xz stream into the file `out`.
@@ -232,5 +274,133 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+
+    /// A `.zip` with the files `files` and the links `links` (name, target).
+    fn zip_with_links(path: &Path, files: &[&str], links: &[(&str, &str)]) {
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        for name in files {
+            zip.start_file(*name, opts).unwrap();
+            zip.write_all(b"x").unwrap();
+        }
+        for (name, target) in links {
+            zip.add_symlink(*name, *target, opts).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn unpacks_zip_symlinks_as_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("a.zip");
+        zip_with_links(
+            &archive,
+            &["App/lib/real.txt"],
+            &[
+                ("App/lib/short", "real.txt"),
+                ("App/bin/up", "../lib/real.txt"),
+                ("App/Versions/Current", "A"),
+            ],
+        );
+        let dest = dir.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        extract(&archive, Kind::Zip, &dest).unwrap();
+
+        let target = |name: &str| std::fs::read_link(dest.join(name)).unwrap();
+        assert_eq!(
+            target("App/lib/short"),
+            std::path::PathBuf::from("real.txt")
+        );
+        assert_eq!(
+            target("App/bin/up"),
+            std::path::PathBuf::from("../lib/real.txt")
+        );
+        // The link works, and a link to something not there yet is still a link.
+        assert_eq!(std::fs::read(dest.join("App/bin/up")).unwrap(), b"x");
+        assert_eq!(
+            target("App/Versions/Current"),
+            std::path::PathBuf::from("A")
+        );
+    }
+
+    #[test]
+    fn refuses_zip_symlinks_that_leave_the_package() {
+        for target in [
+            "/etc/passwd",
+            "../../outside",
+            "../../../x",
+            "a/../../..",
+            "a/../../x",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let archive = dir.path().join("a.zip");
+            zip_with_links(&archive, &[], &[("App/link", target)]);
+            let dest = dir.path().join("out");
+            std::fs::create_dir(&dest).unwrap();
+            let err = extract(&archive, Kind::Zip, &dest).unwrap_err().to_string();
+            assert!(
+                err.contains("points outside the package"),
+                "{target}: {err}"
+            );
+            assert!(std::fs::symlink_metadata(dest.join("App/link")).is_err());
+        }
+    }
+
+    /// Links in a chain, each fine on its own text, must not lead out either.
+    #[test]
+    fn refuses_a_chain_of_zip_symlinks_that_leaves_the_package() {
+        let chains: [&[(&str, &str)]; 2] = [
+            // `c` would be the folder above the package; `c/evil` would be written there.
+            &[("a/b", ".."), ("c", "a/b/..")],
+            // `a/b` is the package root, so `../x` from there is outside it.
+            &[("a/b", ".."), ("a/b/link", "../x")],
+        ];
+        for chain in chains {
+            let dir = tempfile::tempdir().unwrap();
+            // The links come first, then a file that would go through them.
+            let archive = dir.path().join("a.zip");
+            {
+                let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+                let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+                for (name, target) in chain {
+                    zip.add_symlink(*name, *target, opts).unwrap();
+                }
+                zip.start_file("c/evil", opts).unwrap();
+                zip.write_all(b"x").unwrap();
+                zip.finish().unwrap();
+            }
+            let dest = dir.path().join("out");
+            std::fs::create_dir(&dest).unwrap();
+            let err = extract(&archive, Kind::Zip, &dest).unwrap_err().to_string();
+            assert!(
+                err.contains("points outside the package"),
+                "{chain:?}: {err}"
+            );
+            // Nothing was written next to the package folder.
+            assert!(!dir.path().join("evil").exists(), "{chain:?}");
+        }
+    }
+
+    #[test]
+    fn allows_zip_symlinks_that_stay_inside() {
+        let root = Path::new("/r");
+        let check = |parent: &str, target: &str| {
+            check_link(root, &root.join(parent), Path::new("link"), target)
+        };
+        for (parent, target) in [
+            ("a/b", "../x"),
+            ("a/b", "../../x"),
+            ("", "a/b"),
+            ("a", "./b"),
+            ("a/b", "../../lib/x/y"),
+        ] {
+            assert!(check(parent, target).is_ok(), "{parent}: {target}");
+        }
+        // One step too many from the top, or `..` after a name.
+        assert!(check("a", "../../x").is_err());
+        assert!(check("", "..").is_err());
+        assert!(check("a", "b/../c").is_err());
+        assert!(check_link(root, Path::new("/elsewhere"), Path::new("l"), "x").is_err());
     }
 }
