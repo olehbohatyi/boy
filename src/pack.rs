@@ -1,8 +1,8 @@
 //! Unpacking release files.
 
 use std::fs::File;
-use std::io::BufReader;
-use std::path::Path;
+use std::io::{BufReader, Read};
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail};
 
@@ -47,13 +47,22 @@ pub fn extract(archive: &Path, kind: Kind, dest: &Path) -> Result<()> {
                 let Some(rel) = entry.enclosed_name() else {
                     bail!("unsafe path in .zip entry {i}");
                 };
-                let out = dest.join(rel);
+                let out = dest.join(&rel);
                 if entry.is_dir() {
                     std::fs::create_dir_all(&out)?;
                     continue;
                 }
                 if let Some(parent) = out.parent() {
                     std::fs::create_dir_all(parent)?;
+                }
+                if entry.is_symlink() {
+                    // The entry's data is the link's target.
+                    let mut target = String::new();
+                    entry.read_to_string(&mut target)?;
+                    check_link(&rel, &target)?;
+                    std::os::unix::fs::symlink(&target, &out)
+                        .with_context(|| format!("cannot create {}", out.display()))?;
+                    continue;
                 }
                 let mut f = File::create(&out)?;
                 std::io::copy(&mut entry, &mut f)?;
@@ -82,6 +91,33 @@ pub fn extract(archive: &Path, kind: Kind, dest: &Path) -> Result<()> {
         }
         Kind::Bare => bail!("not an archive"),
     }
+}
+
+/// A link made from a `.zip` entry must stay inside the package: a relative target
+/// that never climbs out of the folder the archive is unpacked into.
+fn check_link(link: &Path, target: &str) -> Result<()> {
+    let mut place: Vec<_> = link
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .collect();
+    let outside = || {
+        anyhow::anyhow!(
+            "`{}` in the .zip points outside the package",
+            link.display()
+        )
+    };
+    for part in Path::new(target).components() {
+        match part {
+            Component::Normal(name) => place.push(Component::Normal(name)),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                place.pop().ok_or_else(outside)?;
+            }
+            Component::RootDir | Component::Prefix(_) => return Err(outside()),
+        }
+    }
+    Ok(())
 }
 
 /// Decompress an xz stream into the file `out`.
@@ -232,5 +268,87 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+
+    /// A `.zip` with the files `files` and the links `links` (name, target).
+    fn zip_with_links(path: &Path, files: &[&str], links: &[(&str, &str)]) {
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        for name in files {
+            zip.start_file(*name, opts).unwrap();
+            zip.write_all(b"x").unwrap();
+        }
+        for (name, target) in links {
+            zip.add_symlink(*name, *target, opts).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn unpacks_zip_symlinks_as_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("a.zip");
+        zip_with_links(
+            &archive,
+            &["App/lib/real.txt"],
+            &[
+                ("App/lib/short", "real.txt"),
+                ("App/bin/up", "../lib/real.txt"),
+                ("App/Versions/Current", "A"),
+            ],
+        );
+        let dest = dir.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        extract(&archive, Kind::Zip, &dest).unwrap();
+
+        let target = |name: &str| std::fs::read_link(dest.join(name)).unwrap();
+        assert_eq!(
+            target("App/lib/short"),
+            std::path::PathBuf::from("real.txt")
+        );
+        assert_eq!(
+            target("App/bin/up"),
+            std::path::PathBuf::from("../lib/real.txt")
+        );
+        // The link works, and a link to something not there yet is still a link.
+        assert_eq!(std::fs::read(dest.join("App/bin/up")).unwrap(), b"x");
+        assert_eq!(
+            target("App/Versions/Current"),
+            std::path::PathBuf::from("A")
+        );
+    }
+
+    #[test]
+    fn refuses_zip_symlinks_that_leave_the_package() {
+        for target in ["/etc/passwd", "../../outside", "../../../x", "a/../../.."] {
+            let dir = tempfile::tempdir().unwrap();
+            let archive = dir.path().join("a.zip");
+            zip_with_links(&archive, &[], &[("App/link", target)]);
+            let dest = dir.path().join("out");
+            std::fs::create_dir(&dest).unwrap();
+            let err = extract(&archive, Kind::Zip, &dest).unwrap_err().to_string();
+            assert!(
+                err.contains("points outside the package"),
+                "{target}: {err}"
+            );
+            assert!(std::fs::symlink_metadata(dest.join("App/link")).is_err());
+        }
+    }
+
+    #[test]
+    fn allows_zip_symlinks_that_stay_inside() {
+        for (link, target) in [
+            ("a/b/c", "../x"),
+            ("a/b/c", "../../x"),
+            ("link", "a/b"),
+            ("a/link", "./b/../c"),
+        ] {
+            assert!(
+                check_link(Path::new(link), target).is_ok(),
+                "{link} -> {target}"
+            );
+        }
+        // One step too many from the top.
+        assert!(check_link(Path::new("a/link"), "../../x").is_err());
     }
 }
