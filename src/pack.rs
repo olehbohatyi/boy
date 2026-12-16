@@ -7,7 +7,7 @@ use std::path::{Component, Path};
 use anyhow::{Context, Result, bail};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Kind {
+pub enum Form {
     /// The release file is the executable itself.
     Bare,
     TarGz,
@@ -15,32 +15,32 @@ pub enum Kind {
     Zip,
 }
 
-impl Kind {
+impl Form {
     pub fn of(file: &str) -> Self {
         if file.ends_with(".tar.gz") || file.ends_with(".tgz") {
-            Kind::TarGz
+            Form::TarGz
         } else if file.ends_with(".tar.xz") || file.ends_with(".txz") {
-            Kind::TarXz
+            Form::TarXz
         } else if file.ends_with(".zip") {
-            Kind::Zip
+            Form::Zip
         } else {
-            Kind::Bare
+            Form::Bare
         }
     }
 }
 
 /// Unpack `archive` into the existing folder `dest`. Entries that would land
 /// outside `dest` (`..`, absolute paths) are refused by both readers.
-pub fn extract(archive: &Path, kind: Kind, dest: &Path) -> Result<()> {
+pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
     let file = File::open(archive).with_context(|| format!("cannot read {}", archive.display()))?;
     let reader = BufReader::new(file);
-    match kind {
-        Kind::TarGz => {
+    match form {
+        Form::TarGz => {
             let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(reader));
             tar.set_preserve_permissions(true);
             tar.unpack(dest).context("cannot unpack .tar.gz")
         }
-        Kind::Zip => {
+        Form::Zip => {
             let mut zip = zip::ZipArchive::new(reader).context("cannot open .zip")?;
             let root = dest.canonicalize()?;
             for i in 0..zip.len() {
@@ -74,7 +74,7 @@ pub fn extract(archive: &Path, kind: Kind, dest: &Path) -> Result<()> {
             }
             Ok(())
         }
-        Kind::TarXz => {
+        Form::TarXz => {
             // lzma-rs has no streaming xz reader, so unpack the .tar next to the archive
             // (inside temp/) and remove it whatever happens.
             let mut tar_path = archive.as_os_str().to_owned();
@@ -90,7 +90,7 @@ pub fn extract(archive: &Path, kind: Kind, dest: &Path) -> Result<()> {
             let _ = std::fs::remove_file(&tar_path);
             result
         }
-        Kind::Bare => bail!("not an archive"),
+        Form::Bare => bail!("not an archive"),
     }
 }
 
@@ -144,14 +144,14 @@ mod tests {
 
     #[test]
     fn detects_kinds() {
-        assert_eq!(Kind::of("jq-macos-amd64"), Kind::Bare);
+        assert_eq!(Form::of("jq-macos-amd64"), Form::Bare);
         assert_eq!(
-            Kind::of("just-1.59.0-x86_64-apple-darwin.tar.gz"),
-            Kind::TarGz
+            Form::of("just-1.59.0-x86_64-apple-darwin.tar.gz"),
+            Form::TarGz
         );
-        assert_eq!(Kind::of("x.tgz"), Kind::TarGz);
-        assert_eq!(Kind::of("helix-25.07.1-x86_64-macos.tar.xz"), Kind::TarXz);
-        assert_eq!(Kind::of("x.zip"), Kind::Zip);
+        assert_eq!(Form::of("x.tgz"), Form::TarGz);
+        assert_eq!(Form::of("helix-25.07.1-x86_64-macos.tar.xz"), Form::TarXz);
+        assert_eq!(Form::of("x.zip"), Form::Zip);
     }
 
     fn tar_gz(path: &Path, entries: &[(&str, &[u8], u32)]) {
@@ -180,7 +180,7 @@ mod tests {
         );
         let dest = dir.path().join("out");
         std::fs::create_dir(&dest).unwrap();
-        extract(&archive, Kind::TarGz, &dest).unwrap();
+        extract(&archive, Form::TarGz, &dest).unwrap();
 
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(dest.join("pkg/tool"))
@@ -219,7 +219,7 @@ mod tests {
         );
         let dest = dir.path().join("out");
         std::fs::create_dir(&dest).unwrap();
-        extract(&archive, Kind::TarXz, &dest).unwrap();
+        extract(&archive, Form::TarXz, &dest).unwrap();
 
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(dest.join("helix/hx"))
@@ -245,7 +245,7 @@ mod tests {
         std::fs::write(&archive, b"not xz at all").unwrap();
         let dest = dir.path().join("out");
         std::fs::create_dir(&dest).unwrap();
-        let err = extract(&archive, Kind::TarXz, &dest).unwrap_err();
+        let err = extract(&archive, Form::TarXz, &dest).unwrap_err();
         assert!(
             format!("{err:#}").contains("cannot unpack .tar.xz"),
             "{err:#}"
@@ -266,7 +266,7 @@ mod tests {
         }
         let dest = dir.path().join("out");
         std::fs::create_dir(&dest).unwrap();
-        extract(&archive, Kind::Zip, &dest).unwrap();
+        extract(&archive, Form::Zip, &dest).unwrap();
 
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(dest.join("pkg/tool"))
@@ -305,7 +305,7 @@ mod tests {
         );
         let dest = dir.path().join("out");
         std::fs::create_dir(&dest).unwrap();
-        extract(&archive, Kind::Zip, &dest).unwrap();
+        extract(&archive, Form::Zip, &dest).unwrap();
 
         let target = |name: &str| std::fs::read_link(dest.join(name)).unwrap();
         assert_eq!(
@@ -338,7 +338,7 @@ mod tests {
             zip_with_links(&archive, &[], &[("App/link", target)]);
             let dest = dir.path().join("out");
             std::fs::create_dir(&dest).unwrap();
-            let err = extract(&archive, Kind::Zip, &dest).unwrap_err().to_string();
+            let err = extract(&archive, Form::Zip, &dest).unwrap_err().to_string();
             assert!(
                 err.contains("points outside the package"),
                 "{target}: {err}"
@@ -372,7 +372,7 @@ mod tests {
             }
             let dest = dir.path().join("out");
             std::fs::create_dir(&dest).unwrap();
-            let err = extract(&archive, Kind::Zip, &dest).unwrap_err().to_string();
+            let err = extract(&archive, Form::Zip, &dest).unwrap_err().to_string();
             assert!(
                 err.contains("points outside the package"),
                 "{chain:?}: {err}"

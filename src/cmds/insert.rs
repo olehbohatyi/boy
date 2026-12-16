@@ -4,12 +4,12 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::defs::{self, Def, Type};
+use crate::defs::{self, Def, Kind};
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
 use crate::lock::{Entry, Lock};
-use crate::pack::{self, Kind};
+use crate::pack::{self, Form};
 use crate::sums;
 use crate::sync;
 
@@ -28,7 +28,7 @@ pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
             Def::load(&home.defs(), name)?
         }
     };
-    if def.kind == Type::App {
+    if def.kind == Kind::App {
         bail!("`{name}` is a desktop app, which this boy cannot insert yet");
     }
     let source = Source::of(&def)?;
@@ -84,7 +84,7 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
     let plat = def.current_plat()?;
     let file = defs::expand(&plat.file, version);
     let exe = safe_relative(&defs::expand(&plat.path, version))?;
-    let kind = Kind::of(&file);
+    let form = Form::of(&file);
 
     // Download into temp/, then move into place, so pkgs/ never holds a half file.
     let part = home.temp().join(format!("{name}-{version}.part"));
@@ -97,7 +97,7 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
 
     // Unpack into a staging folder in temp/, then move it into pkgs/ in one step.
     let stage = home.temp().join(format!("{name}-{version}.d"));
-    let staged = stage_release(&part, kind, &stage, &exe, &def.bins, &file);
+    let staged = stage_release(&part, form, &stage, &exe, &def.bins, &file);
     let _ = std::fs::remove_file(&part);
     if let Err(e) = staged {
         let _ = std::fs::remove_dir_all(&stage);
@@ -155,7 +155,7 @@ fn drop_old_version(home: &Home, name: &str, old: &Entry, new_bins: &[String]) {
 /// Put the release into `stage` and check every command is where the definition says.
 fn stage_release(
     part: &Path,
-    kind: Kind,
+    form: Form,
     stage: &Path,
     exe: &Path,
     bins: &[String],
@@ -165,12 +165,12 @@ fn stage_release(
         std::fs::remove_dir_all(stage)?;
     }
     std::fs::create_dir_all(stage)?;
-    if kind == Kind::Bare {
+    if form == Form::Bare {
         let dest = stage.join(exe);
         std::fs::create_dir_all(dest.parent().expect("inside stage"))?;
         std::fs::copy(part, &dest)?;
     } else {
-        pack::extract(part, kind, stage)?;
+        pack::extract(part, form, stage)?;
     }
     let root = stage.canonicalize()?;
     for bin in bins {
@@ -271,7 +271,7 @@ mod tests {
         home.ensure().unwrap();
         std::fs::write(
             home.defs().join("zed.toml"),
-            "name = \"zed\"\ntype = \"app\"\nfrom = \"github\"\nrepo = \"a/b\"\n\n[plat]\n",
+            "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"a/b\"\n\n[plat]\n",
         )
         .unwrap();
 
@@ -497,7 +497,7 @@ mod tests {
         let stage = dir.path().join("stage");
         let bins = vec!["jq".to_string()];
         let err =
-            stage_release(&tarball, Kind::TarGz, &stage, Path::new("jq"), &bins, "f").unwrap_err();
+            stage_release(&tarball, Form::TarGz, &stage, Path::new("jq"), &bins, "f").unwrap_err();
         assert!(err.to_string().contains("outside"), "{err}");
     }
 

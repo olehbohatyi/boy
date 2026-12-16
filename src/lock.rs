@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::defs::Type;
+use crate::defs::Kind;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Lock {
@@ -24,8 +24,8 @@ pub struct Entry {
     /// Symlinks created in `bins/`.
     pub bins: Vec<String>,
     /// `app` for a desktop app; absent for a command-line program.
-    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
-    pub kind: Option<Type>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
     /// The full path of the `.app` boy copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -78,14 +78,14 @@ mod tests {
         assert_eq!(lock.pkgs["jq"].path, None);
 
         let mut app = lock.pkgs["jq"].clone();
-        app.kind = Some(Type::App);
+        app.kind = Some(Kind::App);
         app.path = Some("/Applications/Zed.app".into());
         lock.pkgs.insert("zed".into(), app.clone());
         lock.save(&path).unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("type = \"app\""), "{text}");
-        assert_eq!(text.matches("type").count(), 1, "{text}");
+        assert!(text.contains("kind = \"app\""), "{text}");
+        assert_eq!(text.matches("kind").count(), 1, "{text}");
         assert_eq!(Lock::load(&path).unwrap().pkgs["zed"], app);
     }
 

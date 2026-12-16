@@ -13,8 +13,8 @@ pub struct Def {
     /// One-line description, shown and searched by `boy s`.
     #[serde(default)]
     pub info: String,
-    #[serde(default, rename = "type")]
-    pub kind: Type,
+    #[serde(default)]
+    pub kind: Kind,
     pub from: String,
     pub repo: String,
     #[serde(default = "default_tags")]
@@ -25,20 +25,20 @@ pub struct Def {
     /// Commands inside an app: the name in `bins/` and the file it points to.
     #[serde(default)]
     pub link: BTreeMap<String, String>,
-    /// The program updates itself, so `boy u` leaves it alone.
+    /// `boy u` leaves the program alone, usually because it updates itself.
     #[allow(dead_code)] // read once `boy u` handles it
-    #[serde(default, rename = "self")]
-    pub own: bool,
+    #[serde(default)]
+    pub skip: bool,
     pub sums: Option<String>,
     /// Where to download release files from instead of the GitHub release.
     pub site: Option<String>,
     pub plat: BTreeMap<String, Plat>,
 }
 
-/// The `type` key: what the program is.
+/// The `kind` key: what the program is.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Type {
+pub enum Kind {
     /// A command-line program, linked in `bins/`.
     #[default]
     Cli,
@@ -61,8 +61,8 @@ impl Def {
     pub fn parse(text: &str) -> Result<Self> {
         let def: Def = toml::from_str(text)?;
         match def.kind {
-            Type::Cli => def.check_cli()?,
-            Type::App => def.check_app()?,
+            Kind::Cli => def.check_cli()?,
+            Kind::App => def.check_app()?,
         }
         TagPattern::new(&def.tags)?;
         if let Some(site) = &def.site {
@@ -84,11 +84,11 @@ impl Def {
             bail!("`bins` is empty");
         }
         if !self.link.is_empty() {
-            bail!("`link` works only with `type = \"app\"` (check `link`)");
+            bail!("`link` works only with `kind = \"app\"` (check `link`)");
         }
         if let Some(plat) = self.plat.values().find(|p| p.file.ends_with(".dmg")) {
             bail!(
-                "`{}` needs `type = \"app\"`: boy opens a .dmg only for an app (check `file`)",
+                "`{}` needs `kind = \"app\"`: boy opens a .dmg only for an app (check `file`)",
                 plat.file
             );
         }
@@ -614,8 +614,8 @@ mod tests {
         name = "zed"
         from = "github"
         repo = "zed-industries/zed"
-        type = "app"
-        self = true
+        kind = "app"
+        skip = true
         link = { zed = "Contents/MacOS/cli" }
 
         [plat]
@@ -626,24 +626,24 @@ mod tests {
     #[test]
     fn parses_an_app() {
         let def = Def::parse(ZED).unwrap();
-        assert_eq!(def.kind, Type::App);
-        assert!(def.own);
+        assert_eq!(def.kind, Kind::App);
+        assert!(def.skip);
         assert_eq!(def.commands().collect::<Vec<_>>(), ["zed"]);
     }
 
     #[test]
     fn a_program_is_a_command_line_one_that_boy_updates_unless_it_says_otherwise() {
         let def = Def::parse(JQ).unwrap();
-        assert_eq!(def.kind, Type::Cli);
-        assert!(!def.own);
+        assert_eq!(def.kind, Kind::Cli);
+        assert!(!def.skip);
         assert_eq!(def.commands().collect::<Vec<_>>(), ["jq"]);
     }
 
     #[test]
     fn refuses_an_app_definition_that_breaks_a_rule() {
         for (from, to, says) in [
-            ("type = \"app\"", "type = \"gui\"", "gui"),
-            ("self = true", "bins = [\"zed\"]", "no `bins`"),
+            ("kind = \"app\"", "kind = \"gui\"", "gui"),
+            ("skip = true", "bins = [\"zed\"]", "no `bins`"),
             ("Zed-x86_64.dmg", "Zed-x86_64.zip", "must be a .dmg"),
             (
                 "path = \"Zed.app\" }\n        macos-a",
@@ -674,6 +674,6 @@ mod tests {
 
         let dmg = JQ.replacen("jq-macos-amd64", "jq.dmg", 1);
         let err = Def::parse(&dmg).unwrap_err().to_string();
-        assert!(err.contains("needs `type"), "{err}");
+        assert!(err.contains("needs `kind"), "{err}");
     }
 }
