@@ -244,6 +244,8 @@ mod tests {
             pinned: false,
             file: String::new(),
             bins: vec![],
+            kind: None,
+            path: None,
         }
     }
 

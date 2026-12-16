@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::defs::{self, Def};
+use crate::defs::{self, Def, Type};
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
@@ -28,6 +28,9 @@ pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
             Def::load(&home.defs(), name)?
         }
     };
+    if def.kind == Type::App {
+        bail!("`{name}` is a desktop app, which this boy cannot insert yet");
+    }
     let source = Source::of(&def)?;
     // Fail early, before any network, when this system has no release file.
     let plat = def.current_plat()?;
@@ -126,6 +129,8 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
             pinned,
             file,
             bins: def.bins.clone(),
+            kind: None,
+            path: None,
         },
     );
     lock.save(&home.lock())
@@ -258,6 +263,23 @@ fn link(target: &Path, link: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_is_refused_until_boy_can_insert_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        std::fs::write(
+            home.defs().join("zed.toml"),
+            "name = \"zed\"\ntype = \"app\"\nfrom = \"github\"\nrepo = \"a/b\"\n\n[plat]\n",
+        )
+        .unwrap();
+
+        let err = insert(&home, "zed", None).unwrap_err().to_string();
+
+        assert!(err.contains("desktop app"), "{err}");
+        assert!(!home.lock().exists());
+    }
 
     /// A definition without this system's platform stops before any network or change.
     #[test]
@@ -417,6 +439,8 @@ mod tests {
             pinned: false,
             file: String::new(),
             bins: vec!["rga".into(), "rga-old".into(), "other".into()],
+            kind: None,
+            path: None,
         };
 
         drop_old_version(&home, "rga", &old, &["rga".into()]);

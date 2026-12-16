@@ -53,6 +53,8 @@ mod tests {
             pinned,
             file: String::new(),
             bins: vec![],
+            kind: None,
+            path: None,
         }
     }
 
