@@ -12,7 +12,7 @@ cargo test -- --ignored   # tests that hit the network
 ```
 
 - Rust is pinned to 1.100.0 in `rust-toolchain.toml` (CI uses the same version), edition 2024.
-- CI builds `x86_64-apple-darwin` with `MACOSX_DEPLOYMENT_TARGET=10.12` and `aarch64-apple-darwin` with `11.0`, and checks the minimum macOS recorded in the binary. v1 is macOS only.
+- CI builds `x86_64-apple-darwin` with `MACOSX_DEPLOYMENT_TARGET=10.12` and checks the minimum macOS recorded in the binary. Apple Silicon (`aarch64-apple-darwin`, `11.0`) is paused for now: not built, not released. v1 is macOS only.
 
 ## Layout
 

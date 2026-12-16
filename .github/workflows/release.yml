@@ -21,9 +21,10 @@ jobs:
           - target: x86_64-apple-darwin
             runner: macos-15-intel
             min_macos: "10.12"
-          - target: aarch64-apple-darwin
-            runner: macos-15
-            min_macos: "11.0"
+          # Apple Silicon is paused for now (OLE-114); uncomment to bring it back.
+          # - target: aarch64-apple-darwin
+          #   runner: macos-15
+          #   min_macos: "11.0"
     runs-on: ${{ matrix.runner }}
     env:
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min_macos }}
