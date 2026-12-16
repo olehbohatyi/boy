@@ -36,9 +36,10 @@ cargo test -- --ignored   # tests that hit the network
 ## Rules
 
 - **No GitHub API and no tokens.** Versions come from the `releases/latest` redirect, files from `releases/download/<tag>/<file>`.
-- **Nothing outside the boy home.** Archive entries, `path` values and symlinked commands must stay inside the package folder; boy never edits shell files or anything else on the system.
+- **Nothing outside the boy home.** Archive entries, `path` values and symlinked commands must stay inside the package folder; boy never edits shell files or anything else on the system. The one exception is `type = "app"`: the `.app` goes to `/Applications`, boy deletes only an app it recorded in `lock.toml`, and never replaces one it did not put there.
 - **Never leave half state.** Download into `temp/`, stage the release there, then move it into `pkgs/` in one rename; on any error `temp/`, `pkgs/`, `bins/` and `lock.toml` are left as they were.
-- **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved.
+- **One installer, no code per program:** a definition (`type`, `file`, `path`, `bins`, `link`, `self`) says everything about a program. Only a source in `src/from/` has code of its own.
+- **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved (only a `link` into an app is absolute).
 - **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `name`, `info`, `from`, `repo`, `tags`, `sums`, `plat`, `file`, `path`). Unknown keys in a definition are an error.
 - **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing.
 - **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, six in `src/from/` and `src/cmds/`.
