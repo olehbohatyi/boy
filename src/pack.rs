@@ -1,8 +1,9 @@
-//! Unpacking release files.
+//! Unpacking release files: archives, and `.dmg` images holding a macOS app.
 
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Component, Path};
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
@@ -13,6 +14,8 @@ pub enum Form {
     TarGz,
     TarXz,
     Zip,
+    /// A disk image with a macOS app; see `copy_app`.
+    Dmg,
 }
 
 impl Form {
@@ -23,6 +26,8 @@ impl Form {
             Form::TarXz
         } else if file.ends_with(".zip") {
             Form::Zip
+        } else if file.ends_with(".dmg") {
+            Form::Dmg
         } else {
             Form::Bare
         }
@@ -60,7 +65,7 @@ pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
                     let mut target = String::new();
                     entry.read_to_string(&mut target)?;
                     // The real folder the link goes in: its own path may hold links.
-                    check_link(&root, &parent.canonicalize()?, &rel, &target)?;
+                    check_link(&root, &parent.canonicalize()?, &rel, &target, ".zip")?;
                     std::os::unix::fs::symlink(&target, &out)
                         .with_context(|| format!("cannot create {}", out.display()))?;
                     continue;
@@ -90,20 +95,20 @@ pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
             let _ = std::fs::remove_file(&tar_path);
             result
         }
-        Form::Bare => bail!("not an archive"),
+        Form::Bare | Form::Dmg => bail!("not an archive"),
     }
 }
 
-/// A link made from a `.zip` entry must stay inside the package, whatever else the
-/// archive holds. So the target is relative and has `..` only at its start, and those
+/// A link from a `.zip` or a `.dmg` (`what`) must stay inside the package, whatever
+/// else the file holds. So the target is relative and has `..` only at its start, and those
 /// do not climb above `root`, counted from `parent`, the real folder the link is in
 /// (no links left in it). Every link then ends inside `root`; a later one that goes
 /// through it does too. Checking the text alone would not be enough: `a/b -> ..`
 /// followed by `c -> a/b/..` leaves `root`.
-fn check_link(root: &Path, parent: &Path, link: &Path, target: &str) -> Result<()> {
+fn check_link(root: &Path, parent: &Path, link: &Path, target: &str, what: &str) -> Result<()> {
     let outside = || {
         anyhow::anyhow!(
-            "`{}` in the .zip points outside the package",
+            "`{}` in the {what} points outside the package",
             link.display()
         )
     };
@@ -122,6 +127,114 @@ fn check_link(root: &Path, parent: &Path, link: &Path, target: &str) -> Result<(
             Component::CurDir => {}
             _ => return Err(outside()),
         }
+    }
+    Ok(())
+}
+
+/// Copy `app` (a name such as `Zed.app`) out of the `.dmg` to `dest`, which must not
+/// exist yet. The image is mounted read-only on the folder `mount`, and unmounted
+/// again whatever happens. On an error nothing is left at `dest`.
+#[allow(dead_code)] // used once boy can insert an app
+pub fn copy_app(dmg: &Path, app: &str, mount: &Path, dest: &Path) -> Result<()> {
+    if app.contains('/') || app.starts_with('.') || !app.ends_with(".app") {
+        bail!("`{app}` is not an app name such as `Zed.app` (check `path`)");
+    }
+    if std::fs::symlink_metadata(dest).is_ok() {
+        bail!("{} already exists", dest.display());
+    }
+    let image = Image::attach(dmg, mount)?;
+    let source = image.mount.join(app);
+    // A real folder: an image may hold a link of that name to anywhere.
+    if !std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir()) {
+        bail!("there is no `{app}` in the .dmg (check `path`)");
+    }
+    let root = source.canonicalize()?;
+    check_links(&root, &root)?;
+    // `ditto` keeps the signature, links, permissions and attributes of an app.
+    let copied = run(Command::new("/usr/bin/ditto").arg(&root).arg(dest));
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(dest);
+    }
+    copied.with_context(|| format!("cannot copy `{app}` out of the .dmg"))
+}
+
+/// Check every link below `dir`, a folder of the app at `root`.
+fn check_links(root: &Path, dir: &Path) -> Result<()> {
+    let entries =
+        std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            check_links(root, &path)?;
+        } else if kind.is_symlink() {
+            let target = std::fs::read_link(&path)?;
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            check_link(root, dir, rel, &target.to_string_lossy(), ".dmg")?;
+        }
+    }
+    Ok(())
+}
+
+/// A mounted disk image, unmounted when dropped.
+struct Image {
+    mount: std::path::PathBuf,
+}
+
+impl Image {
+    fn attach(dmg: &Path, mount: &Path) -> Result<Self> {
+        std::fs::create_dir_all(mount)
+            .with_context(|| format!("cannot create {}", mount.display()))?;
+        let attached = run(Command::new("/usr/bin/hdiutil")
+            .args([
+                "attach",
+                "-nobrowse",
+                "-readonly",
+                "-noautoopen",
+                "-mountpoint",
+            ])
+            .arg(mount)
+            .arg(dmg));
+        if let Err(e) = attached {
+            let _ = std::fs::remove_dir(mount);
+            // An image with a license agreement waits for an answer and gets none.
+            return Err(e).context("cannot open the .dmg; the download may be damaged");
+        }
+        Ok(Self {
+            mount: mount.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        let detach = |force: &[&str]| {
+            run(Command::new("/usr/bin/hdiutil")
+                .arg("detach")
+                .arg(&self.mount)
+                .args(force))
+        };
+        if let Err(e) = detach(&[]).or_else(|_| detach(&["-force"])) {
+            eprintln!("warning: cannot unmount {}: {e:#}", self.mount.display());
+        }
+        // Only when empty, so never anything that is still mounted.
+        let _ = std::fs::remove_dir(&self.mount);
+    }
+}
+
+/// Run a system tool quietly; on failure report what it wrote to stderr.
+fn run(command: &mut Command) -> Result<()> {
+    let tool = command.get_program().to_string_lossy().into_owned();
+    let out = command
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("cannot run {tool}"))?;
+    if !out.status.success() {
+        bail!(
+            "{tool} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(())
 }
@@ -152,6 +265,7 @@ mod tests {
         assert_eq!(Form::of("x.tgz"), Form::TarGz);
         assert_eq!(Form::of("helix-25.07.1-x86_64-macos.tar.xz"), Form::TarXz);
         assert_eq!(Form::of("x.zip"), Form::Zip);
+        assert_eq!(Form::of("Zed-x86_64.dmg"), Form::Dmg);
     }
 
     fn tar_gz(path: &Path, entries: &[(&str, &[u8], u32)]) {
@@ -386,7 +500,7 @@ mod tests {
     fn allows_zip_symlinks_that_stay_inside() {
         let root = Path::new("/r");
         let check = |parent: &str, target: &str| {
-            check_link(root, &root.join(parent), Path::new("link"), target)
+            check_link(root, &root.join(parent), Path::new("link"), target, ".zip")
         };
         for (parent, target) in [
             ("a/b", "../x"),
@@ -401,6 +515,100 @@ mod tests {
         assert!(check("a", "../../x").is_err());
         assert!(check("", "..").is_err());
         assert!(check("a", "b/../c").is_err());
-        assert!(check_link(root, Path::new("/elsewhere"), Path::new("l"), "x").is_err());
+        assert!(check_link(root, Path::new("/elsewhere"), Path::new("l"), "x", ".zip").is_err());
+    }
+
+    /// A `.dmg` with the content `fill` puts in its root.
+    fn image(dir: &Path, fill: impl FnOnce(&Path)) -> std::path::PathBuf {
+        let source = dir.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        fill(&source);
+        let dmg = dir.join("x.dmg");
+        run(Command::new("/usr/bin/hdiutil")
+            .args(["create", "-quiet", "-fs", "HFS+", "-srcfolder"])
+            .arg(&source)
+            .arg(&dmg))
+        .unwrap();
+        dmg
+    }
+
+    /// `Test.app` with an executable and a link to it, as frameworks in real apps have.
+    fn app(root: &Path) {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let macos = root.join("Test.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(macos.join("test"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(macos.join("test"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        symlink("test", macos.join("also")).unwrap();
+    }
+
+    fn assert_unmounted(mount: &Path) {
+        assert!(!mount.exists(), "{} is left", mount.display());
+        let info = Command::new("/usr/bin/hdiutil")
+            .arg("info")
+            .output()
+            .unwrap();
+        let info = String::from_utf8_lossy(&info.stdout).into_owned();
+        assert!(!info.contains(mount.to_str().unwrap()), "{info}");
+    }
+
+    #[test]
+    fn copies_an_app_out_of_a_dmg_and_unmounts_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = image(dir.path(), app);
+        let (mount, dest) = (dir.path().join("mount"), dir.path().join("Out.app"));
+
+        copy_app(&dmg, "Test.app", &mount, &dest).unwrap();
+
+        let exe = dest.join("Contents/MacOS/test");
+        assert_eq!(exe.metadata().unwrap().permissions().mode() & 0o111, 0o111);
+        let link = std::fs::read_link(dest.join("Contents/MacOS/also")).unwrap();
+        assert_eq!(link, Path::new("test"));
+        assert_unmounted(&mount);
+
+        // What is there already is never merged into or replaced.
+        let err = copy_app(&dmg, "Test.app", &mount, &dest).unwrap_err();
+        assert!(err.to_string().contains("already exists"), "{err}");
+    }
+
+    #[test]
+    fn refuses_a_missing_app_or_a_link_out_of_it_and_unmounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = image(dir.path(), |root| {
+            app(root);
+            std::os::unix::fs::symlink("/usr", root.join("Test.app/Contents/out")).unwrap();
+            std::os::unix::fs::symlink("Test.app", root.join("Alias.app")).unwrap();
+        });
+        let (mount, dest) = (dir.path().join("mount"), dir.path().join("Out.app"));
+
+        for (name, says) in [
+            ("Test.app", "points outside"),
+            ("Alias.app", "no `Alias.app`"),
+            ("Other.app", "no `Other.app`"),
+            ("../Test.app", "not an app name"),
+        ] {
+            let err = copy_app(&dmg, name, &mount, &dest).unwrap_err().to_string();
+            assert!(err.contains(says), "{name}: {err}");
+            assert!(!dest.exists(), "{name}");
+            assert_unmounted(&mount);
+        }
+    }
+
+    #[test]
+    fn refuses_a_file_that_is_not_a_disk_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = dir.path().join("x.dmg");
+        std::fs::write(&dmg, "<html>").unwrap();
+        let mount = dir.path().join("mount");
+
+        let err = copy_app(&dmg, "Test.app", &mount, &dir.path().join("Out.app")).unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("cannot open the .dmg"),
+            "{err:#}"
+        );
+        assert_unmounted(&mount);
     }
 }
