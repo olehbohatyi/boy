@@ -30,7 +30,7 @@ target() {
     fi
     case "$arch" in
         x86_64) echo x86_64-apple-darwin ;;
-        arm64 | aarch64) echo aarch64-apple-darwin ;;
+        arm64 | aarch64) fail "there is no Apple Silicon build for now" ;;
         *) fail "unsupported cpu: $arch" ;;
     esac
 }

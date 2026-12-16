@@ -29,11 +29,11 @@ The user types `boy i jq` and never needs to know where the program comes from o
 | Version | OS | Targets | Testing |
 |---|---|---|---|
 | v1 | macOS 13+ Intel | `x86_64-apple-darwin` | By hand on my Mac (macOS 13.7, Intel) |
-| v1 | macOS 13+ Apple Silicon | `aarch64-apple-darwin` | CI on an arm64 macOS runner |
+| paused | macOS 13+ Apple Silicon | `aarch64-apple-darwin` | Not built or released for now |
 | v1.1 | Linux | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | Docker containers |
 | later | Windows | `x86_64-pc-windows-msvc` | To be decided |
 
-boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel, 11.0 for Apple Silicon). Binaries are built in CI and published in GitHub Releases.
+boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0 for Apple Silicon when it is built again). Binaries are built in CI and published in GitHub Releases.
 
 ## 5. Folder Layout
 
@@ -277,7 +277,7 @@ Answering `n` keeps the old versions, and the next `boy u` asks again. An empty 
 
 - **First install:** `curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | sh`. The script is served as a raw file from `main` of the boy repository, so it always matches the latest code. It downloads the latest release for the Mac's architecture by direct link, checks it against `SHA256SUMS`, and runs `boy i boy` so boy creates `~/.boy` (or `$BOY_HOME`) and records itself in `lock.toml`. Then it offers to add `~/.boy/bins` to PATH: on yes it appends one `export PATH=...` line to `~/.zshrc` (zsh) or `~/.bash_profile` (bash); otherwise, or without a terminal, it prints the line. If boy is already installed, it stops and points to `boy u boy`. A manual download from the releases page works too.
 - **PATH:** boy itself never edits shell startup files. If `bins/` is not on PATH, boy prints the one line to add.
-- **Self-update:** boy is in its own registry (`defs/boy.toml`). Releases come from `.github/workflows/release.yml`: pushing a tag `v<version>` that matches `Cargo.toml` builds both macOS targets and publishes `boy-<version>-<target>.tar.gz` (binary at the archive root) and `SHA256SUMS`. Every utility in the family copies this workflow. `boy u` updates it like any other package: the new version is extracted into `pkgs/boy/<version>/` and the `bins/boy` symlink is switched. This is safe on macOS even while boy is running.
+- **Self-update:** boy is in its own registry (`defs/boy.toml`). Releases come from `.github/workflows/release.yml`: pushing a tag `v<version>` that matches `Cargo.toml` builds the macOS target (Intel only for now) and publishes `boy-<version>-<target>.tar.gz` (binary at the archive root) and `SHA256SUMS`. Every utility in the family copies this workflow. `boy u` updates it like any other package: the new version is extracted into `pkgs/boy/<version>/` and the `bins/boy` symlink is switched. This is safe on macOS even while boy is running.
 
 ## 10. Language and Stack
 
@@ -333,7 +333,7 @@ The archive layouts are confirmed when each definition is written.
 - `boy l` and `boy s` work against those three.
 - `boy u` updates boy itself.
 - `install.sh` installs boy from a release on a clean macOS 13.
-- CI builds and publishes boy's release binaries for `x86_64-apple-darwin` and `aarch64-apple-darwin`.
+- CI builds and publishes boy's release binary for `x86_64-apple-darwin` (`aarch64-apple-darwin` is paused).
 
 After v1, fzf, helix, ripgrep-all and delta are added to the registry one at a time. Each breaks one assumption of the first three.
 

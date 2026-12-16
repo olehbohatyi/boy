@@ -7,4 +7,5 @@ sums = "SHA256SUMS"
 
 [plat]
 macos-x86_64  = { file = "boy-{version}-x86_64-apple-darwin.tar.gz", path = "boy" }
-macos-aarch64 = { file = "boy-{version}-aarch64-apple-darwin.tar.gz", path = "boy" }
+# Apple Silicon is paused for now (OLE-114): releases have no file for it.
+# macos-aarch64 = { file = "boy-{version}-aarch64-apple-darwin.tar.gz", path = "boy" }
