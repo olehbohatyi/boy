@@ -51,8 +51,8 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel, 11.0
 - `bins/` holds **relative** symlinks, for example `bins/jq -> ../pkgs/jq/1.8.2/jq`. Together with the next rule, this makes the whole folder portable. The one exception is a `link` into an app (section 6.5), which is absolute because the app is in `/Applications`.
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
-- `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `type = "app"` and the full path of the `.app` it copied.
-- The one place outside the boy folder boy ever writes is `/Applications`, and only for `type = "app"`.
+- `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied.
+- The one place outside the boy folder boy ever writes is `/Applications`, and only for `kind = "app"`.
 
 ## 6. Registry
 
@@ -71,14 +71,14 @@ All keys have four letters.
 |---|---|---|
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
 | `info` | no | One-line description, shown and searched by `boy s`. Every registry definition has one. |
-| `type` | no | What the program is: `cli` (default), a command-line program linked in `bins/`, or `app`, a macOS desktop app copied to `/Applications` (section 6.5). |
+| `kind` | no | What the program is: `cli` (default), a command-line program linked in `bins/`, or `app`, a macOS desktop app copied to `/Applications` (section 6.5). |
 | `from` | yes | Source type. Selects the implementation that fetches it: `github`, `oracle` or `python`. |
 | `repo` | yes | Where the program lives in that source: for `github` the repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `python` the Python series, for example `3.15`. |
 | `tags` | no | Release tag pattern. Default `v{version}`. |
 | `bins` | yes for `cli`, not allowed for `app` | Commands the package provides. Each gets a symlink in `bins/`. With several commands, each is found in the same folder as `path`. |
 | `sums` | no | Name of the checksum file in the release, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
 | `site` | no | `github` only. An `https://` address the release files and checksum files are downloaded from instead of the GitHub release; the version still comes from GitHub. May contain `{version}` and no other placeholder. |
-| `self` | no | `true` when the program updates itself (for example Zed or VS Code). `boy u` then leaves it alone. Default `false`. |
+| `skip` | no | `true` when `boy u` must leave the program alone, usually because it updates itself (for example Zed or VS Code). Default `false`. |
 | `link` | no, `app` only | Commands inside the app that get a link in `bins/`: `link = { zed = "Contents/MacOS/cli" }` makes `bins/zed` (section 6.5). |
 | `[plat]` | yes | One entry per supported platform: `file` is the release file name, `path` is the executable inside the archive (or the name to save a bare binary as); for `app` it is the name of the `.app` inside the file. |
 
@@ -113,7 +113,7 @@ macos-x86_64  = { file = "hyperfine-v{version}-x86_64-apple-darwin.tar.gz", path
 macos-aarch64 = { file = "hyperfine-v{version}-aarch64-apple-darwin.tar.gz", path = "hyperfine-v{version}-aarch64-apple-darwin/hyperfine" }
 ```
 
-Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, `.dmg` (only for `type = "app"`), and bare binaries.
+Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, `.dmg` (only for `kind = "app"`), and bare binaries.
 
 A symbolic link inside a `.zip` is unpacked as a link, as in a `.tar`; a link whose target leaves the package folder is refused. A macOS app in a `.zip` needs its links to keep its signature valid.
 
@@ -170,15 +170,15 @@ To decide before building:
 
 ### 6.5 Applications
 
-`type = "app"` is for a desktop program that ships as a macOS app, usually a `.dmg` on a GitHub release. The definition names the `.dmg` as `file` and the app inside it as `path`:
+`kind = "app"` is for a desktop program that ships as a macOS app, usually a `.dmg` on a GitHub release. The definition names the `.dmg` as `file` and the app inside it as `path`:
 
 ```toml
 name = "zed"
 info = "High-performance code editor"
 from = "github"
 repo = "zed-industries/zed"
-type = "app"
-self = true
+kind = "app"
+skip = true
 link = { zed = "Contents/MacOS/cli" }
 
 [plat]
@@ -189,10 +189,10 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 - **Insert:** boy downloads the `.dmg` into `temp/` and checks it as for any program. It mounts the image read-only and hidden (`hdiutil attach -nobrowse -readonly`) on a folder inside `temp/`, copies the `.app` to `/Applications` with `ditto`, which keeps the signature, links and attributes, and unmounts the image. The image is unmounted on every path, also after an error. The copy first gets a hidden temporary name in `/Applications` and is renamed in one step, so `/Applications` never holds a half copy.
 - **Not mine, not touched:** if `/Applications/<name>.app` already exists and `lock.toml` has no record of it, boy stops and says to remove or move it. boy never replaces an app it did not put there.
 - **Found by macOS:** because the app is in `/Applications`, Spotlight and Launchpad find it. boy downloads without the quarantine flag, so macOS does not ask to confirm the first start.
-- **Record:** `lock.toml` gets the version, the release file, `type = "app"` and the full path of the `.app`.
+- **Record:** `lock.toml` gets the version, the release file, `kind = "app"` and the full path of the `.app`.
 - **Remove:** `boy r <name>` deletes the `.app` at the recorded path and the record, and removes the links. It deletes nothing else: the path must be directly inside `/Applications` and end in `.app`, or boy refuses.
 - **Commands:** `link` maps a command name to a file inside the app. boy makes `bins/<name>` a symlink to `/Applications/<App>.app/<file>`. This is the one **absolute** symlink boy makes, because the app is outside the boy folder. It does not break when the boy folder moves.
-- **Updates:** with `self = true`, `boy u` and `boy u <name>` skip the app and say that it updates itself. Without it, boy replaces the app in the same way as on insert, but not while the app is running: it asks to quit it first. `boy i <name>@<version>` works as for any program.
+- **Updates:** with `skip = true`, `boy u` and `boy u <name>` skip the app and say so. Without it, boy replaces the app in the same way as on insert, but not while the app is running: it asks to quit it first. `boy i <name>@<version>` works as for any program.
 - **Not in v1:** `.pkg` installers, the App Store, and apps outside `/Applications`.
 
 ## 7. Network: the github Source
@@ -245,7 +245,7 @@ The help and the README name each command with a six-letter word, on purpose: `i
 | `boy r <name>` | Remove the package folder and its symlinks, and drop it from `lock.toml`. For an app, also delete its `.app` from `/Applications`. |
 | `boy l` | List installed packages with their versions, marking pinned ones. |
 | `boy s [query]` | Search the local registry copy by name, description and commands, ignoring case; without a query, list every program. No network, except that the very first search fetches the registry. |
-| `boy u` | Refresh the registry, update every package that is not pinned and does not update itself (`self = true`), then clean up. |
+| `boy u` | Refresh the registry, update every package that is not pinned and has no `skip = true`, then clean up. |
 | `boy u <name>` | Update one package. This also unpins it. |
 
 `boy l` prints one line per package, sorted by name, in aligned columns; pinned packages are marked. With nothing installed it prints `nothing inserted`.

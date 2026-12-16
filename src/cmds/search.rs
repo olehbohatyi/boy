@@ -63,7 +63,7 @@ fn matches(def: &Def, query: Option<&str>) -> bool {
     };
     def.name.to_lowercase().contains(&q)
         || def.info.to_lowercase().contains(&q)
-        || def.bins.iter().any(|b| b.to_lowercase().contains(&q))
+        || def.commands().any(|b| b.to_lowercase().contains(&q))
 }
 
 /// One line per program, aligned; installed ones are marked with their version:
@@ -128,6 +128,8 @@ mod tests {
                 pinned: false,
                 file: String::new(),
                 bins: vec![],
+                kind: None,
+                path: None,
             },
         );
         assert_eq!(
@@ -163,7 +165,7 @@ mod tests {
         let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let mut seen = std::collections::BTreeMap::new();
         for def in load_all(&defs).unwrap() {
-            for bin in &def.bins {
+            for bin in def.commands() {
                 if let Some(other) = seen.insert(bin.clone(), def.name.clone()) {
                     panic!("`{bin}` is provided by both {other} and {}", def.name);
                 }

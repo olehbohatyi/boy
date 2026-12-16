@@ -107,6 +107,8 @@ mod tests {
                 pinned: false,
                 file: String::new(),
                 bins: vec![name.into()],
+                kind: None,
+                path: None,
             },
         );
     }

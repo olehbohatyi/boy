@@ -1,10 +1,10 @@
 //! Program definitions from the registry (`defs/<name>.toml`).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,15 +13,37 @@ pub struct Def {
     /// One-line description, shown and searched by `boy s`.
     #[serde(default)]
     pub info: String,
+    #[serde(default)]
+    pub kind: Kind,
     pub from: String,
     pub repo: String,
     #[serde(default = "default_tags")]
     pub tags: String,
+    /// Commands of a `cli` program. An app has `link` instead.
+    #[serde(default)]
     pub bins: Vec<String>,
+    /// Commands inside an app: the name in `bins/` and the file it points to.
+    #[serde(default)]
+    pub link: BTreeMap<String, String>,
+    /// `boy u` leaves the program alone, usually because it updates itself.
+    #[allow(dead_code)] // read once `boy u` handles it
+    #[serde(default)]
+    pub skip: bool,
     pub sums: Option<String>,
     /// Where to download release files from instead of the GitHub release.
     pub site: Option<String>,
     pub plat: BTreeMap<String, Plat>,
+}
+
+/// The `kind` key: what the program is.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// A command-line program, linked in `bins/`.
+    #[default]
+    Cli,
+    /// A macOS desktop app, copied to `/Applications`.
+    App,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,8 +60,9 @@ fn default_tags() -> String {
 impl Def {
     pub fn parse(text: &str) -> Result<Self> {
         let def: Def = toml::from_str(text)?;
-        if def.bins.is_empty() {
-            bail!("`bins` is empty");
+        match def.kind {
+            Kind::Cli => def.check_cli()?,
+            Kind::App => def.check_app()?,
         }
         TagPattern::new(&def.tags)?;
         if let Some(site) = &def.site {
@@ -54,6 +77,55 @@ impl Def {
             }
         }
         Ok(def)
+    }
+
+    fn check_cli(&self) -> Result<()> {
+        if self.bins.is_empty() {
+            bail!("`bins` is empty");
+        }
+        if !self.link.is_empty() {
+            bail!("`link` works only with `kind = \"app\"` (check `link`)");
+        }
+        if let Some(plat) = self.plat.values().find(|p| p.file.ends_with(".dmg")) {
+            bail!(
+                "`{}` needs `kind = \"app\"`: boy opens a .dmg only for an app (check `file`)",
+                plat.file
+            );
+        }
+        Ok(())
+    }
+
+    fn check_app(&self) -> Result<()> {
+        if !self.bins.is_empty() {
+            bail!("an app has no `bins`; name its commands in `link`");
+        }
+        for plat in self.plat.values() {
+            if !plat.file.ends_with(".dmg") {
+                bail!("the `file` of an app must be a .dmg, not `{}`", plat.file);
+            }
+            let plain = !plat.path.contains('/') && !plat.path.starts_with('.');
+            if !plain || !plat.path.ends_with(".app") {
+                bail!(
+                    "the `path` of an app must be a name such as `Zed.app`, not `{}`",
+                    plat.path
+                );
+            }
+        }
+        for (name, file) in &self.link {
+            check_name(name)?;
+            let inside = Path::new(file)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)));
+            if file.is_empty() || !inside {
+                bail!("`link` must point inside the app, not to `{file}` (check `link`)");
+            }
+        }
+        Ok(())
+    }
+
+    /// The command names the program puts in `bins/`.
+    pub fn commands(&self) -> impl Iterator<Item = &String> {
+        self.bins.iter().chain(self.link.keys())
     }
 
     /// Load `<defs>/<name>.toml`.
@@ -536,5 +608,72 @@ mod tests {
             expand("hyperfine-v{version}-x86_64-apple-darwin.tar.gz", "2.0.0"),
             "hyperfine-v2.0.0-x86_64-apple-darwin.tar.gz"
         );
+    }
+
+    const ZED: &str = r#"
+        name = "zed"
+        from = "github"
+        repo = "zed-industries/zed"
+        kind = "app"
+        skip = true
+        link = { zed = "Contents/MacOS/cli" }
+
+        [plat]
+        macos-x86_64  = { file = "Zed-x86_64.dmg", path = "Zed.app" }
+        macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
+    "#;
+
+    #[test]
+    fn parses_an_app() {
+        let def = Def::parse(ZED).unwrap();
+        assert_eq!(def.kind, Kind::App);
+        assert!(def.skip);
+        assert_eq!(def.commands().collect::<Vec<_>>(), ["zed"]);
+    }
+
+    #[test]
+    fn a_program_is_a_command_line_one_that_boy_updates_unless_it_says_otherwise() {
+        let def = Def::parse(JQ).unwrap();
+        assert_eq!(def.kind, Kind::Cli);
+        assert!(!def.skip);
+        assert_eq!(def.commands().collect::<Vec<_>>(), ["jq"]);
+    }
+
+    #[test]
+    fn refuses_an_app_definition_that_breaks_a_rule() {
+        for (from, to, says) in [
+            ("kind = \"app\"", "kind = \"gui\"", "gui"),
+            ("skip = true", "bins = [\"zed\"]", "no `bins`"),
+            ("Zed-x86_64.dmg", "Zed-x86_64.zip", "must be a .dmg"),
+            (
+                "path = \"Zed.app\" }\n        macos-a",
+                "path = \"a/Zed.app\" }\n        macos-a",
+                "`path`",
+            ),
+            (
+                "path = \"Zed.app\" }\n        macos-a",
+                "path = \"Zed\" }\n        macos-a",
+                "`path`",
+            ),
+            ("Contents/MacOS/cli", "../cli", "`link`"),
+            ("Contents/MacOS/cli", "/bin/sh", "`link`"),
+            ("{ zed =", "{ \"a/b\" =", "a/b"),
+        ] {
+            let text = ZED.replacen(from, to, 1);
+            assert_ne!(text, ZED, "{from} not found");
+            let err = format!("{:#}", Def::parse(&text).unwrap_err());
+            assert!(err.contains(says), "{to}: {err}");
+        }
+    }
+
+    #[test]
+    fn refuses_app_keys_on_a_command_line_program() {
+        let linked = JQ.replacen("bins", "link = { jq = \"x\" }\nbins", 1);
+        let err = Def::parse(&linked).unwrap_err().to_string();
+        assert!(err.contains("`link`"), "{err}");
+
+        let dmg = JQ.replacen("jq-macos-amd64", "jq.dmg", 1);
+        let err = Def::parse(&dmg).unwrap_err().to_string();
+        assert!(err.contains("needs `kind"), "{err}");
     }
 }
