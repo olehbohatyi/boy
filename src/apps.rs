@@ -1,6 +1,7 @@
 //! Desktop apps: the one thing boy puts outside its home, in `/Applications`.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
@@ -61,17 +62,45 @@ pub fn set_aside(path: &Path) -> Result<PathBuf> {
     Ok(aside)
 }
 
+/// Fail when a program from inside the app at `path` is running.
+pub fn check_not_running(path: &Path) -> Result<()> {
+    // The full path of every process' executable, one per line.
+    let out = Command::new("/bin/ps")
+        .args(["-axww", "-o", "comm="])
+        .output()
+        .context("cannot run /bin/ps")?;
+    if !out.status.success() {
+        bail!("cannot tell which programs are running (/bin/ps failed)");
+    }
+    let inside = format!("{}/", path.display());
+    let running = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|line| line.starts_with(&inside));
+    if running {
+        bail!("{} is running; quit it and run this again", path.display());
+    }
+    Ok(())
+}
+
 /// Copy `app` out of the `.dmg` into `folder`, then call `record` with its full path.
 /// The copy gets a hidden name first and is renamed in one step, so `folder` never
-/// holds a half app. On any error, `record` failing too, nothing is left there.
+/// holds a half app. `old` is the app boy put there before, which this one replaces.
+/// On any error, `record` failing too, `folder` is left as it was.
 pub fn place(
     dmg: &Path,
     app: &str,
     mount: &Path,
     folder: &Path,
+    old: Option<&Path>,
     record: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
-    check_free(folder, app)?;
+    let path = folder.join(app);
+    // The place for the new app must be free, unless what is there is the old one.
+    let free = || match old {
+        Some(old) if old == path => Ok(()),
+        _ => check_free(folder, app),
+    };
+    free()?;
     let staged: PathBuf = folder.join(format!(".{app}.boy-part"));
     // Only boy uses this name: it is left over from a run that was killed.
     if staged.exists() {
@@ -80,25 +109,60 @@ pub fn place(
     }
     pack::copy_app(dmg, app, mount, &staged)?;
 
-    let path = folder.join(app);
+    // Move the old app out of the way only now, when the new one is ready.
+    let set_old_aside = || -> Result<Option<(&Path, PathBuf)>> {
+        match old {
+            Some(old) if check_removable(folder, old)? => {
+                check_not_running(old)?;
+                Ok(Some((old, set_aside(old)?)))
+            }
+            _ => Ok(None),
+        }
+    };
+    let aside = match set_old_aside() {
+        Ok(aside) => aside,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(e);
+        }
+    };
+    let put_back = || {
+        if let Some((old, aside)) = &aside
+            && let Err(e) = std::fs::rename(aside, old)
+        {
+            eprintln!(
+                "warning: cannot put {} back ({e}); it is in {}",
+                old.display(),
+                aside.display()
+            );
+        }
+    };
+
     let moved = check_free(folder, app).and_then(|()| {
         std::fs::rename(&staged, &path).with_context(|| format!("cannot create {}", path.display()))
     });
     if let Err(e) = moved {
         let _ = std::fs::remove_dir_all(&staged);
+        put_back();
         return Err(e);
     }
     if let Err(e) = record(&path) {
         if let Err(left) = std::fs::remove_dir_all(&path) {
             eprintln!("warning: cannot delete {}: {left}", path.display());
         }
+        put_back();
         return Err(e);
+    }
+    if let Some((_, aside)) = &aside
+        && let Err(e) = std::fs::remove_dir_all(aside)
+    {
+        eprintln!("warning: cannot delete {}: {e}", aside.display());
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::pack::tests::{app, image};
 
@@ -156,10 +220,17 @@ mod tests {
         let part = dir.path().join("test-1.0.part");
         std::fs::rename(&dmg, &part).unwrap();
 
-        place(&part, "Test.app", &dir.path().join("mount"), &folder, |p| {
-            recorded = Some(p.to_path_buf());
-            Ok(())
-        })
+        place(
+            &part,
+            "Test.app",
+            &dir.path().join("mount"),
+            &folder,
+            None,
+            |p| {
+                recorded = Some(p.to_path_buf());
+                Ok(())
+            },
+        )
         .unwrap();
 
         assert_eq!(recorded, Some(folder.join("Test.app")));
@@ -173,9 +244,14 @@ mod tests {
         std::fs::create_dir(folder.join("Test.app")).unwrap();
         std::fs::write(folder.join("Test.app/mine"), "x").unwrap();
 
-        let err = place(&dmg, "Test.app", &dir.path().join("mount"), &folder, |_| {
-            panic!("must not be recorded")
-        })
+        let err = place(
+            &dmg,
+            "Test.app",
+            &dir.path().join("mount"),
+            &folder,
+            None,
+            |_| panic!("must not be recorded"),
+        )
         .unwrap_err()
         .to_string();
 
@@ -188,9 +264,14 @@ mod tests {
     fn nothing_is_left_when_the_app_cannot_be_recorded() {
         let (dir, dmg, folder) = setup();
 
-        let err = place(&dmg, "Test.app", &dir.path().join("mount"), &folder, |_| {
-            bail!("disk full")
-        })
+        let err = place(
+            &dmg,
+            "Test.app",
+            &dir.path().join("mount"),
+            &folder,
+            None,
+            |_| bail!("disk full"),
+        )
         .unwrap_err();
 
         assert_eq!(err.to_string(), "disk full");
@@ -202,9 +283,110 @@ mod tests {
         let (dir, dmg, folder) = setup();
         let mount = dir.path().join("mount");
 
-        assert!(place(&dmg, "Other.app", &mount, &folder, |_| Ok(())).is_err());
+        assert!(place(&dmg, "Other.app", &mount, &folder, None, |_| Ok(())).is_err());
 
         assert!(names(&folder).is_empty());
         assert!(!mount.exists());
+    }
+
+    /// An app boy put there earlier, told apart from the new one by a file in it.
+    fn old_app(folder: &Path, name: &str) -> PathBuf {
+        let old = folder.join(name);
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("old"), "x").unwrap();
+        old
+    }
+
+    #[test]
+    fn replaces_the_old_app_also_when_its_name_changed() {
+        for name in ["Test.app", "Before.app"] {
+            let (dir, dmg, folder) = setup();
+            let old = old_app(&folder, name);
+            let mount = dir.path().join("mount");
+
+            place(&dmg, "Test.app", &mount, &folder, Some(&old), |_| Ok(())).unwrap();
+
+            assert_eq!(names(&folder), ["Test.app"], "{name}");
+            assert_eq!(names(&folder.join("Test.app")), ["Contents"], "{name}");
+        }
+    }
+
+    #[test]
+    fn the_old_app_is_put_back_when_the_new_one_cannot_be_recorded() {
+        let (dir, dmg, folder) = setup();
+        let old = old_app(&folder, "Test.app");
+        let mount = dir.path().join("mount");
+
+        let err = place(&dmg, "Test.app", &mount, &folder, Some(&old), |_| {
+            bail!("disk full")
+        })
+        .unwrap_err();
+
+        assert_eq!(err.to_string(), "disk full");
+        assert_eq!(names(&folder), ["Test.app"]);
+        assert_eq!(names(&old), ["old"]);
+    }
+
+    #[test]
+    fn another_app_in_the_new_place_is_not_replaced() {
+        let (dir, dmg, folder) = setup();
+        let old = old_app(&folder, "Before.app");
+        std::fs::create_dir(folder.join("Test.app")).unwrap();
+        let mount = dir.path().join("mount");
+
+        assert!(place(&dmg, "Test.app", &mount, &folder, Some(&old), |_| Ok(())).is_err());
+
+        assert_eq!(names(&folder), ["Before.app", "Test.app"]);
+    }
+
+    /// A program started from inside `app`; it is stopped when dropped.
+    pub struct Running(std::process::Child);
+
+    impl Running {
+        pub fn in_app(app: &Path) -> Self {
+            let exe = app.join("Contents/MacOS/waits");
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::copy("/bin/sleep", &exe).unwrap();
+            // macOS kills a copy of a system program until it is signed again.
+            let signed = Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(signed.status.success(), "{signed:?}");
+            let mut child = Command::new(&exe).arg("60").spawn().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "it did not stay running"
+            );
+            Self(child)
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn a_running_app_is_noticed_and_not_replaced() {
+        let (dir, dmg, folder) = setup();
+        let old = old_app(&folder, "Test.app");
+        check_not_running(&old).unwrap();
+        let _running = Running::in_app(&old);
+        let mount = dir.path().join("mount");
+
+        let err = place(&dmg, "Test.app", &mount, &folder, Some(&old), |_| {
+            panic!("must not be recorded")
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains("quit it"), "{err}");
+        assert_eq!(names(&folder), ["Test.app"]);
+        assert_eq!(names(&old), ["Contents", "old"]);
     }
 }
