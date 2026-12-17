@@ -130,13 +130,15 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
     std::fs::rename(&stage, &pkg_dir)
         .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
 
+    let ours = Path::new("..").join("pkgs").join(name);
+    let mut linked = Vec::new();
     for bin in &def.bins {
-        let target = Path::new("..")
-            .join("pkgs")
-            .join(name)
-            .join(version)
-            .join(bin_path(&exe, bin, def.bins.len()));
+        if !is_ours_to_link(home, bin, name, &[&ours]) {
+            continue;
+        }
+        let target = ours.join(version).join(bin_path(&exe, bin, def.bins.len()));
         link(&target, &home.bins().join(bin))?;
+        linked.push(bin.clone());
     }
 
     let mut lock = Lock::load(&home.lock())?;
@@ -146,7 +148,7 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
             version: version.to_string(),
             pinned,
             file,
-            bins: def.bins.clone(),
+            bins: linked,
             kind: None,
             path: None,
         },
@@ -204,7 +206,7 @@ pub fn put_app(
                 kind: Some(Kind::App),
                 path: Some(path.to_string_lossy().into_owned()),
             };
-            record_app(home, def, path, entry)
+            record_app(home, def, path, old_path, entry)
         },
     );
     let _ = std::fs::remove_file(&part);
@@ -218,15 +220,28 @@ pub fn put_app(
 /// Point the app's commands at the files inside the app at `path`, and record it.
 /// These are the only absolute links boy makes: the app is outside the boy folder.
 /// On an error the links are left as they were.
-fn record_app(home: &Home, def: &Def, path: &Path, entry: Entry) -> Result<()> {
+fn record_app(
+    home: &Home,
+    def: &Def,
+    path: &Path,
+    old: Option<&Path>,
+    mut entry: Entry,
+) -> Result<()> {
+    // Links into the app, the replaced one too, are this program's.
+    let ours: Vec<&Path> = [Some(path), old].into_iter().flatten().collect();
+    entry.bins.clear();
     // Each link made, with what was there before.
     let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let run = || {
         for (command, file) in &def.link {
+            if !is_ours_to_link(home, command, &def.name, &ours) {
+                continue;
+            }
             let at = home.bins().join(command);
             let before = std::fs::read_link(&at).ok();
             link(&path.join(file), &at)?;
             made.push((at, before));
+            entry.bins.push(command.clone());
         }
         let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(def.name.clone(), entry);
@@ -242,6 +257,29 @@ fn record_app(home: &Home, def: &Def, path: &Path, entry: Entry) -> Result<()> {
         }
     }
     result
+}
+
+/// Whether `name` may make `bins/<command>`: nothing is there, or a link of its own,
+/// which points into one of `ours`. Anything else is left as it is, with a warning.
+fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bool {
+    let Ok(target) = std::fs::read_link(home.bins().join(command)) else {
+        // Nothing there, or not a link: `link` refuses to replace a file.
+        return true;
+    };
+    if ours.iter().any(|own| target.starts_with(own)) {
+        return true;
+    }
+    let owner = Lock::load(&home.lock()).ok().and_then(|lock| {
+        lock.pkgs
+            .into_iter()
+            .find(|(other, e)| other != name && e.bins.iter().any(|b| b == command))
+    });
+    let whose = match owner {
+        Some((other, _)) => format!("belongs to `{other}`"),
+        None => format!("points to {}", target.display()),
+    };
+    eprintln!("warning: `{command}` already {whose}; left as it is, `{name}` does not provide it");
+    false
 }
 
 /// Remove the links into the old app that the new one no longer provides.
@@ -502,7 +540,7 @@ mod tests {
         let (_dir, home, folder, app) = app_setup();
         let def = app_def("zed = \"Contents/cli\"");
 
-        record_app(&home, &def, &app, app_entry(&app, &["zed"])).unwrap();
+        record_app(&home, &def, &app, None, app_entry(&app, &["zed"])).unwrap();
 
         let at = home.bins().join("zed");
         assert_eq!(std::fs::read_link(&at).unwrap(), app.join("Contents/cli"));
@@ -517,14 +555,15 @@ mod tests {
     fn links_are_put_back_when_the_app_cannot_be_recorded() {
         let (_dir, home, _folder, app) = app_setup();
         let def = app_def("a = \"Contents/cli\", b = \"Contents/other\"");
-        link(Path::new("before"), &home.bins().join("a")).unwrap();
+        let before = app.join("Contents/other");
+        link(&before, &home.bins().join("a")).unwrap();
         // `b` cannot be linked: a file is in the way.
         std::fs::write(home.bins().join("b"), "mine").unwrap();
 
-        assert!(record_app(&home, &def, &app, app_entry(&app, &["a", "b"])).is_err());
+        assert!(record_app(&home, &def, &app, None, app_entry(&app, &["a", "b"])).is_err());
 
         let a = std::fs::read_link(home.bins().join("a")).unwrap();
-        assert_eq!(a, PathBuf::from("before"));
+        assert_eq!(a, before);
         assert_eq!(
             std::fs::read_to_string(home.bins().join("b")).unwrap(),
             "mine"
@@ -533,10 +572,41 @@ mod tests {
     }
 
     #[test]
+    fn a_command_of_another_program_is_not_taken_over() {
+        let (_dir, home, _folder, app) = app_setup();
+        let def = app_def("zed = \"Contents/cli\", other = \"Contents/other\"");
+        let theirs = Path::new("../pkgs/foo/1.0/zed");
+        link(theirs, &home.bins().join("zed")).unwrap();
+
+        record_app(&home, &def, &app, None, app_entry(&app, &[])).unwrap();
+
+        assert_eq!(std::fs::read_link(home.bins().join("zed")).unwrap(), theirs);
+        // The rest is linked, and only that is recorded.
+        assert!(home.bins().join("other").exists());
+        assert_eq!(
+            Lock::load(&home.lock()).unwrap().pkgs["zed"].bins,
+            ["other"]
+        );
+    }
+
+    #[test]
+    fn own_links_and_free_names_may_be_linked() {
+        let (_dir, home, _folder, _app) = app_setup();
+        let ours = Path::new("../pkgs/jq");
+        let linkable = || is_ours_to_link(&home, "jq", "jq", &[ours]);
+        assert!(linkable());
+        link(Path::new("../pkgs/jq/1.7/jq"), &home.bins().join("jq")).unwrap();
+        assert!(linkable());
+        // A package whose name only starts the same way is another one.
+        link(Path::new("../pkgs/jqx/1.0/jq"), &home.bins().join("jq")).unwrap();
+        assert!(!linkable());
+    }
+
+    #[test]
     fn a_command_the_new_version_dropped_loses_its_link() {
         let (_dir, home, _folder, app) = app_setup();
         let def = app_def("a = \"Contents/cli\", b = \"Contents/other\", c = \"Contents/cli\"");
-        record_app(&home, &def, &app, app_entry(&app, &["a", "b", "c"])).unwrap();
+        record_app(&home, &def, &app, None, app_entry(&app, &["a", "b", "c"])).unwrap();
         // `c` was taken over by something else since.
         link(Path::new("elsewhere"), &home.bins().join("c")).unwrap();
 
