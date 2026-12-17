@@ -45,11 +45,13 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
   temp/       downloads in progress
   conf.toml   boy settings
   lock.toml   installed packages
+  init.sh     shell setup of the installed programs (section 6.4, planned)
 ```
 
 - Every release is kept whole in `pkgs/<name>/<version>/`, so tools that need files next to the binary (for example a `runtime/` folder) work.
 - A command in `bins/` that is not the program's own link is never overwritten: boy warns, leaves it, and does not provide that command.
 - `bins/` holds **relative** symlinks, for example `bins/jq -> ../pkgs/jq/1.8.2/jq`. Together with the next rule, this makes the whole folder portable. The one exception is a `link` into an app (section 6.5), which is absolute because the app is in `/Applications`.
+- Next to the version folders, `pkgs/<name>/live` is a relative symlink into the installed one (section 6.4, planned). `live` is therefore not accepted as a version.
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
 - `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied.
@@ -137,37 +139,66 @@ boy 0.3.0 and older understand neither `{file}`, BSD lines nor a bare hash, and 
 
 ### 6.4 Per-program setup (planned)
 
-Not built yet, and not part of version 1. Some programs need more than a command in `bins/`: a variable (`JAVA_HOME` for `jdk`), an extra folder on `PATH`, an alias, or a line for shell completion.
+Not built yet, and not part of version 1. Some programs need more than a command in `bins/`: a variable (`JAVA_HOME` for `jdk`) or a line the shell runs at startup (`starship`, `zoxide`, `fzf`).
 
-A definition declares this in an optional `[init]` table. There are no install scripts.
+A definition declares this in an optional `[init]` table, for `cli` programs only. It describes; there are no install scripts.
 
 | Key | Meaning |
 |---|---|
-| `envs` | Environment variables to set. |
-| `dirs` | Extra folders to add to `PATH`. |
-| `abbr` | Shell aliases. |
-| `eval` | Lines the shell runs at startup, for example shell completion. |
-| `note` | Message printed after install. |
+| `live` | A folder inside the package that variables point to, for example `jdk-{version}.jdk/Contents/Home`. Default: the version folder itself. |
+| `envs` | Environment variables to set. A value is plain text and may use `{live}`. |
+| `eval` | One command of the program itself whose output the shell runs at startup. It may use `{shell}` (`zsh` or `bash`). |
+| `note` | Message printed after insert. |
 
 ```toml
+# jdk
 [init]
-envs = { JAVA_HOME = "{pkgs}/jdk-{version}.jdk/Contents/Home" }
-note = "open a new terminal"
+live = "jdk-{version}.jdk/Contents/Home"
+envs = { JAVA_HOME = "{live}" }
+
+# zoxide
+[init]
+eval = "zoxide init {shell}"
 ```
 
-`{pkgs}` is the folder of the installed version, `pkgs/<name>/<version>/`.
+**Stable link.** `pkgs/<name>/live` is a relative symlink to the `live` folder of the installed version; boy moves it on every insert and update, and `{live}` is its path. So a variable stays right in a terminal that was open during `boy u`.
 
-- boy collects `[init]` from every installed program into one generated file, `<home>/init.sh`, and rewrites it on install, update and remove. Removing a program therefore removes its setup.
-- The user adds one line to their shell startup file, once: `source "$HOME/.boy/init.sh"` (or the path of their boy home). `install.sh` may offer it, as it does for `PATH`. boy itself still never edits shell startup files.
-- boy 0.5.0 and older reject unknown keys, so the order is: code, then a release, then definitions that use `[init]`.
+**One file.** boy collects `[init]` from every installed program into one file, `<home>/init.sh`, read by both zsh and bash:
 
-To decide before building:
+```sh
+# written by boy: changes here are lost
+if [ -n "${ZSH_VERSION-}" ]; then
+  boy_shell=zsh
+  eval 'boy_home=${${(%):-%x}:A:h}'
+else
+  boy_shell=bash
+  boy_home=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+fi
 
-- **Two shells:** zsh and bash must both be able to read the file, while `eval` lines often differ per shell (`starship init zsh`, `starship init bash`).
-- **Moving the home:** the file must stay correct when the boy home is moved (section 3), so it cannot simply hold absolute paths.
-- **`PATH` rule:** section 5 makes `bins/` the only folder added to `PATH`; `dirs` changes that.
-- **Several versions of one tool:** for example two JDK majors both provide `java`, so there must be a way to pick the active one.
-- **Trust:** `eval` lines run in the user's shell, so they are only as safe as the registry.
+export PATH="$boy_home/bins:$PATH"
+export JAVA_HOME="$boy_home/pkgs/jdk/live"
+eval "$("$boy_home/bins/starship" init "$boy_shell")"
+eval "$("$boy_home/bins/zoxide" init "$boy_shell")"
+
+unset boy_shell boy_home
+```
+
+- The file finds the boy folder from its own location, so it holds no absolute path and stays right when the folder is moved (section 3).
+- `PATH` comes first, then the variables, then the `eval` lines, each in the order of program names.
+- boy rewrites it on insert, update and remove, from `lock.toml` and the local definitions. It is written in `temp/` and moved onto `init.sh` in one rename. Removing a program therefore removes its setup. The file is never deleted, so the line that reads it never fails.
+- **All or nothing:** the `live` link and `init.sh` change in the same step as the links in `bins/` and `lock.toml`. If any of them cannot be written, all are left as they were and the insert, update or remove fails.
+- **It works at once:** there is no question per program. Inserting `starship` changes the prompt in the next terminal.
+
+**The one line in the shell startup file** is `source "$HOME/.boy/init.sh"` (or the path of the boy home). `install.sh` adds it instead of the `PATH` line, after asking, to `~/.zshrc` for zsh or `~/.bash_profile` for bash. Other shells are not supported: the `PATH` line is printed for them. boy itself never edits shell startup files: when it creates `init.sh` for the first time, for example after updating from an older boy, it prints the line for the user to add in place of the old `PATH`, `JAVA_HOME`, `starship init` and `zoxide init` lines.
+
+**Limits, so that a definition stays a description:**
+
+- `eval` starts with one of the program's own `bins`, which boy runs by its path in `bins/`. Its arguments are plain words; `{shell}` is the only placeholder, and shell syntax (quotes, `$`, `;`, `|`, `&`, redirects, new lines) is refused.
+- A variable name is letters, digits and `_`, and is not `PATH`. Two registry definitions may not set the same variable.
+- No extra `PATH` folders and no aliases: nothing needs the first, and aliases are the user's own.
+- One version of a program at a time, so there is nothing to choose between two JDKs yet.
+
+**Order of work:** code, then a release, then definitions that use `[init]`: boy 0.8.0 and older reject unknown keys.
 
 ### 6.5 Applications
 
@@ -276,7 +307,7 @@ Answering `n` keeps the old versions, and the next `boy u` asks again. An empty 
 
 ## 9. Install and Self-Update
 
-- **First install:** `curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | sh`. The script is served as a raw file from `main` of the boy repository, so it always matches the latest code. It downloads the latest release for the Mac's architecture by direct link, checks it against `SHA256SUMS`, and runs `boy i boy` so boy creates `~/.boy` (or `$BOY_HOME`) and records itself in `lock.toml`. Then it offers to add `~/.boy/bins` to PATH: on yes it appends one `export PATH=...` line to `~/.zshrc` (zsh) or `~/.bash_profile` (bash); otherwise, or without a terminal, it prints the line. If boy is already installed, it stops and points to `boy u boy`. A manual download from the releases page works too.
+- **First install:** `curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | sh`. The script is served as a raw file from `main` of the boy repository, so it always matches the latest code. It downloads the latest release for the Mac's architecture by direct link, checks it against `SHA256SUMS`, and runs `boy i boy` so boy creates `~/.boy` (or `$BOY_HOME`) and records itself in `lock.toml`. Then it offers to add `~/.boy/bins` to PATH: on yes it appends one `export PATH=...` line to `~/.zshrc` (zsh) or `~/.bash_profile` (bash); otherwise, or without a terminal, it prints the line. With section 6.4 the line becomes `source` of `init.sh`, which sets `PATH` too. If boy is already installed, it stops and points to `boy u boy`. A manual download from the releases page works too.
 - **PATH:** boy itself never edits shell startup files. If `bins/` is not on PATH, boy prints the one line to add.
 - **Self-update:** boy is in its own registry (`defs/boy.toml`). Releases come from `.github/workflows/release.yml`: pushing a tag `v<version>` that matches `Cargo.toml` builds the macOS target (Intel only for now) and publishes `boy-<version>-<target>.tar.gz` (binary at the archive root) and `SHA256SUMS`. Every utility in the family copies this workflow. `boy u` updates it like any other package: the new version is extracted into `pkgs/boy/<version>/` and the `bins/boy` symlink is switched. This is safe on macOS even while boy is running.
 
@@ -340,7 +371,7 @@ After v1, fzf, helix, ripgrep-all and delta are added to the registry one at a t
 
 ## 15. Open Questions
 
-None for version 1. The planned per-program setup has its own open points (section 6.4).
+None.
 
 ## 16. Workflow
 
