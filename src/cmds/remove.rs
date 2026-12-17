@@ -4,21 +4,26 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::apps;
 use crate::defs::Kind;
 use crate::home::Home;
-use crate::lock::Lock;
+use crate::lock::{Entry, Lock};
 
 pub fn remove(home: &Home, name: &str) -> Result<()> {
+    remove_from(home, name, Path::new(apps::FOLDER))
+}
+
+/// `remove` with the folder apps are in.
+fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     let mut lock = Lock::load(&home.lock())?;
     let Some(entry) = lock.pkgs.get(name).cloned() else {
         bail!("`{name}` is not inserted");
     };
-    // Forgetting it would leave the app in /Applications with nothing to say it is boy's.
-    if entry.kind == Some(Kind::App) {
-        bail!("`{name}` is a desktop app, which this boy cannot remove yet");
-    }
 
     home.ensure()?;
+    if entry.kind == Some(Kind::App) {
+        return remove_app(home, &mut lock, name, &entry, folder);
+    }
 
     // 1. Move the package out of pkgs/ in one rename. Until the lock is saved this is
     //    undone on any error, so a failed removal leaves the package as it was.
@@ -34,11 +39,10 @@ pub fn remove(home: &Home, name: &str) -> Result<()> {
     };
 
     let mut removed: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let result = unlink_and_forget(home, &mut lock, name, &entry.bins, &mut removed);
+    let ours = Path::new("..").join("pkgs").join(name);
+    let result = unlink_and_forget(home, &mut lock, name, &entry.bins, &ours, &mut removed);
     if let Err(e) = result {
-        for (link, target) in &removed {
-            let _ = std::os::unix::fs::symlink(target, link);
-        }
+        relink(&removed);
         if moved {
             let _ = std::fs::rename(&trash, &pkg_dir);
         }
@@ -53,6 +57,54 @@ pub fn remove(home: &Home, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Remove an app the same way: set it aside, drop its links and record, then delete.
+fn remove_app(
+    home: &Home,
+    lock: &mut Lock,
+    name: &str,
+    entry: &Entry,
+    folder: &Path,
+) -> Result<()> {
+    let path = entry
+        .path
+        .as_deref()
+        .map(Path::new)
+        .with_context(|| format!("lock.toml has no `path` for `{name}`"))?;
+    let aside = if apps::check_removable(folder, path)? {
+        Some(apps::set_aside(path)?)
+    } else {
+        None
+    };
+
+    let mut removed = Vec::new();
+    // An app's commands are links into the app itself.
+    let result = unlink_and_forget(home, lock, name, &entry.bins, path, &mut removed);
+    if let Err(e) = result {
+        relink(&removed);
+        if let Some(aside) = &aside {
+            let _ = std::fs::rename(aside, path);
+        }
+        return Err(e);
+    }
+
+    match aside {
+        Some(aside) => {
+            if let Err(e) = std::fs::remove_dir_all(&aside) {
+                eprintln!("warning: cannot delete {}: {e}", aside.display());
+            }
+        }
+        None => println!("{} was already deleted", path.display()),
+    }
+    println!("removed {name} {}", entry.version);
+    Ok(())
+}
+
+fn relink(removed: &[(PathBuf, PathBuf)]) {
+    for (link, target) in removed {
+        let _ = std::os::unix::fs::symlink(target, link);
+    }
+}
+
 /// 2. Remove the package's links (only those still pointing into it), then
 /// 3. drop it from the lock. Links removed so far are recorded for a rollback.
 fn unlink_and_forget(
@@ -60,13 +112,13 @@ fn unlink_and_forget(
     lock: &mut Lock,
     name: &str,
     bins: &[String],
+    ours: &Path,
     removed: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<()> {
-    let ours = Path::new("..").join("pkgs").join(name);
     for bin in bins {
         let link = home.bins().join(bin);
         match std::fs::read_link(&link) {
-            Ok(target) if target.starts_with(&ours) => {
+            Ok(target) if target.starts_with(ours) => {
                 std::fs::remove_file(&link)
                     .with_context(|| format!("cannot remove {}", link.display()))?;
                 removed.push((link, target));
@@ -89,7 +141,6 @@ fn unlink_and_forget(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lock::Entry;
 
     /// A home with `name` installed the way `boy i` leaves it.
     fn inserted(home: &Home, lock: &mut Lock, name: &str, version: &str) {
@@ -203,6 +254,99 @@ mod tests {
             "link restored and resolves"
         );
         assert!(Lock::load(&home.lock()).unwrap().pkgs.contains_key("jq"));
+    }
+
+    /// A temporary `/Applications` with `zed` in it, as `boy i` leaves an app, with a
+    /// command linked into it.
+    fn app_inserted(dir: &Path, home: &Home) -> (PathBuf, PathBuf) {
+        let folder = dir.join("Applications");
+        let app = folder.join("Zed.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(app.join("Contents/MacOS/cli"), "x").unwrap();
+        std::os::unix::fs::symlink(app.join("Contents/MacOS/cli"), home.bins().join("zed"))
+            .unwrap();
+        record(home, &app);
+        (folder, app)
+    }
+
+    fn record(home: &Home, path: &Path) {
+        let mut lock = Lock::default();
+        lock.pkgs.insert(
+            "zed".into(),
+            Entry {
+                version: "1.0".into(),
+                pinned: false,
+                file: "Zed.dmg".into(),
+                bins: vec!["zed".into()],
+                kind: Some(Kind::App),
+                path: Some(path.to_string_lossy().into_owned()),
+            },
+        );
+        lock.save(&home.lock()).unwrap();
+    }
+
+    fn recorded(home: &Home) -> bool {
+        Lock::load(&home.lock()).unwrap().pkgs.contains_key("zed")
+    }
+
+    #[test]
+    fn removes_an_app_its_links_and_record() {
+        let (dir, home) = setup();
+        let (folder, app) = app_inserted(dir.path(), &home);
+        std::fs::create_dir(folder.join("Mine.app")).unwrap();
+
+        remove_from(&home, "zed", &folder).unwrap();
+
+        assert!(!app.exists());
+        assert!(std::fs::symlink_metadata(home.bins().join("zed")).is_err());
+        assert!(!recorded(&home));
+        let left: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["Mine.app"]);
+    }
+
+    #[test]
+    fn an_app_deleted_by_hand_only_loses_its_record() {
+        let (dir, home) = setup();
+        let (folder, app) = app_inserted(dir.path(), &home);
+        std::fs::remove_dir_all(&app).unwrap();
+
+        remove_from(&home, "zed", &folder).unwrap();
+
+        assert!(std::fs::symlink_metadata(home.bins().join("zed")).is_err());
+        assert!(!recorded(&home));
+    }
+
+    #[test]
+    fn a_recorded_path_outside_the_folder_removes_nothing() {
+        let (dir, home) = setup();
+        let (folder, app) = app_inserted(dir.path(), &home);
+        let outside = dir.path().join("Precious.app");
+        std::fs::create_dir(&outside).unwrap();
+        record(&home, &outside);
+
+        let err = remove_from(&home, "zed", &folder).unwrap_err().to_string();
+
+        assert!(err.contains("nothing was removed"), "{err}");
+        assert!(outside.is_dir());
+        assert!(app.is_dir());
+        assert!(home.bins().join("zed").exists());
+        assert!(recorded(&home));
+    }
+
+    #[test]
+    fn a_failed_lock_save_puts_an_app_back() {
+        let (dir, home) = setup();
+        let (folder, app) = app_inserted(dir.path(), &home);
+        std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
+
+        assert!(remove_from(&home, "zed", &folder).is_err());
+
+        assert!(app.join("Contents/MacOS/cli").is_file());
+        assert!(home.bins().join("zed").exists());
+        assert!(recorded(&home));
     }
 
     #[test]

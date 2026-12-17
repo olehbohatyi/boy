@@ -21,6 +21,46 @@ pub fn check_free(folder: &Path, app: &str) -> Result<()> {
     Ok(())
 }
 
+/// boy deletes only an app directly inside `folder`, whatever the lock says: the path
+/// must be `<folder>/<Name>.app`, and a real folder if it is there at all.
+/// Returns whether it is there.
+pub fn check_removable(folder: &Path, path: &Path) -> Result<bool> {
+    let named = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".app") && !n.starts_with('.'));
+    if !named || path.parent() != Some(folder) {
+        bail!(
+            "`{}` is not an app in {} (check `path` in lock.toml); nothing was removed",
+            path.display(),
+            folder.display()
+        );
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => bail!(
+            "{} is not the app boy put there; remove or move it, then run this again",
+            path.display()
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+/// Rename the app at `path` to a hidden name next to it, in one step, so that it can
+/// be put back until it is deleted. Returns the new path.
+pub fn set_aside(path: &Path) -> Result<PathBuf> {
+    let name = path.file_name().context("no app name")?.to_string_lossy();
+    let aside = path.with_file_name(format!(".{name}.boy-old"));
+    // Only boy uses this name: it is left over from a run that was killed.
+    if aside.exists() {
+        std::fs::remove_dir_all(&aside)
+            .with_context(|| format!("cannot delete {}", aside.display()))?;
+    }
+    std::fs::rename(path, &aside).with_context(|| format!("cannot remove {}", path.display()))?;
+    Ok(aside)
+}
+
 /// Copy `app` out of the `.dmg` into `folder`, then call `record` with its full path.
 /// The copy gets a hidden name first and is renamed in one step, so `folder` never
 /// holds a half app. On any error, `record` failing too, nothing is left there.
@@ -78,6 +118,32 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn only_an_app_directly_inside_the_folder_may_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Applications");
+        std::fs::create_dir_all(folder.join("Real.app")).unwrap();
+        std::fs::create_dir_all(folder.join("Sub/Deep.app")).unwrap();
+        std::fs::create_dir_all(dir.path().join("Other.app")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("Other.app"), folder.join("Link.app")).unwrap();
+
+        assert!(check_removable(&folder, &folder.join("Real.app")).unwrap());
+        assert!(!check_removable(&folder, &folder.join("Gone.app")).unwrap());
+        for bad in [
+            folder.clone(),
+            dir.path().join("Other.app"),
+            folder.join("Sub/Deep.app"),
+            folder.join("../Other.app"),
+            folder.join("Sub"),
+            folder.join(".app"),
+            folder.join("Link.app"),
+            PathBuf::from("Real.app"),
+            PathBuf::new(),
+        ] {
+            assert!(check_removable(&folder, &bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
