@@ -36,7 +36,7 @@ cargo test -- --ignored   # tests that hit the network
 ## Rules
 
 - **No GitHub API and no tokens.** Versions come from the `releases/latest` redirect, files from `releases/download/<tag>/<file>`.
-- **Nothing outside the boy home,** except an app's `.app` in `/Applications` (`kind = "app"`). Archive entries, `path` values and symlinked commands must stay inside the package folder; boy never edits shell files or anything else on the system. The one exception is `kind = "app"`: the `.app` goes to `/Applications`, boy deletes only an app it recorded in `lock.toml`, and never replaces one it did not put there.
+- **Nothing outside the boy home.** Archive entries, `path` values and symlinked commands must stay inside the package folder; boy never edits shell files or anything else on the system. The one exception is `kind = "app"`: the `.app` goes to `/Applications`, boy deletes only an app it recorded in `lock.toml`, and never replaces one it did not put there.
 - **Never leave half state.** Download into `temp/`, stage the release there, then move it into `pkgs/` in one rename; on any error `temp/`, `pkgs/`, `bins/` and `lock.toml` are left as they were.
 - **One installer, no code per program:** a definition (`kind`, `file`, `path`, `bins`, `link`, `skip`) says everything about a program. Only a source in `src/from/` has code of its own.
 - **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved (only a `link` into an app is absolute).
