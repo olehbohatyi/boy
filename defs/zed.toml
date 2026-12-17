@@ -1,0 +1,13 @@
+name = "zed"
+info = "High-performance code editor"
+from = "github"
+repo = "zed-industries/zed"
+kind = "app"
+# Zed updates itself.
+skip = true
+link = { zed = "Contents/MacOS/cli" }
+
+# The release has no checksum file.
+[plat]
+macos-x86_64  = { file = "Zed-x86_64.dmg", path = "Zed.app" }
+macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
