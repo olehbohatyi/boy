@@ -20,6 +20,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/home.rs`: the boy home (`BOY_HOME`, else found from the boy binary, else `~/.boy`) and its folders `bins/`, `pkgs/`, `defs/`, `temp/`, `lock.toml`.
 - `src/defs.rs`: program definitions (`defs/<name>.toml`), tag patterns, platform keys.
 - `src/lock.rs`: `lock.toml`.
+- `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
 - `src/from.rs`: dispatch on a definition's `from`; `src/from/`: one module per source.
   - `github.rs`: public release links only.
   - `oracle.rs`: Oracle JDK.
