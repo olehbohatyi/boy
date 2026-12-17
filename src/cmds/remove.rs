@@ -14,7 +14,7 @@ pub fn remove(home: &Home, name: &str) -> Result<()> {
 }
 
 /// `remove` with the folder apps are in.
-fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
+pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     let mut lock = Lock::load(&home.lock())?;
     let Some(entry) = lock.pkgs.get(name).cloned() else {
         bail!("`{name}` is not inserted");

@@ -85,13 +85,15 @@ pub fn check_not_running(path: &Path) -> Result<()> {
 /// Copy `app` out of the `.dmg` into `folder`, then call `record` with its full path.
 /// The copy gets a hidden name first and is renamed in one step, so `folder` never
 /// holds a half app. `old` is the app boy put there before, which this one replaces.
-/// On any error, `record` failing too, `folder` is left as it was.
+/// `needs` are files that must be in the new app. On any error, `record` failing too,
+/// `folder` is left as it was.
 pub fn place(
     dmg: &Path,
     app: &str,
     mount: &Path,
     folder: &Path,
     old: Option<&Path>,
+    needs: &[&str],
     record: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let path = folder.join(app);
@@ -108,6 +110,10 @@ pub fn place(
             .with_context(|| format!("cannot delete {}", staged.display()))?;
     }
     pack::copy_app(dmg, app, mount, &staged)?;
+    if let Some(missing) = needs.iter().find(|file| !staged.join(file).is_file()) {
+        let _ = std::fs::remove_dir_all(&staged);
+        bail!("`{missing}` is not in `{app}` (check `link`)");
+    }
 
     // Move the old app out of the way only now, when the new one is ready.
     let set_old_aside = || -> Result<Option<(&Path, PathBuf)>> {
@@ -226,6 +232,7 @@ pub mod tests {
             &dir.path().join("mount"),
             &folder,
             None,
+            &[],
             |p| {
                 recorded = Some(p.to_path_buf());
                 Ok(())
@@ -250,6 +257,7 @@ pub mod tests {
             &dir.path().join("mount"),
             &folder,
             None,
+            &[],
             |_| panic!("must not be recorded"),
         )
         .unwrap_err()
@@ -270,6 +278,7 @@ pub mod tests {
             &dir.path().join("mount"),
             &folder,
             None,
+            &[],
             |_| bail!("disk full"),
         )
         .unwrap_err();
@@ -283,7 +292,7 @@ pub mod tests {
         let (dir, dmg, folder) = setup();
         let mount = dir.path().join("mount");
 
-        assert!(place(&dmg, "Other.app", &mount, &folder, None, |_| Ok(())).is_err());
+        assert!(place(&dmg, "Other.app", &mount, &folder, None, &[], |_| Ok(())).is_err());
 
         assert!(names(&folder).is_empty());
         assert!(!mount.exists());
@@ -304,7 +313,10 @@ pub mod tests {
             let old = old_app(&folder, name);
             let mount = dir.path().join("mount");
 
-            place(&dmg, "Test.app", &mount, &folder, Some(&old), |_| Ok(())).unwrap();
+            place(&dmg, "Test.app", &mount, &folder, Some(&old), &[], |_| {
+                Ok(())
+            })
+            .unwrap();
 
             assert_eq!(names(&folder), ["Test.app"], "{name}");
             assert_eq!(names(&folder.join("Test.app")), ["Contents"], "{name}");
@@ -317,7 +329,7 @@ pub mod tests {
         let old = old_app(&folder, "Test.app");
         let mount = dir.path().join("mount");
 
-        let err = place(&dmg, "Test.app", &mount, &folder, Some(&old), |_| {
+        let err = place(&dmg, "Test.app", &mount, &folder, Some(&old), &[], |_| {
             bail!("disk full")
         })
         .unwrap_err();
@@ -334,9 +346,38 @@ pub mod tests {
         std::fs::create_dir(folder.join("Test.app")).unwrap();
         let mount = dir.path().join("mount");
 
-        assert!(place(&dmg, "Test.app", &mount, &folder, Some(&old), |_| Ok(())).is_err());
+        assert!(
+            place(&dmg, "Test.app", &mount, &folder, Some(&old), &[], |_| Ok(
+                ()
+            ))
+            .is_err()
+        );
 
         assert_eq!(names(&folder), ["Before.app", "Test.app"]);
+    }
+
+    #[test]
+    fn a_missing_file_for_a_link_leaves_the_folder_as_it_was() {
+        let (dir, dmg, folder) = setup();
+        let old = old_app(&folder, "Test.app");
+        let mount = dir.path().join("mount");
+        let needs = ["Contents/MacOS/test", "Contents/MacOS/nope"];
+
+        let err = place(
+            &dmg,
+            "Test.app",
+            &mount,
+            &folder,
+            Some(&old),
+            &needs,
+            |_| panic!("must not be recorded"),
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains("`Contents/MacOS/nope` is not in"), "{err}");
+        assert_eq!(names(&folder), ["Test.app"]);
+        assert_eq!(names(&old), ["old"]);
     }
 
     /// A program started from inside `app`; it is stopped when dropped.
@@ -379,7 +420,7 @@ pub mod tests {
         let _running = Running::in_app(&old);
         let mount = dir.path().join("mount");
 
-        let err = place(&dmg, "Test.app", &mount, &folder, Some(&old), |_| {
+        let err = place(&dmg, "Test.app", &mount, &folder, Some(&old), &[], |_| {
             panic!("must not be recorded")
         })
         .unwrap_err()
