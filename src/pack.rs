@@ -134,7 +134,6 @@ fn check_link(root: &Path, parent: &Path, link: &Path, target: &str, what: &str)
 /// Copy `app` (a name such as `Zed.app`) out of the `.dmg` to `dest`, which must not
 /// exist yet. The image is mounted read-only on the folder `mount`, and unmounted
 /// again whatever happens. On an error nothing is left at `dest`.
-#[allow(dead_code)] // used once boy can insert an app
 pub fn copy_app(dmg: &Path, app: &str, mount: &Path, dest: &Path) -> Result<()> {
     if app.contains('/') || app.starts_with('.') || !app.ends_with(".app") {
         bail!("`{app}` is not an app name such as `Zed.app` (check `path`)");
@@ -251,7 +250,7 @@ fn unxz(mut reader: impl std::io::BufRead, out: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::io::Write;
 
@@ -519,7 +518,7 @@ mod tests {
     }
 
     /// A `.dmg` with the content `fill` puts in its root.
-    fn image(dir: &Path, fill: impl FnOnce(&Path)) -> std::path::PathBuf {
+    pub fn image(dir: &Path, fill: impl FnOnce(&Path)) -> std::path::PathBuf {
         let source = dir.join("source");
         std::fs::create_dir_all(&source).unwrap();
         fill(&source);
@@ -533,7 +532,7 @@ mod tests {
     }
 
     /// `Test.app` with an executable and a link to it, as frameworks in real apps have.
-    fn app(root: &Path) {
+    pub fn app(root: &Path) {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let macos = root.join("Test.app/Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();

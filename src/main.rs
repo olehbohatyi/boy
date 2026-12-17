@@ -1,3 +1,4 @@
+mod apps;
 mod cmds;
 mod defs;
 mod from;

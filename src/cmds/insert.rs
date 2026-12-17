@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::apps;
 use crate::defs::{self, Def, Kind};
 use crate::from::Source;
 use crate::home::Home;
@@ -15,6 +16,11 @@ use crate::sync;
 
 /// Install the latest release of `name`, or with `pin` that exact version, pinned.
 pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
+    insert_into(home, name, pin, Path::new(apps::FOLDER))
+}
+
+/// `insert` with the folder apps go to.
+fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Result<()> {
     if let Some(version) = pin {
         defs::check_version(version)?;
     }
@@ -28,9 +34,6 @@ pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
             Def::load(&home.defs(), name)?
         }
     };
-    if def.kind == Kind::App {
-        bail!("`{name}` is a desktop app, which this boy cannot insert yet");
-    }
     let source = Source::of(&def)?;
     // Fail early, before any network, when this system has no release file.
     let plat = def.current_plat()?;
@@ -58,12 +61,26 @@ pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
         }
     }
 
+    if def.kind == Kind::App {
+        if let Some(old) = &previous {
+            bail!(
+                "`{name}` {} is inserted, and this boy cannot replace an app yet",
+                old.version
+            );
+        }
+        // Fail early, before the download.
+        apps::check_free(folder, &plat.path)?;
+    }
+
     let (tag, version) = match pin {
         Some(version) => source.pinned(&def, version, &defs::expand(&plat.file, version))?,
         None => source.latest(&def)?,
     };
 
-    put_version(home, &def, &tag, &version, pin.is_some())?;
+    match def.kind {
+        Kind::Cli => put_version(home, &def, &tag, &version, pin.is_some())?,
+        Kind::App => put_app(home, &def, &tag, &version, pin.is_some(), folder)?,
+    }
 
     let pinned = if pin.is_some() { " (pinned)" } else { "" };
     match previous {
@@ -86,14 +103,7 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
     let exe = safe_relative(&defs::expand(&plat.path, version))?;
     let form = Form::of(&file);
 
-    // Download into temp/, then move into place, so pkgs/ never holds a half file.
-    let part = home.temp().join(format!("{name}-{version}.part"));
-    let fetched = http::download(&source.url(def, tag, &file), &part)
-        .and_then(|()| check_sums(home, def, source, tag, version, &file, &part));
-    if let Err(e) = fetched {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
+    let part = fetch(home, def, source, tag, version, &file)?;
 
     // Unpack into a staging folder in temp/, then move it into pkgs/ in one step.
     let stage = home.temp().join(format!("{name}-{version}.d"));
@@ -134,6 +144,61 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
         },
     );
     lock.save(&home.lock())
+}
+
+/// Download and verify an app's `.dmg`, copy the app into `folder` and record it.
+fn put_app(
+    home: &Home,
+    def: &Def,
+    tag: &str,
+    version: &str,
+    pinned: bool,
+    folder: &Path,
+) -> Result<()> {
+    let name = def.name.as_str();
+    let source = Source::of(def)?;
+    let plat = def.current_plat()?;
+    let file = defs::expand(&plat.file, version);
+
+    let part = fetch(home, def, source, tag, version, &file)?;
+    let mount = home.temp().join(format!("{name}-{version}.mount"));
+    let placed = apps::place(&part, &plat.path, &mount, folder, |path| {
+        let mut lock = Lock::load(&home.lock())?;
+        lock.pkgs.insert(
+            name.to_string(),
+            Entry {
+                version: version.to_string(),
+                pinned,
+                file: file.clone(),
+                bins: Vec::new(),
+                kind: Some(Kind::App),
+                path: Some(path.to_string_lossy().into_owned()),
+            },
+        );
+        lock.save(&home.lock())
+    });
+    let _ = std::fs::remove_file(&part);
+    placed
+}
+
+/// Download one release file into `temp/` and verify it, so that nothing else ever
+/// holds a half or wrong file. Returns where it is.
+fn fetch(
+    home: &Home,
+    def: &Def,
+    source: Source,
+    tag: &str,
+    version: &str,
+    file: &str,
+) -> Result<PathBuf> {
+    let part = home.temp().join(format!("{}-{version}.part", def.name));
+    let fetched = http::download(&source.url(def, tag, file), &part)
+        .and_then(|()| check_sums(home, def, source, tag, version, file, &part));
+    if let Err(e) = fetched {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    Ok(part)
 }
 
 /// After switching versions: remove the old version's folder and any of its links
@@ -264,21 +329,32 @@ fn link(target: &Path, link: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// An app already in the folder stops before any network or change.
     #[test]
-    fn an_app_is_refused_until_boy_can_insert_one() {
+    fn an_app_boy_did_not_put_there_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::at(dir.path());
+        let home = Home::at(dir.path().join("home"));
         home.ensure().unwrap();
+        let folder = dir.path().join("Applications");
+        std::fs::create_dir_all(folder.join("Zed.app")).unwrap();
+        let plat = defs::platform_key();
         std::fs::write(
             home.defs().join("zed.toml"),
-            "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"a/b\"\n\n[plat]\n",
+            format!(
+                "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"nobody/zed\"\n\
+                 [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
+            ),
         )
         .unwrap();
 
-        let err = insert(&home, "zed", None).unwrap_err().to_string();
+        let err = insert_into(&home, "zed", None, &folder)
+            .unwrap_err()
+            .to_string();
 
-        assert!(err.contains("desktop app"), "{err}");
+        assert!(err.contains("already exists"), "{err}");
+        assert!(folder.join("Zed.app").is_dir());
         assert!(!home.lock().exists());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 
     /// A definition without this system's platform stops before any network or change.

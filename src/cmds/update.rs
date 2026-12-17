@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::cmds::insert;
-use crate::defs::Def;
+use crate::defs::{Def, Kind};
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
@@ -44,6 +44,10 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
             None => !entry.pinned,
         };
         if !wanted {
+            continue;
+        }
+        if entry.kind == Some(Kind::App) {
+            eprintln!("skipping {name}: this boy cannot update a desktop app yet");
             continue;
         }
         match upgrade(home, name, &entry.version, entry.pinned) {

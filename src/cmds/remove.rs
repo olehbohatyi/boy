@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::defs::Kind;
 use crate::home::Home;
 use crate::lock::Lock;
 
@@ -12,6 +13,10 @@ pub fn remove(home: &Home, name: &str) -> Result<()> {
     let Some(entry) = lock.pkgs.get(name).cloned() else {
         bail!("`{name}` is not inserted");
     };
+    // Forgetting it would leave the app in /Applications with nothing to say it is boy's.
+    if entry.kind == Some(Kind::App) {
+        bail!("`{name}` is a desktop app, which this boy cannot remove yet");
+    }
 
     home.ensure()?;
 
