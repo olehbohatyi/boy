@@ -61,15 +61,11 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
         }
     }
 
-    if def.kind == Kind::App {
-        if let Some(old) = &previous {
-            bail!(
-                "`{name}` {} is inserted, and this boy cannot replace an app yet",
-                old.version
-            );
-        }
+    match &previous {
+        Some(old) => check_same_kind(name, old, &def)?,
         // Fail early, before the download.
-        apps::check_free(folder, &plat.path)?;
+        None if def.kind == Kind::App => apps::check_free(folder, &plat.path)?,
+        None => {}
     }
 
     let (tag, version) = match pin {
@@ -79,13 +75,24 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
 
     match def.kind {
         Kind::Cli => put_version(home, &def, &tag, &version, pin.is_some())?,
-        Kind::App => put_app(home, &def, &tag, &version, pin.is_some(), folder)?,
+        Kind::App => put_app(
+            home,
+            &def,
+            &tag,
+            &version,
+            pin.is_some(),
+            previous.as_ref(),
+            folder,
+        )?,
     }
 
     let pinned = if pin.is_some() { " (pinned)" } else { "" };
     match previous {
         Some(old) => {
-            drop_old_version(home, name, &old, &def.bins);
+            // An app was replaced in place; only a program leaves a folder behind.
+            if def.kind == Kind::Cli {
+                drop_old_version(home, name, &old, &def.bins);
+            }
             println!("switched {name} {} -> {version}{pinned}", old.version);
         }
         None => println!("inserted {name} {version}{pinned}"),
@@ -146,23 +153,40 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
     lock.save(&home.lock())
 }
 
+/// A definition that turned from a program into an app, or back, cannot be switched to.
+pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
+    if (old.kind == Some(Kind::App)) != (def.kind == Kind::App) {
+        bail!("`{name}` changed its `kind`; run `boy r {name}`, then `boy i {name}`");
+    }
+    Ok(())
+}
+
 /// Download and verify an app's `.dmg`, copy the app into `folder` and record it.
-fn put_app(
+/// `old` is the record of the version it replaces.
+pub fn put_app(
     home: &Home,
     def: &Def,
     tag: &str,
     version: &str,
     pinned: bool,
+    old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
     let name = def.name.as_str();
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
     let file = defs::expand(&plat.file, version);
+    let old_path = old.and_then(|e| e.path.as_deref()).map(Path::new);
+    // Fail early, before the download.
+    if let Some(path) = old_path
+        && apps::check_removable(folder, path)?
+    {
+        apps::check_not_running(path)?;
+    }
 
     let part = fetch(home, def, source, tag, version, &file)?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
-    let placed = apps::place(&part, &plat.path, &mount, folder, |path| {
+    let placed = apps::place(&part, &plat.path, &mount, folder, old_path, |path| {
         let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(
             name.to_string(),
@@ -170,7 +194,7 @@ fn put_app(
                 version: version.to_string(),
                 pinned,
                 file: file.clone(),
-                bins: Vec::new(),
+                bins: old.map(|e| e.bins.clone()).unwrap_or_default(),
                 kind: Some(Kind::App),
                 path: Some(path.to_string_lossy().into_owned()),
             },
@@ -354,6 +378,37 @@ mod tests {
         assert!(err.contains("already exists"), "{err}");
         assert!(folder.join("Zed.app").is_dir());
         assert!(!home.lock().exists());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_running_app_is_refused_before_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("home"));
+        home.ensure().unwrap();
+        let folder = dir.path().join("Applications");
+        let app = folder.join("Zed.app");
+        let _running = crate::apps::tests::Running::in_app(&app);
+        let plat = defs::platform_key();
+        let def = Def::parse(&format!(
+            "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"nobody/zed\"\n\
+             [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
+        ))
+        .unwrap();
+        let old = Entry {
+            version: "1.0".into(),
+            pinned: false,
+            file: "Zed.dmg".into(),
+            bins: Vec::new(),
+            kind: Some(Kind::App),
+            path: Some(app.to_string_lossy().into_owned()),
+        };
+
+        let err = put_app(&home, &def, "v2.0", "2.0", false, Some(&old), &folder)
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("is running"), "{err}");
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 

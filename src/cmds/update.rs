@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
+use crate::apps;
 use crate::cmds::insert;
 use crate::defs::{Def, Kind};
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
-use crate::lock::Lock;
+use crate::lock::{Entry, Lock};
 use crate::sync;
 
 pub fn update(home: &Home, only: Option<&str>) -> Result<()> {
@@ -33,35 +34,17 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
         eprintln!("warning: {e:#} (using the local copy)");
     }
 
-    // 2. Upgrade. `boy u` skips pinned packages; `boy u <name>` updates and unpins.
-    let mut updated = Vec::new();
-    let mut failed = Vec::new();
-    // Not checked at all, because the network did not answer.
-    let mut unchecked = Vec::new();
-    for (name, entry) in &lock.pkgs {
-        let wanted = match only {
-            Some(only) => only == name,
-            None => !entry.pinned,
-        };
-        if !wanted {
-            continue;
-        }
-        if entry.kind == Some(Kind::App) {
-            eprintln!("skipping {name}: this boy cannot update a desktop app yet");
-            continue;
-        }
-        match upgrade(home, name, &entry.version, entry.pinned) {
-            Ok(Some(new)) => updated.push(format!("{name} {} -> {new}", entry.version)),
-            Ok(None) => {}
-            // The retries already said which host is down; say it once, not per program.
-            Err(e) if http::unreachable_host(&e).is_some() => unchecked.push(name.clone()),
-            Err(e) => {
-                eprintln!("warning: cannot update {name}: {e:#}");
-                failed.push(name.clone());
-            }
-        }
-    }
-    if let Some(line) = status(&updated, &failed, &unchecked) {
+    // 2. Upgrade.
+    let Upgrades {
+        updated,
+        failed,
+        unchecked,
+        skipped,
+    } = upgrade_all(home, &lock, only, Path::new(apps::FOLDER));
+    // `boy u <name>` of a skipped program checked nothing, so it cannot say more.
+    if (only.is_none() || skipped.is_empty())
+        && let Some(line) = status(&updated, &failed, &unchecked)
+    {
         println!("{line}");
     }
 
@@ -81,6 +64,51 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
         bail!("{problem}");
     }
     Ok(())
+}
+
+/// The outcome of the upgrade step.
+#[derive(Debug, Default)]
+struct Upgrades {
+    updated: Vec<String>,
+    failed: Vec<String>,
+    /// Not checked at all, because the network did not answer.
+    unchecked: Vec<String>,
+    /// Left alone because of `skip = true`.
+    skipped: Vec<String>,
+}
+
+/// `boy u` skips pinned packages; `boy u <name>` updates and unpins. A program with
+/// `skip = true` is left alone either way.
+fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> Upgrades {
+    let mut done = Upgrades::default();
+    for (name, entry) in &lock.pkgs {
+        let wanted = match only {
+            Some(only) => only == name,
+            None => !entry.pinned,
+        };
+        if !wanted {
+            continue;
+        }
+        // A definition that cannot be read is reported by `upgrade`.
+        if Def::load(&home.defs(), name).is_ok_and(|def| def.skip) {
+            println!("skipping {name}: `skip = true`, it is not updated by boy");
+            done.skipped.push(name.clone());
+            continue;
+        }
+        match upgrade(home, name, entry, folder) {
+            Ok(Some(new)) => done
+                .updated
+                .push(format!("{name} {} -> {new}", entry.version)),
+            Ok(None) => {}
+            // The retries already said which host is down; say it once, not per program.
+            Err(e) if http::unreachable_host(&e).is_some() => done.unchecked.push(name.clone()),
+            Err(e) => {
+                eprintln!("warning: cannot update {name}: {e:#}");
+                done.failed.push(name.clone());
+            }
+        }
+    }
+    done
 }
 
 /// What `boy u` says about the upgrade step: nothing when some programs could not be
@@ -112,11 +140,12 @@ fn problem(failed: &[String], unchecked: &[String]) -> Option<String> {
 
 /// Install the latest release next to the current one and switch to it.
 /// Returns the new version, or `None` when there is nothing newer.
-fn upgrade(home: &Home, name: &str, current: &str, pinned: bool) -> Result<Option<String>> {
+fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Option<String>> {
     let def = Def::load(&home.defs(), name)?;
+    insert::check_same_kind(name, entry, &def)?;
     let (tag, version) = Source::of(&def)?.latest(&def)?;
-    if version == current {
-        if pinned {
+    if version == entry.version {
+        if entry.pinned {
             // `boy u <name>` on a pinned package that is already the latest: just unpin.
             let mut lock = Lock::load(&home.lock())?;
             if let Some(entry) = lock.pkgs.get_mut(name) {
@@ -126,7 +155,10 @@ fn upgrade(home: &Home, name: &str, current: &str, pinned: bool) -> Result<Optio
         }
         return Ok(None);
     }
-    insert::put_version(home, &def, &tag, &version, false)?;
+    match def.kind {
+        Kind::Cli => insert::put_version(home, &def, &tag, &version, false)?,
+        Kind::App => insert::put_app(home, &def, &tag, &version, false, Some(entry), folder)?,
+    }
     Ok(Some(version))
 }
 
@@ -286,6 +318,30 @@ mod tests {
         assert!(std::fs::symlink_metadata(home.bins().join("rga-old")).is_err());
         assert!(std::fs::symlink_metadata(home.bins().join("rga")).is_ok());
         assert!(std::fs::symlink_metadata(home.bins().join("x")).is_ok());
+    }
+
+    #[test]
+    fn a_skipped_program_is_left_alone_and_not_counted_as_failed() {
+        let (_d, home) = home();
+        // A repository that does not exist: asking the network would fail.
+        std::fs::write(
+            home.defs().join("zed.toml"),
+            "name = \"zed\"\nkind = \"app\"\nskip = true\nfrom = \"github\"\n\
+             repo = \"nobody/zed\"\n[plat]\n",
+        )
+        .unwrap();
+        let mut lock = Lock::default();
+        let mut zed = entry("1.0");
+        zed.kind = Some(Kind::App);
+        zed.pinned = true;
+        lock.pkgs.insert("zed".into(), zed);
+        lock.save(&home.lock()).unwrap();
+
+        let done = upgrade_all(&home, &lock, Some("zed"), Path::new("/nowhere"));
+
+        assert_eq!(done.skipped, ["zed"]);
+        assert!(done.updated.is_empty() && done.failed.is_empty() && done.unchecked.is_empty());
+        assert!(Lock::load(&home.lock()).unwrap().pkgs["zed"].pinned);
     }
 
     /// Hits the network; run with `cargo test -- --ignored`.
