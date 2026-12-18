@@ -303,6 +303,17 @@ mod tests {
     }
 
     #[test]
+    fn the_live_link_is_not_a_stale_version() {
+        let (_d, home) = home();
+        std::fs::create_dir_all(home.pkgs().join("jdk").join("25.0.2")).unwrap();
+        std::os::unix::fs::symlink("25.0.2", home.pkgs().join("jdk").join("live")).unwrap();
+        let mut lock = Lock::default();
+        lock.pkgs.insert("jdk".into(), entry("25.0.2"));
+
+        assert!(stale_versions(&home, &lock).unwrap().is_empty());
+    }
+
+    #[test]
     fn dropping_a_version_removes_only_its_links() {
         let (_d, home) = home();
         std::fs::create_dir_all(home.pkgs().join("rga").join("1.0")).unwrap();
