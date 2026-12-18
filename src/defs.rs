@@ -29,10 +29,76 @@ pub struct Def {
     #[allow(dead_code)] // read once `boy u` handles it
     #[serde(default)]
     pub skip: bool,
+    /// Shell setup of a `cli` program (`[init]`).
+    pub init: Option<Init>,
     pub sums: Option<String>,
     /// Where to download release files from instead of the GitHub release.
     pub site: Option<String>,
     pub plat: BTreeMap<String, Plat>,
+}
+
+/// The `[init]` table: what a program needs from the shell. It only describes, so
+/// that nothing in a definition runs as a script.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Init {
+    /// The folder inside the package that variables point to; may use `{version}`.
+    pub live: Option<String>,
+    /// Environment variables to set; a value may use `{live}`.
+    #[serde(default)]
+    pub envs: BTreeMap<String, String>,
+    /// One command of the program whose output the shell runs; may use `{shell}`.
+    pub eval: Option<String>,
+    /// Printed after insert.
+    #[allow(dead_code)] // read once boy writes `init.sh`
+    pub note: Option<String>,
+}
+
+impl Init {
+    /// Everything here ends up in a shell file, so only plain text gets through.
+    fn check(&self, bins: &[String]) -> Result<()> {
+        if let Some(live) = &self.live {
+            let rest = live.replace("{version}", "0");
+            let inside = Path::new(&rest)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)));
+            if live.is_empty() || !inside || rest.contains(['{', '}']) {
+                bail!("`live` must be a folder inside the package, not `{live}` (check `live`)");
+            }
+        }
+        for (name, value) in &self.envs {
+            let shell_name = !name.starts_with(|c: char| c.is_ascii_digit())
+                && !name.is_empty()
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if !shell_name || name == "PATH" {
+                bail!("`{name}` cannot be set as a variable (check `envs`)");
+            }
+            let rest = value.replace("{live}", "");
+            let shell_syntax =
+                |c: char| c.is_control() || matches!(c, '"' | '$' | '`' | '\\' | '{' | '}');
+            if rest.contains(shell_syntax) {
+                bail!("`{name}` must be plain text, with `{{live}}` only (check `envs`)");
+            }
+        }
+        if let Some(eval) = &self.eval {
+            let mut words = eval.split(' ').filter(|w| !w.is_empty());
+            let first = words.next().unwrap_or("");
+            if !bins.iter().any(|b| b == first) {
+                bail!(
+                    "`eval` must start with one of the program's `bins`: `{eval}` (check `eval`)"
+                );
+            }
+            let plain = |w: &str| {
+                w.replace("{shell}", "")
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_./=:,+@".contains(&b))
+            };
+            if !words.all(plain) {
+                bail!("`eval` must be plain words, with `{{shell}}` only: `{eval}` (check `eval`)");
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The `kind` key: what the program is.
@@ -86,6 +152,9 @@ impl Def {
         if !self.link.is_empty() {
             bail!("`link` works only with `kind = \"app\"` (check `link`)");
         }
+        if let Some(init) = &self.init {
+            init.check(&self.bins)?;
+        }
         if let Some(plat) = self.plat.values().find(|p| p.file.ends_with(".dmg")) {
             bail!(
                 "`{}` needs `kind = \"app\"`: boy opens a .dmg only for an app (check `file`)",
@@ -98,6 +167,9 @@ impl Def {
     fn check_app(&self) -> Result<()> {
         if !self.bins.is_empty() {
             bail!("an app has no `bins`; name its commands in `link`");
+        }
+        if self.init.is_some() {
+            bail!("an app has no `[init]` (check `init`)");
         }
         for plat in self.plat.values() {
             if !plat.file.ends_with(".dmg") {
@@ -664,6 +736,65 @@ mod tests {
             let err = format!("{:#}", Def::parse(&text).unwrap_err());
             assert!(err.contains(says), "{to}: {err}");
         }
+    }
+
+    /// A definition with two commands and the `[init]` table `init`.
+    fn with_init(init: &str) -> Result<Def> {
+        Def::parse(&format!(
+            "name = \"x\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"x\", \"xx\"]\n\
+             [init]\n{init}\n[plat]\n"
+        ))
+    }
+
+    #[test]
+    fn parses_shell_setup() {
+        let def = with_init(
+            "live = \"jdk-{version}.jdk/Contents/Home\"\n\
+             envs = { JAVA_HOME = \"{live}\", _X2 = \"{live}/lib\" }\n\
+             eval = \"x init {shell} --cmd=cd\"\nnote = \"open a new terminal\"",
+        )
+        .unwrap();
+        let init = def.init.unwrap();
+        assert_eq!(init.envs["JAVA_HOME"], "{live}");
+        assert_eq!(init.eval.as_deref(), Some("x init {shell} --cmd=cd"));
+        // The other command and `{shell}` inside a word, as fzf needs.
+        with_init("eval = \"xx --{shell}\"").unwrap();
+        assert!(Def::parse(JQ).unwrap().init.is_none());
+    }
+
+    #[test]
+    fn refuses_shell_setup_that_is_more_than_a_description() {
+        for (init, says) in [
+            ("dirs = [\"a\"]", "dirs"),
+            ("live = \"../x\"", "`live`"),
+            ("live = \"/usr\"", "`live`"),
+            ("live = \"\"", "`live`"),
+            ("live = \"{home}\"", "`live`"),
+            ("envs = { PATH = \"{live}\" }", "`PATH`"),
+            ("envs = { \"A B\" = \"x\" }", "`A B`"),
+            ("envs = { 1A = \"x\" }", "`1A`"),
+            ("envs = { A = \"$HOME\" }", "plain text"),
+            ("envs = { A = '`id`' }", "plain text"),
+            ("envs = { A = 'a\"b' }", "plain text"),
+            ("envs = { A = \"a\\nb\" }", "plain text"),
+            ("envs = { A = \"{version}\" }", "plain text"),
+            ("eval = \"\"", "`bins`"),
+            ("eval = \"rm -rf x\"", "`bins`"),
+            ("eval = \"./x\"", "`bins`"),
+            ("eval = \"x; rm -rf y\"", "`bins`"),
+            ("eval = \"x init; rm\"", "plain words"),
+            ("eval = \"x $(id)\"", "plain words"),
+            ("eval = \"x a | b\"", "plain words"),
+            ("eval = \"x > f\"", "plain words"),
+            ("eval = \"x a\\nrm\"", "plain words"),
+            ("eval = \"x {home}\"", "plain words"),
+        ] {
+            let err = format!("{:#}", with_init(init).unwrap_err());
+            assert!(err.contains(says), "{init}: {err}");
+        }
+        let app = ZED.replacen("[plat]", "[init]\n        [plat]", 1);
+        let err = Def::parse(&app).unwrap_err().to_string();
+        assert!(err.contains("no `[init]`"), "{err}");
     }
 
     #[test]

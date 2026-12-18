@@ -173,6 +173,20 @@ mod tests {
         }
     }
 
+    /// Two programs setting one variable would fight over it in `init.sh`.
+    #[test]
+    fn registry_variables_are_unique() {
+        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
+        let mut seen = std::collections::BTreeMap::new();
+        for def in load_all(&defs).unwrap() {
+            for name in def.init.iter().flat_map(|init| init.envs.keys()) {
+                if let Some(other) = seen.insert(name.clone(), def.name.clone()) {
+                    panic!("`{name}` is set by both {other} and {}", def.name);
+                }
+            }
+        }
+    }
+
     /// `load_all` skips broken files with a warning, so check every file loads.
     #[test]
     fn every_registry_file_loads() {
