@@ -50,7 +50,6 @@ pub struct Init {
     /// One command of the program whose output the shell runs; may use `{shell}`.
     pub eval: Option<String>,
     /// Printed after insert.
-    #[allow(dead_code)] // read once boy writes `init.sh`
     pub note: Option<String>,
 }
 

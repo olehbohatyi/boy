@@ -132,6 +132,38 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
         return Err(e);
     }
 
+    let staged = Staged {
+        stage,
+        file,
+        exe,
+        live,
+    };
+    place(home, def, version, pinned, staged)
+}
+
+/// A release unpacked in `temp/`, ready to go into `pkgs/`.
+struct Staged {
+    stage: PathBuf,
+    /// The release file it came from.
+    file: String,
+    /// `path` of the definition, expanded.
+    exe: PathBuf,
+    /// The folder `live` points to inside the version folder; see `live_inside`.
+    live: Option<PathBuf>,
+}
+
+/// Move a staged release into `pkgs/<name>/<version>/` and make it the installed one:
+/// links, `live`, `init.sh` and the lock change together. On an error the links and
+/// `live` go back to where they pointed, `init.sh` to what it held, and a version
+/// folder this call made goes again.
+fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) -> Result<()> {
+    let name = def.name.as_str();
+    let Staged {
+        stage,
+        file,
+        exe,
+        live,
+    } = staged;
     let pkg_dir = home.pkgs().join(name).join(version);
     // The folder of a failed insert goes again; one that was there before stays.
     let replaced = pkg_dir.exists();
@@ -152,8 +184,6 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
     });
     let live_link = home.pkgs().join(name).join(defs::LIVE);
 
-    // The links, `live`, `init.sh` and the lock change together: on an error the
-    // links and `live` go back to where they pointed and `init.sh` to what it held.
     let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let mut live_was: Option<Option<PathBuf>> = None;
     let mut init_was: Option<init::Pending> = None;
@@ -614,6 +644,62 @@ mod tests {
         set_live(&live, None).unwrap();
         assert!(std::fs::symlink_metadata(&live).is_err());
         set_live(&live, None).unwrap();
+    }
+
+    /// Seven things change when a version goes in: if the last one fails, all are as before.
+    #[test]
+    fn a_failed_lock_save_leaves_the_previous_version_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        let def = with_init("[init]\nenvs = { X_HOME = \"{live}\" }");
+        let pkg = home.pkgs().join("x");
+        // Version 0.9 is installed, with its link, `live` and `init.sh`.
+        std::fs::create_dir_all(pkg.join("0.9")).unwrap();
+        std::fs::write(pkg.join("0.9").join("x"), "old").unwrap();
+        std::os::unix::fs::symlink("../pkgs/x/0.9/x", home.bins().join("x")).unwrap();
+        std::os::unix::fs::symlink("0.9", pkg.join("live")).unwrap();
+        std::fs::write(home.init(), "old init").unwrap();
+        let mut lock = Lock::default();
+        lock.pkgs.insert(
+            "x".into(),
+            Entry {
+                version: "0.9".into(),
+                pinned: false,
+                file: "x".into(),
+                bins: vec!["x".into()],
+                kind: None,
+                path: None,
+            },
+        );
+        lock.save(&home.lock()).unwrap();
+        // Version 1.0 is unpacked and ready, and saving the lock will fail.
+        let stage = home.temp().join("x-1.0.d");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("x"), "new").unwrap();
+        std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
+        let staged = Staged {
+            stage,
+            file: "x".into(),
+            exe: PathBuf::from("x"),
+            live: Some(PathBuf::new()),
+        };
+
+        assert!(place(&home, &def, "1.0", false, staged).is_err());
+
+        assert_eq!(
+            std::fs::read_link(home.bins().join("x")).unwrap(),
+            Path::new("../pkgs/x/0.9/x")
+        );
+        assert_eq!(
+            std::fs::read_link(pkg.join("live")).unwrap(),
+            Path::new("0.9")
+        );
+        assert_eq!(std::fs::read_to_string(home.init()).unwrap(), "old init");
+        assert!(!pkg.join("1.0").exists());
+        assert!(pkg.join("0.9").join("x").exists());
+        assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["x"].version, "0.9");
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 
     #[test]
