@@ -175,13 +175,7 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
         .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
 
     let ours = Path::new("..").join("pkgs").join(name);
-    let live_target = live.map(|inside| {
-        if inside.as_os_str().is_empty() {
-            PathBuf::from(version)
-        } else {
-            Path::new(version).join(inside)
-        }
-    });
+    let live_target = live.map(|inside| live_target(version, &inside));
     let live_link = home.pkgs().join(name).join(defs::LIVE);
 
     let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
@@ -262,6 +256,33 @@ fn live_inside(def: &Def, version: &str) -> Result<Option<PathBuf>> {
         Some(live) => safe_relative(&defs::expand(live, version)).map(Some),
         None => Ok(Some(PathBuf::new())),
     }
+}
+
+/// What `pkgs/<name>/live` points to, relative to its folder.
+fn live_target(version: &str, inside: &Path) -> PathBuf {
+    if inside.as_os_str().is_empty() {
+        PathBuf::from(version)
+    } else {
+        Path::new(version).join(inside)
+    }
+}
+
+/// A program whose definition got `[init]` after it was inserted has no `live` link:
+/// make it for the installed version. A folder the version does not have is only said.
+pub fn ensure_live(home: &Home, def: &Def, version: &str) -> Result<()> {
+    let Some(inside) = live_inside(def, version)? else {
+        return Ok(());
+    };
+    let live = home.pkgs().join(&def.name).join(defs::LIVE);
+    if std::fs::symlink_metadata(&live).is_ok() {
+        return Ok(());
+    }
+    let dir = home.pkgs().join(&def.name).join(version);
+    if let Err(e) = check_live(&dir, Some(&inside), &format!("{} {version}", def.name)) {
+        eprintln!("warning: {e:#}; insert `{}` again", def.name);
+        return Ok(());
+    }
+    set_live(&live, Some(&live_target(version, &inside))).map(|_| ())
 }
 
 /// The folder `live` points to must be in the release, not just named in the definition.
