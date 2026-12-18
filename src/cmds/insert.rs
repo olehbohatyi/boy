@@ -10,6 +10,7 @@ use crate::defs::{self, Def, Kind};
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
+use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::pack::{self, Form};
 use crate::sums;
@@ -88,6 +89,7 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
     }
 
     let pinned = if pin.is_some() { " (pinned)" } else { "" };
+    let note = def.init.as_ref().and_then(|init| init.note.clone());
     match previous {
         Some(old) => {
             // An app was replaced in place; only a program leaves a folder behind.
@@ -97,6 +99,9 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
             println!("switched {name} {} -> {version}{pinned}", old.version);
         }
         None => println!("inserted {name} {version}{pinned}"),
+    }
+    if let Some(note) = note {
+        println!("{note}");
     }
     Ok(())
 }
@@ -127,8 +132,42 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
         return Err(e);
     }
 
+    let staged = Staged {
+        stage,
+        file,
+        exe,
+        live,
+    };
+    place(home, def, version, pinned, staged)
+}
+
+/// A release unpacked in `temp/`, ready to go into `pkgs/`.
+struct Staged {
+    stage: PathBuf,
+    /// The release file it came from.
+    file: String,
+    /// `path` of the definition, expanded.
+    exe: PathBuf,
+    /// The folder `live` points to inside the version folder; see `live_inside`.
+    live: Option<PathBuf>,
+}
+
+/// Move a staged release into `pkgs/<name>/<version>/` and make it the installed one:
+/// links, `live`, `init.sh` and the lock change together. On an error the links and
+/// `live` go back to where they pointed, `init.sh` to what it held, and a version
+/// folder this call made goes again.
+fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) -> Result<()> {
+    let name = def.name.as_str();
+    let Staged {
+        stage,
+        file,
+        exe,
+        live,
+    } = staged;
     let pkg_dir = home.pkgs().join(name).join(version);
-    if pkg_dir.exists() {
+    // The folder of a failed insert goes again; one that was there before stays.
+    let replaced = pkg_dir.exists();
+    if replaced {
         std::fs::remove_dir_all(&pkg_dir)?;
     }
     std::fs::create_dir_all(home.pkgs().join(name))?;
@@ -136,16 +175,6 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
         .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
 
     let ours = Path::new("..").join("pkgs").join(name);
-    let mut linked = Vec::new();
-    for bin in &def.bins {
-        if !is_ours_to_link(home, bin, name, &[&ours]) {
-            continue;
-        }
-        let target = ours.join(version).join(bin_path(&exe, bin, def.bins.len()));
-        link(&target, &home.bins().join(bin))?;
-        linked.push(bin.clone());
-    }
-
     let live_target = live.map(|inside| {
         if inside.as_os_str().is_empty() {
             PathBuf::from(version)
@@ -154,9 +183,26 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
         }
     });
     let live_link = home.pkgs().join(name).join(defs::LIVE);
-    let before = set_live(&live_link, live_target.as_deref())?;
 
-    let saved = Lock::load(&home.lock()).and_then(|mut lock| {
+    let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut live_was: Option<Option<PathBuf>> = None;
+    let mut init_was: Option<init::Pending> = None;
+    let run = || -> Result<()> {
+        let mut linked = Vec::new();
+        for bin in &def.bins {
+            if !is_ours_to_link(home, bin, name, &[&ours]) {
+                continue;
+            }
+            let target = ours.join(version).join(bin_path(&exe, bin, def.bins.len()));
+            let at = home.bins().join(bin);
+            let before = std::fs::read_link(&at).ok();
+            link(&target, &at)?;
+            made.push((at, before));
+            linked.push(bin.clone());
+        }
+        live_was = Some(set_live(&live_link, live_target.as_deref())?);
+
+        let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(
             name.to_string(),
             Entry {
@@ -168,12 +214,42 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
                 path: None,
             },
         );
+        let pending = init::prepare(home, &lock)?;
+        pending.commit()?;
+        init_was = Some(pending);
         lock.save(&home.lock())
-    });
-    if saved.is_err() {
-        let _ = set_live(&live_link, before.as_deref());
+    };
+    let result = run();
+    match &result {
+        Ok(()) => {
+            if let Some(pending) = &init_was {
+                pending.announce(home);
+            }
+        }
+        Err(_) => {
+            if let Some(pending) = &init_was {
+                pending.restore();
+            }
+            if let Some(before) = &live_was {
+                let _ = set_live(&live_link, before.as_deref());
+            }
+            undo_links(&made);
+            if !replaced {
+                let _ = std::fs::remove_dir_all(&pkg_dir);
+            }
+        }
     }
-    saved
+    result
+}
+
+/// Put links back as they were: where they pointed before, or gone.
+fn undo_links(made: &[(PathBuf, Option<PathBuf>)]) {
+    for (at, before) in made {
+        let _ = match before {
+            Some(target) => link(target, at),
+            None => std::fs::remove_file(at).map_err(Into::into),
+        };
+    }
 }
 
 /// Where `pkgs/<name>/live` points inside the version folder: the `live` of `[init]`
@@ -316,12 +392,7 @@ fn record_app(
     };
     let result = run();
     if result.is_err() {
-        for (at, before) in &made {
-            let _ = match before {
-                Some(target) => link(target, at),
-                None => std::fs::remove_file(at).map_err(Into::into),
-            };
-        }
+        undo_links(&made);
     }
     result
 }
@@ -573,6 +644,62 @@ mod tests {
         set_live(&live, None).unwrap();
         assert!(std::fs::symlink_metadata(&live).is_err());
         set_live(&live, None).unwrap();
+    }
+
+    /// Seven things change when a version goes in: if the last one fails, all are as before.
+    #[test]
+    fn a_failed_lock_save_leaves_the_previous_version_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        let def = with_init("[init]\nenvs = { X_HOME = \"{live}\" }");
+        let pkg = home.pkgs().join("x");
+        // Version 0.9 is installed, with its link, `live` and `init.sh`.
+        std::fs::create_dir_all(pkg.join("0.9")).unwrap();
+        std::fs::write(pkg.join("0.9").join("x"), "old").unwrap();
+        std::os::unix::fs::symlink("../pkgs/x/0.9/x", home.bins().join("x")).unwrap();
+        std::os::unix::fs::symlink("0.9", pkg.join("live")).unwrap();
+        std::fs::write(home.init(), "old init").unwrap();
+        let mut lock = Lock::default();
+        lock.pkgs.insert(
+            "x".into(),
+            Entry {
+                version: "0.9".into(),
+                pinned: false,
+                file: "x".into(),
+                bins: vec!["x".into()],
+                kind: None,
+                path: None,
+            },
+        );
+        lock.save(&home.lock()).unwrap();
+        // Version 1.0 is unpacked and ready, and saving the lock will fail.
+        let stage = home.temp().join("x-1.0.d");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("x"), "new").unwrap();
+        std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
+        let staged = Staged {
+            stage,
+            file: "x".into(),
+            exe: PathBuf::from("x"),
+            live: Some(PathBuf::new()),
+        };
+
+        assert!(place(&home, &def, "1.0", false, staged).is_err());
+
+        assert_eq!(
+            std::fs::read_link(home.bins().join("x")).unwrap(),
+            Path::new("../pkgs/x/0.9/x")
+        );
+        assert_eq!(
+            std::fs::read_link(pkg.join("live")).unwrap(),
+            Path::new("0.9")
+        );
+        assert_eq!(std::fs::read_to_string(home.init()).unwrap(), "old init");
+        assert!(!pkg.join("1.0").exists());
+        assert!(pkg.join("0.9").join("x").exists());
+        assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["x"].version, "0.9");
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 
     #[test]

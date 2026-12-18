@@ -4,6 +4,7 @@ mod defs;
 mod from;
 mod home;
 mod http;
+mod init;
 mod lock;
 mod pack;
 mod sums;

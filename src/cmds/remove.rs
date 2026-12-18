@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use crate::apps;
 use crate::defs::Kind;
 use crate::home::Home;
+use crate::init;
 use crate::lock::{Entry, Lock};
 
 pub fn remove(home: &Home, name: &str) -> Result<()> {
@@ -25,6 +26,11 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
         return remove_app(home, &mut lock, name, &entry, folder);
     }
 
+    // 0. Write the new `init.sh` aside, so a program that cannot be described fails first.
+    let mut after = lock.clone();
+    after.pkgs.remove(name);
+    let pending = init::prepare(home, &after)?;
+
     // 1. Move the package out of pkgs/ in one rename. Until the lock is saved this is
     //    undone on any error, so a failed removal leaves the package as it was.
     let pkg_dir = home.pkgs().join(name);
@@ -40,7 +46,10 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
 
     let mut removed: Vec<(PathBuf, PathBuf)> = Vec::new();
     let ours = Path::new("..").join("pkgs").join(name);
-    let result = unlink_and_forget(home, &mut lock, name, &entry.bins, &ours, &mut removed);
+    let result = pending.commit().and_then(|()| {
+        unlink_and_forget(home, &mut lock, name, &entry.bins, &ours, &mut removed)
+            .inspect_err(|_| pending.restore())
+    });
     if let Err(e) = result {
         relink(&removed);
         if moved {
@@ -48,6 +57,7 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
         }
         return Err(e);
     }
+    pending.announce(home);
 
     // 4. The package is gone for boy now; deleting the moved files can only leave clutter.
     if moved && let Err(e) = std::fs::remove_dir_all(&trash) {
@@ -206,6 +216,57 @@ mod tests {
         remove(&home, "jq").unwrap();
 
         assert!(std::fs::symlink_metadata(home.pkgs().join("jq")).is_err());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    /// `jdk` with setup, installed with its `live` link, and `jq` without.
+    fn with_setup(home: &Home, lock: &mut Lock) {
+        inserted(home, lock, "jq", "1.8.2");
+        inserted(home, lock, "jdk", "25");
+        std::os::unix::fs::symlink("25", home.pkgs().join("jdk").join("live")).unwrap();
+        std::fs::write(
+            home.defs().join("jdk.toml"),
+            "name = \"jdk\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jdk\"]\n\
+             [init]\nenvs = { JAVA_HOME = \"{live}\" }\n[plat]\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn removing_a_program_removes_its_setup_from_init_sh() {
+        let (_dir, home) = setup();
+        let mut lock = Lock::default();
+        with_setup(&home, &mut lock);
+        lock.save(&home.lock()).unwrap();
+        init::prepare(&home, &lock).unwrap().commit().unwrap();
+        assert!(
+            std::fs::read_to_string(home.init())
+                .unwrap()
+                .contains("JAVA_HOME")
+        );
+
+        remove(&home, "jdk").unwrap();
+
+        let text = std::fs::read_to_string(home.init()).unwrap();
+        assert!(!text.contains("JAVA_HOME"), "{text}");
+        assert!(text.contains("export PATH"), "{text}");
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_failed_lock_save_leaves_init_sh_as_it_was() {
+        let (_dir, home) = setup();
+        let mut lock = Lock::default();
+        with_setup(&home, &mut lock);
+        lock.save(&home.lock()).unwrap();
+        init::prepare(&home, &lock).unwrap().commit().unwrap();
+        let before = std::fs::read_to_string(home.init()).unwrap();
+        std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
+
+        assert!(remove(&home, "jdk").is_err());
+
+        assert_eq!(std::fs::read_to_string(home.init()).unwrap(), before);
+        assert!(home.pkgs().join("jdk").join("live").exists());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 

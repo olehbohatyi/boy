@@ -50,7 +50,6 @@ pub struct Init {
     /// One command of the program whose output the shell runs; may use `{shell}`.
     pub eval: Option<String>,
     /// Printed after insert.
-    #[allow(dead_code)] // read once boy writes `init.sh`
     pub note: Option<String>,
 }
 
@@ -83,7 +82,10 @@ impl Init {
         if let Some(eval) = &self.eval {
             let mut words = eval.split(' ').filter(|w| !w.is_empty());
             let first = words.next().unwrap_or("");
-            if !bins.iter().any(|b| b == first) {
+            let plain_name = first
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+            if !plain_name || !bins.iter().any(|b| b == first) {
                 bail!(
                     "`eval` must start with one of the program's `bins`: `{eval}` (check `eval`)"
                 );
