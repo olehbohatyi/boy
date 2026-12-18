@@ -5,6 +5,9 @@ repo = "junegunn/fzf"
 bins = ["fzf"]
 sums = "fzf_{version}_checksums.txt"
 
+[init]
+eval = "fzf --{shell}"
+
 [plat]
 macos-x86_64  = { file = "fzf-{version}-darwin_amd64.tar.gz", path = "fzf" }
 macos-aarch64 = { file = "fzf-{version}-darwin_arm64.tar.gz", path = "fzf" }

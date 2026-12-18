@@ -5,6 +5,9 @@ repo = "starship/starship"
 bins = ["starship"]
 sums = "{file}.sha256"
 
+[init]
+eval = "starship init {shell}"
+
 [plat]
 macos-x86_64  = { file = "starship-x86_64-apple-darwin.tar.gz", path = "starship" }
 macos-aarch64 = { file = "starship-aarch64-apple-darwin.tar.gz", path = "starship" }

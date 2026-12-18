@@ -45,13 +45,13 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
   temp/       downloads in progress
   conf.toml   boy settings
   lock.toml   installed packages
-  init.sh     shell setup of the installed programs (section 6.4, planned)
+  init.sh     shell setup of the installed programs (section 6.4)
 ```
 
 - Every release is kept whole in `pkgs/<name>/<version>/`, so tools that need files next to the binary (for example a `runtime/` folder) work.
 - A command in `bins/` that is not the program's own link is never overwritten: boy warns, leaves it, and does not provide that command.
 - `bins/` holds **relative** symlinks, for example `bins/jq -> ../pkgs/jq/1.8.2/jq`. Together with the next rule, this makes the whole folder portable. The one exception is a `link` into an app (section 6.5), which is absolute because the app is in `/Applications`.
-- Next to the version folders, `pkgs/<name>/live` is a relative symlink into the installed one (section 6.4, planned). `live` is therefore not accepted as a version.
+- Next to the version folders, `pkgs/<name>/live` is a relative symlink into the installed one (section 6.4). `live` is therefore not accepted as a version.
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
 - `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied.
@@ -137,9 +137,9 @@ boy 0.3.0 and older understand neither `{file}`, BSD lines nor a bare hash, and 
 
 `from` is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7), `oracle` (section 7.1) and `python` (section 7.2). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program.
 
-### 6.4 Per-program setup (planned)
+### 6.4 Per-program setup
 
-Not built yet, and not part of version 1. Some programs need more than a command in `bins/`: a variable (`JAVA_HOME` for `jdk`) or a line the shell runs at startup (`starship`, `zoxide`, `fzf`).
+Some programs need more than a command in `bins/`: a variable (`JAVA_HOME` for `jdk`) or a line the shell runs at startup (`starship`, `zoxide`, `fzf`).
 
 A definition declares this in an optional `[init]` table, for `cli` programs only. It describes; there are no install scripts.
 
@@ -203,7 +203,7 @@ unset boy_shell boy_home
 - No extra `PATH` folders and no aliases: nothing needs the first, and aliases are the user's own.
 - One version of a program at a time, so there is nothing to choose between two JDKs yet.
 
-**Order of work:** code, then a release, then definitions that use `[init]`: boy 0.8.0 and older reject unknown keys.
+**Older boy:** boy 0.8.0 and older reject unknown keys, so they cannot read a definition with `[init]` (`jdk`, `starship`, `zoxide`, `fzf`): they report `bad definition` until `boy u boy` has run.
 
 ### 6.5 Applications
 
