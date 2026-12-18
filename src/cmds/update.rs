@@ -11,6 +11,7 @@ use crate::defs::{Def, Kind};
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
+use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::sync;
 
@@ -48,6 +49,12 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
         println!("{line}");
     }
 
+    // Whatever was updated, `init.sh` must match what is installed. This also makes
+    // it after an update by a boy that did not write it yet.
+    if let Err(e) = refresh_init(home) {
+        eprintln!("warning: cannot write {}: {e:#}", home.init().display());
+    }
+
     // 3. Clear old versions, including ones kept by an earlier `n`.
     let stale = stale_versions(home, &Lock::load(&home.lock())?)?;
     if !stale.is_empty() {
@@ -63,6 +70,24 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     if let Some(problem) = problem(&failed, &unchecked) {
         bail!("{problem}");
     }
+    Ok(())
+}
+
+/// Write `init.sh` from what is installed, after giving a program that got `[init]`
+/// since it was inserted the `live` link its variables need.
+fn refresh_init(home: &Home) -> Result<()> {
+    let lock = Lock::load(&home.lock())?;
+    for (name, entry) in &lock.pkgs {
+        if entry.kind == Some(Kind::App) {
+            continue;
+        }
+        if let Ok(Some(def)) = Def::find(&home.defs(), name) {
+            insert::ensure_live(home, &def, &entry.version)?;
+        }
+    }
+    let pending = init::prepare(home, &lock)?;
+    pending.commit()?;
+    pending.announce(home);
     Ok(())
 }
 
@@ -300,6 +325,58 @@ mod tests {
             stale_versions(&home, &lock).unwrap(),
             [("jq".to_string(), "1.7.1".to_string())]
         );
+    }
+
+    /// `jdk` installed before its definition had `[init]`, with an old `init.sh` or none.
+    fn jdk_without_live(home: &Home) -> Lock {
+        std::fs::write(
+            home.defs().join("jdk.toml"),
+            "name = \"jdk\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jdk\"]\n\
+             [init]\nlive = \"in/Home\"\nenvs = { JAVA_HOME = \"{live}\" }\n[plat]\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.pkgs().join("jdk").join("25").join("in/Home")).unwrap();
+        let mut lock = Lock::default();
+        lock.pkgs.insert("jdk".into(), entry("25"));
+        lock.save(&home.lock()).unwrap();
+        lock
+    }
+
+    #[test]
+    fn init_sh_is_written_and_a_missing_live_link_made() {
+        let (_d, home) = home();
+        jdk_without_live(&home);
+        assert!(!home.init().exists());
+
+        refresh_init(&home).unwrap();
+
+        let text = std::fs::read_to_string(home.init()).unwrap();
+        assert!(
+            text.contains("export JAVA_HOME=\"$boy_home/pkgs/jdk/live\""),
+            "{text}"
+        );
+        assert_eq!(
+            std::fs::read_link(home.pkgs().join("jdk").join("live")).unwrap(),
+            Path::new("25/in/Home")
+        );
+        assert!(home.pkgs().join("jdk").join("live").is_dir());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+        // A second run changes nothing.
+        refresh_init(&home).unwrap();
+        assert_eq!(std::fs::read_to_string(home.init()).unwrap(), text);
+    }
+
+    #[test]
+    fn a_version_without_the_live_folder_gets_a_warning_and_no_variable() {
+        let (_d, home) = home();
+        jdk_without_live(&home);
+        std::fs::remove_dir_all(home.pkgs().join("jdk").join("25").join("in")).unwrap();
+
+        refresh_init(&home).unwrap();
+
+        assert!(std::fs::symlink_metadata(home.pkgs().join("jdk").join("live")).is_err());
+        let text = std::fs::read_to_string(home.init()).unwrap();
+        assert!(!text.contains("JAVA_HOME"), "{text}");
     }
 
     #[test]
