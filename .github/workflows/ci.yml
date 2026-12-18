@@ -52,7 +52,8 @@ jobs:
           cat "$RUNNER_TEMP/out"
           "$home/.boy/bins/boy" | head -1 | grep -q '^boy '
           "$home/.boy/bins/boy" l | grep -q '^boy '
-          grep -qF 'export PATH="$HOME/.boy/bins:$PATH"' "$RUNNER_TEMP/out"
+          grep -qF 'source "$HOME/.boy/init.sh"' "$RUNNER_TEMP/out"
+          [ -f "$home/.boy/init.sh" ]
           [ ! -s "$home/.zshrc" ] # no answer, so the shell file is untouched
       - name: delta installs on Apple Silicon and is refused on Intel
         run: |
