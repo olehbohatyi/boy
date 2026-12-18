@@ -21,6 +21,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/defs.rs`: program definitions (`defs/<name>.toml`), tag patterns, platform keys.
 - `src/lock.rs`: `lock.toml`.
 - `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
+- `src/init.rs`: writing `<home>/init.sh` from the `[init]` tables of the installed programs (PRD §6.4).
 - `src/from.rs`: dispatch on a definition's `from`; `src/from/`: one module per source.
   - `github.rs`: public release links only.
   - `oracle.rs`: Oracle JDK.

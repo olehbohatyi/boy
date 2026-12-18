@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::defs::Kind;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Lock {
     #[serde(default)]
     pub pkgs: BTreeMap<String, Entry>,

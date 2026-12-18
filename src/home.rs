@@ -43,6 +43,10 @@ impl Home {
     pub fn lock(&self) -> PathBuf {
         self.root.join("lock.toml")
     }
+    /// The shell setup of the installed programs, written by boy.
+    pub fn init(&self) -> PathBuf {
+        self.root.join("init.sh")
+    }
 
     /// Create the folders if they don't exist yet.
     pub fn ensure(&self) -> Result<()> {

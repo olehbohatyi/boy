@@ -175,7 +175,11 @@ else
   boy_home=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 fi
 
-export PATH="$boy_home/bins:$PATH"
+case ":$PATH:" in
+  *":$boy_home/bins:"*) ;;
+  *) export PATH="$boy_home/bins:$PATH" ;;
+esac
+
 export JAVA_HOME="$boy_home/pkgs/jdk/live"
 eval "$("$boy_home/bins/starship" init "$boy_shell")"
 eval "$("$boy_home/bins/zoxide" init "$boy_shell")"
@@ -184,9 +188,10 @@ unset boy_shell boy_home
 ```
 
 - The file finds the boy folder from its own location, so it holds no absolute path and stays right when the folder is moved (section 3).
-- `PATH` comes first, then the variables, then the `eval` lines, each in the order of program names.
+- `PATH` comes first (added once, however often the file is read), then the variables, then the `eval` lines, each in the order of program names.
 - boy rewrites it on insert, update and remove, from `lock.toml` and the local definitions. It is written in `temp/` and moved onto `init.sh` in one rename. Removing a program therefore removes its setup. The file is never deleted, so the line that reads it never fails.
 - **All or nothing:** the `live` link and `init.sh` change in the same step as the links in `bins/` and `lock.toml`. If any of them cannot be written, all are left as they were and the insert, update or remove fails.
+- A program whose definition got `[init]` after it was inserted has no `live` link yet: boy leaves its variables out, with a warning, until it is inserted or updated again. Its `eval` line needs no link and works at once.
 - **It works at once:** there is no question per program. Inserting `starship` changes the prompt in the next terminal.
 
 **The one line in the shell startup file** is `source "$HOME/.boy/init.sh"` (or the path of the boy home). `install.sh` adds it instead of the `PATH` line, after asking, to `~/.zshrc` for zsh or `~/.bash_profile` for bash. Other shells are not supported: the `PATH` line is printed for them. boy itself never edits shell startup files: when it creates `init.sh` for the first time, for example after updating from an older boy, it prints the line for the user to add in place of the old `PATH`, `JAVA_HOME`, `starship init` and `zoxide init` lines.

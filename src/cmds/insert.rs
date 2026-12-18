@@ -10,6 +10,7 @@ use crate::defs::{self, Def, Kind};
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
+use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::pack::{self, Form};
 use crate::sums;
@@ -88,6 +89,7 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
     }
 
     let pinned = if pin.is_some() { " (pinned)" } else { "" };
+    let note = def.init.as_ref().and_then(|init| init.note.clone());
     match previous {
         Some(old) => {
             // An app was replaced in place; only a program leaves a folder behind.
@@ -97,6 +99,9 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
             println!("switched {name} {} -> {version}{pinned}", old.version);
         }
         None => println!("inserted {name} {version}{pinned}"),
+    }
+    if let Some(note) = note {
+        println!("{note}");
     }
     Ok(())
 }
@@ -128,7 +133,9 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
     }
 
     let pkg_dir = home.pkgs().join(name).join(version);
-    if pkg_dir.exists() {
+    // The folder of a failed insert goes again; one that was there before stays.
+    let replaced = pkg_dir.exists();
+    if replaced {
         std::fs::remove_dir_all(&pkg_dir)?;
     }
     std::fs::create_dir_all(home.pkgs().join(name))?;
@@ -136,16 +143,6 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
         .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
 
     let ours = Path::new("..").join("pkgs").join(name);
-    let mut linked = Vec::new();
-    for bin in &def.bins {
-        if !is_ours_to_link(home, bin, name, &[&ours]) {
-            continue;
-        }
-        let target = ours.join(version).join(bin_path(&exe, bin, def.bins.len()));
-        link(&target, &home.bins().join(bin))?;
-        linked.push(bin.clone());
-    }
-
     let live_target = live.map(|inside| {
         if inside.as_os_str().is_empty() {
             PathBuf::from(version)
@@ -154,9 +151,28 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
         }
     });
     let live_link = home.pkgs().join(name).join(defs::LIVE);
-    let before = set_live(&live_link, live_target.as_deref())?;
 
-    let saved = Lock::load(&home.lock()).and_then(|mut lock| {
+    // The links, `live`, `init.sh` and the lock change together: on an error the
+    // links and `live` go back to where they pointed and `init.sh` to what it held.
+    let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut live_was: Option<Option<PathBuf>> = None;
+    let mut init_was: Option<init::Pending> = None;
+    let run = || -> Result<()> {
+        let mut linked = Vec::new();
+        for bin in &def.bins {
+            if !is_ours_to_link(home, bin, name, &[&ours]) {
+                continue;
+            }
+            let target = ours.join(version).join(bin_path(&exe, bin, def.bins.len()));
+            let at = home.bins().join(bin);
+            let before = std::fs::read_link(&at).ok();
+            link(&target, &at)?;
+            made.push((at, before));
+            linked.push(bin.clone());
+        }
+        live_was = Some(set_live(&live_link, live_target.as_deref())?);
+
+        let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(
             name.to_string(),
             Entry {
@@ -168,12 +184,42 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
                 path: None,
             },
         );
+        let pending = init::prepare(home, &lock)?;
+        pending.commit()?;
+        init_was = Some(pending);
         lock.save(&home.lock())
-    });
-    if saved.is_err() {
-        let _ = set_live(&live_link, before.as_deref());
+    };
+    let result = run();
+    match &result {
+        Ok(()) => {
+            if let Some(pending) = &init_was {
+                pending.announce(home);
+            }
+        }
+        Err(_) => {
+            if let Some(pending) = &init_was {
+                pending.restore();
+            }
+            if let Some(before) = &live_was {
+                let _ = set_live(&live_link, before.as_deref());
+            }
+            undo_links(&made);
+            if !replaced {
+                let _ = std::fs::remove_dir_all(&pkg_dir);
+            }
+        }
     }
-    saved
+    result
+}
+
+/// Put links back as they were: where they pointed before, or gone.
+fn undo_links(made: &[(PathBuf, Option<PathBuf>)]) {
+    for (at, before) in made {
+        let _ = match before {
+            Some(target) => link(target, at),
+            None => std::fs::remove_file(at).map_err(Into::into),
+        };
+    }
 }
 
 /// Where `pkgs/<name>/live` points inside the version folder: the `live` of `[init]`
@@ -316,12 +362,7 @@ fn record_app(
     };
     let result = run();
     if result.is_err() {
-        for (at, before) in &made {
-            let _ = match before {
-                Some(target) => link(target, at),
-                None => std::fs::remove_file(at).map_err(Into::into),
-            };
-        }
+        undo_links(&made);
     }
     result
 }
