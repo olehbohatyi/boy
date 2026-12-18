@@ -3,8 +3,9 @@
 #
 # Downloads the latest boy release by direct link (no GitHub API), checks it against
 # SHA256SUMS, and lets that boy install itself into the boy home with `boy i boy`.
-# The boy home is $BOY_HOME, else ~/.boy. At the end it offers to add <home>/bins to
-# PATH; a shell startup file is changed only when you answer yes.
+# The boy home is $BOY_HOME, else ~/.boy. At the end it offers to add one line to your
+# shell startup file (`source` of <home>/init.sh, which sets PATH); the file is changed
+# only when you answer yes.
 
 set -eu
 
@@ -44,16 +45,22 @@ latest_tag() {
     echo "$tag"
 }
 
-# Offer to add the bins folder to PATH in the shell's startup file.
-offer_path() {
-    bins="$home/bins"
-    case ":$PATH:" in
-        *":$bins:"*) return ;;
+# Offer to add one line to the shell's startup file: the `source` line for init.sh, which
+# also puts the bins folder on PATH. A release that does not write init.sh yet gets the
+# PATH line instead, so the startup file never points at a file that is not there.
+offer_startup() {
+    case "$home" in
+        "$HOME"/*) where="\$HOME/${home#"$HOME"/}" ;;
+        *) where="$home" ;;
     esac
-    case "$bins" in
-        "$HOME"/*) line="export PATH=\"\$HOME/${bins#"$HOME"/}:\$PATH\"" ;;
-        *) line="export PATH=\"$bins:\$PATH\"" ;;
-    esac
+    if [ -f "$home/init.sh" ]; then
+        line="source \"$where/init.sh\""
+    else
+        case ":$PATH:" in
+            *":$home/bins:"*) return ;;
+        esac
+        line="export PATH=\"$where/bins:\$PATH\""
+    fi
     case "${SHELL:-}" in
         */zsh) rc="$HOME/.zshrc" ;;
         */bash) rc="$HOME/.bash_profile" ;;
@@ -61,7 +68,7 @@ offer_path() {
     esac
 
     if [ -n "$rc" ] && [ -f "$rc" ] && grep -qxF "$line" "$rc"; then
-        say "$bins is added to PATH in $rc; open a new terminal to use boy"
+        say "$rc already has it; open a new terminal to use boy"
         return
     fi
 
@@ -69,7 +76,7 @@ offer_path() {
     # The script itself is usually on stdin (curl | sh), so ask on the terminal.
     # Both checks run in subshells: a failed redirect on a builtin would end this shell.
     if [ -n "$rc" ] && (: </dev/tty) 2>/dev/null; then
-        printf 'add %s to PATH in %s? [Y/n] ' "$bins" "$rc" >&2
+        printf 'add %s to %s? [Y/n] ' "$line" "$rc" >&2
         if answer=$( (read -r reply </dev/tty && printf '%s' "$reply") 2>/dev/null); then
             [ -n "$answer" ] || answer=y
         else
@@ -117,11 +124,12 @@ main() {
     tar -xzf "$tmp/$file" -C "$tmp" boy || fail "cannot unpack $file"
 
     # boy installs itself, so it is recorded in lock.toml like any other package.
-    BOY_HOME="$home" "$tmp/boy" i boy || fail "\`boy i boy\` failed; see the message above"
+    # Its own hint about the startup file is for an older install; this script asks below.
+    BOY_HOME="$home" "$tmp/boy" i boy >/dev/null || fail "\`boy i boy\` failed; see the message above"
     "$home/bins/boy" >/dev/null || fail "the installed $home/bins/boy does not run"
     say "installed boy $version in $home"
 
-    offer_path
+    offer_startup
 }
 
 main "$@"
