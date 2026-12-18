@@ -81,8 +81,11 @@ fn refresh_init(home: &Home) -> Result<()> {
         if entry.kind == Some(Kind::App) {
             continue;
         }
-        if let Ok(Some(def)) = Def::find(&home.defs(), name) {
-            insert::ensure_live(home, &def, &entry.version)?;
+        // One program that cannot get its link must not keep `init.sh` from the others.
+        if let Ok(Some(def)) = Def::find(&home.defs(), name)
+            && let Err(e) = insert::ensure_live(home, &def, &entry.version)
+        {
+            eprintln!("warning: cannot make the `live` link of {name}: {e:#}");
         }
     }
     let pending = init::prepare(home, &lock)?;
@@ -364,6 +367,34 @@ mod tests {
         // A second run changes nothing.
         refresh_init(&home).unwrap();
         assert_eq!(std::fs::read_to_string(home.init()).unwrap(), text);
+    }
+
+    #[test]
+    fn a_link_that_cannot_be_made_does_not_keep_init_sh_from_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, home) = home();
+        let mut lock = jdk_without_live(&home);
+        // `abc` has a definition and a version, but its folder cannot be written to.
+        std::fs::write(
+            home.defs().join("abc.toml"),
+            "name = \"abc\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"abc\"]\n\
+             [init]\neval = \"abc init {shell}\"\n[plat]\n",
+        )
+        .unwrap();
+        let abc = home.pkgs().join("abc");
+        std::fs::create_dir_all(abc.join("1")).unwrap();
+        lock.pkgs.insert("abc".into(), entry("1"));
+        lock.save(&home.lock()).unwrap();
+        std::fs::set_permissions(&abc, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = refresh_init(&home);
+        std::fs::set_permissions(&abc, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        result.unwrap();
+        let text = std::fs::read_to_string(home.init()).unwrap();
+        assert!(text.contains("JAVA_HOME"), "{text}");
+        assert!(text.contains("bins/abc\""), "{text}");
+        assert!(std::fs::symlink_metadata(abc.join("live")).is_err());
     }
 
     #[test]
