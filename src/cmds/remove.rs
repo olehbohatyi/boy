@@ -196,6 +196,20 @@ mod tests {
     }
 
     #[test]
+    fn removes_the_live_link_with_the_package() {
+        let (_dir, home) = setup();
+        let mut lock = Lock::default();
+        inserted(&home, &mut lock, "jq", "1.8.2");
+        std::os::unix::fs::symlink("1.8.2", home.pkgs().join("jq").join("live")).unwrap();
+        lock.save(&home.lock()).unwrap();
+
+        remove(&home, "jq").unwrap();
+
+        assert!(std::fs::symlink_metadata(home.pkgs().join("jq")).is_err());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn leaves_a_link_that_points_elsewhere() {
         let (_dir, home) = setup();
         let mut lock = Lock::default();

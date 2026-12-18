@@ -110,12 +110,17 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
     let file = defs::expand(&plat.file, version);
     let exe = safe_relative(&defs::expand(&plat.path, version))?;
     let form = Form::of(&file);
+    if version == defs::LIVE {
+        bail!("`{version}` is not a valid version");
+    }
+    let live = live_inside(def, version)?;
 
     let part = fetch(home, def, source, tag, version, &file)?;
 
     // Unpack into a staging folder in temp/, then move it into pkgs/ in one step.
     let stage = home.temp().join(format!("{name}-{version}.d"));
-    let staged = stage_release(&part, form, &stage, &exe, &def.bins, &file);
+    let staged = stage_release(&part, form, &stage, &exe, &def.bins, &file)
+        .and_then(|()| check_live(&stage, live.as_deref(), &file));
     let _ = std::fs::remove_file(&part);
     if let Err(e) = staged {
         let _ = std::fs::remove_dir_all(&stage);
@@ -141,19 +146,81 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
         linked.push(bin.clone());
     }
 
-    let mut lock = Lock::load(&home.lock())?;
-    lock.pkgs.insert(
-        name.to_string(),
-        Entry {
-            version: version.to_string(),
-            pinned,
-            file,
-            bins: linked,
-            kind: None,
-            path: None,
-        },
-    );
-    lock.save(&home.lock())
+    let live_target = live.map(|inside| {
+        if inside.as_os_str().is_empty() {
+            PathBuf::from(version)
+        } else {
+            Path::new(version).join(inside)
+        }
+    });
+    let live_link = home.pkgs().join(name).join(defs::LIVE);
+    let before = set_live(&live_link, live_target.as_deref())?;
+
+    let saved = Lock::load(&home.lock()).and_then(|mut lock| {
+        lock.pkgs.insert(
+            name.to_string(),
+            Entry {
+                version: version.to_string(),
+                pinned,
+                file,
+                bins: linked,
+                kind: None,
+                path: None,
+            },
+        );
+        lock.save(&home.lock())
+    });
+    if saved.is_err() {
+        let _ = set_live(&live_link, before.as_deref());
+    }
+    saved
+}
+
+/// Where `pkgs/<name>/live` points inside the version folder: the `live` of `[init]`
+/// (empty for the folder itself). `None` for a program without `[init]`.
+fn live_inside(def: &Def, version: &str) -> Result<Option<PathBuf>> {
+    let Some(init) = &def.init else {
+        return Ok(None);
+    };
+    match &init.live {
+        Some(live) => safe_relative(&defs::expand(live, version)).map(Some),
+        None => Ok(Some(PathBuf::new())),
+    }
+}
+
+/// The folder `live` points to must be in the release, not just named in the definition.
+fn check_live(stage: &Path, live: Option<&Path>, file: &str) -> Result<()> {
+    let Some(live) = live else {
+        return Ok(());
+    };
+    let dir = stage.join(live);
+    if !dir.is_dir() {
+        bail!(
+            "`{}` is not a folder in `{file}` (check `live`)",
+            live.display()
+        );
+    }
+    // It may be reached through a symlink inside the release, but must not leave it.
+    if !dir.canonicalize()?.starts_with(stage.canonicalize()?) {
+        bail!(
+            "`{}` in `{file}` points outside the package",
+            live.display()
+        );
+    }
+    Ok(())
+}
+
+/// Point `live` at `target` (relative to its folder), or remove it with `None`.
+/// Returns where it pointed before, to put it back.
+fn set_live(live: &Path, target: Option<&Path>) -> Result<Option<PathBuf>> {
+    let before = std::fs::read_link(live).ok();
+    match target {
+        Some(target) => link(target, live)?,
+        None if before.is_some() => std::fs::remove_file(live)
+            .with_context(|| format!("cannot remove {}", live.display()))?,
+        None => {}
+    }
+    Ok(before)
 }
 
 /// A definition that turned from a program into an app, or back, cannot be switched to.
@@ -442,6 +509,77 @@ fn link(target: &Path, link: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A definition with the `[init]` table `init`, for `live_inside`.
+    fn with_init(init: &str) -> Def {
+        Def::parse(&format!(
+            "name = \"x\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"x\"]\n{init}\n[plat]\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn live_is_set_only_for_a_program_with_init() {
+        let none = with_init("");
+        assert_eq!(live_inside(&none, "1.0").unwrap(), None);
+        let whole = with_init("[init]");
+        assert_eq!(live_inside(&whole, "1.0").unwrap(), Some(PathBuf::new()));
+        let inner = with_init("[init]\nlive = \"jdk-{version}.jdk/Contents/Home\"");
+        assert_eq!(
+            live_inside(&inner, "25.0.1").unwrap(),
+            Some(PathBuf::from("jdk-25.0.1.jdk/Contents/Home"))
+        );
+    }
+
+    #[test]
+    fn live_must_be_a_folder_inside_the_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(stage.join("jdk/Home")).unwrap();
+        std::fs::write(stage.join("jdk/file"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.path(), stage.join("out")).unwrap();
+
+        check_live(&stage, None, "f.tgz").unwrap();
+        check_live(&stage, Some(Path::new("")), "f.tgz").unwrap();
+        check_live(&stage, Some(Path::new("jdk/Home")), "f.tgz").unwrap();
+        for bad in ["jdk/none", "jdk/file", "out"] {
+            let err = check_live(&stage, Some(Path::new(bad)), "f.tgz")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("(check `live`)") || err.contains("outside"),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn live_moves_with_the_version_and_goes_back_on_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        for v in ["1.0/in", "2.0/in"] {
+            std::fs::create_dir_all(dir.path().join(v)).unwrap();
+        }
+
+        assert_eq!(set_live(&live, Some(Path::new("1.0/in"))).unwrap(), None);
+        assert!(live.is_dir());
+        let before = set_live(&live, Some(Path::new("2.0/in"))).unwrap();
+        assert_eq!(before.as_deref(), Some(Path::new("1.0/in")));
+        assert_eq!(std::fs::read_link(&live).unwrap(), Path::new("2.0/in"));
+
+        set_live(&live, before.as_deref()).unwrap();
+        assert_eq!(std::fs::read_link(&live).unwrap(), Path::new("1.0/in"));
+        // A program that no longer has `[init]` loses it; without one nothing happens.
+        set_live(&live, None).unwrap();
+        assert!(std::fs::symlink_metadata(&live).is_err());
+        set_live(&live, None).unwrap();
+    }
+
+    #[test]
+    fn live_is_not_a_version() {
+        assert!(defs::check_version("live").is_err());
+        assert!(defs::check_version("1.0").is_ok());
+    }
 
     /// An app already in the folder stops before any network or change.
     #[test]

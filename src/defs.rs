@@ -240,6 +240,9 @@ impl Def {
     }
 }
 
+/// The link in `pkgs/<name>/` to the installed version; a version cannot have this name.
+pub const LIVE: &str = "live";
+
 /// A version from the command line becomes part of a URL and a folder name.
 pub fn check_version(version: &str) -> Result<()> {
     let plain = !version.is_empty()
@@ -247,7 +250,7 @@ pub fn check_version(version: &str) -> Result<()> {
         && version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b));
-    if !plain {
+    if !plain || version == LIVE {
         bail!("`{version}` is not a valid version");
     }
     Ok(())
