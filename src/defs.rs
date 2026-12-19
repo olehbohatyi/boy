@@ -589,6 +589,9 @@ mod tests {
             ("neovim", "0.12.6", "v0.12.6",
              ("nvim-macos-x86_64.tar.gz", "nvim-macos-x86_64/bin/nvim"),
              ("nvim-macos-arm64.tar.gz", "nvim-macos-arm64/bin/nvim")),
+            ("transmission", "4.1.5", "4.1.5",
+             ("Transmission-4.1.5.dmg", "Transmission.app"),
+             ("Transmission-4.1.5.dmg", "Transmission.app")),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         for (name, version, tag, intel, arm) in cases {
