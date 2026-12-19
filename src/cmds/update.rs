@@ -41,12 +41,8 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
         updated,
         failed,
         unchecked,
-        skipped,
     } = upgrade_all(home, &lock, only, Path::new(apps::FOLDER));
-    // `boy u <name>` of a skipped program checked nothing, so it cannot say more.
-    if (only.is_none() || skipped.is_empty())
-        && let Some(line) = status(&updated, &failed, &unchecked)
-    {
+    if let Some(line) = status(&updated, &failed, &unchecked) {
         println!("{line}");
     }
 
@@ -102,12 +98,10 @@ struct Upgrades {
     failed: Vec<String>,
     /// Not checked at all, because the network did not answer.
     unchecked: Vec<String>,
-    /// Left alone because of `skip = true`.
-    skipped: Vec<String>,
 }
 
-/// `boy u` skips pinned packages; `boy u <name>` updates and unpins. A program with
-/// `skip = true` is left alone either way.
+/// `boy u` skips pinned packages; `boy u <name>` updates and unpins. `skip` in a
+/// definition is ignored: an app that updates itself is handled by `upgrade_app`.
 fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> Upgrades {
     let mut done = Upgrades::default();
     for (name, entry) in &lock.pkgs {
@@ -118,16 +112,8 @@ fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> U
         if !wanted {
             continue;
         }
-        // A definition that cannot be read is reported by `upgrade`.
-        if Def::load(&home.defs(), name).is_ok_and(|def| def.skip) {
-            println!("skipping {name}: `skip = true`, it is not updated by boy");
-            done.skipped.push(name.clone());
-            continue;
-        }
         match upgrade(home, name, entry, folder) {
-            Ok(Some(new)) => done
-                .updated
-                .push(format!("{name} {} -> {new}", entry.version)),
+            Ok(Some(change)) => done.updated.push(change),
             Ok(None) => {}
             // The retries already said which host is down; say it once, not per program.
             Err(e) if http::unreachable_host(&e).is_some() => done.unchecked.push(name.clone()),
@@ -168,24 +154,107 @@ fn problem(failed: &[String], unchecked: &[String]) -> Option<String> {
 }
 
 /// Install the latest release next to the current one and switch to it.
-/// Returns the new version, or `None` when there is nothing newer.
+/// Returns what changed, such as `jq 1.7.1 -> 1.8.2`, or `None` when nothing did.
 fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Option<String>> {
     let def = Def::load(&home.defs(), name)?;
     insert::check_same_kind(name, entry, &def)?;
+    if def.kind == Kind::App
+        && let Some(path) = entry.path.as_deref()
+    {
+        return upgrade_app(home, &def, entry, Path::new(path), folder);
+    }
     let (tag, version) = Source::of(&def)?.latest(&def)?;
     if version == entry.version {
-        if entry.pinned {
-            // `boy u <name>` on a pinned package that is already the latest: just unpin.
-            let mut lock = Lock::load(&home.lock())?;
-            if let Some(entry) = lock.pkgs.get_mut(name) {
-                entry.pinned = false;
-                lock.save(&home.lock())?;
-            }
-        }
+        unpin(home, name, entry)?;
         return Ok(None);
     }
     insert::put(home, &def, &tag, &version, false, Some(entry), folder)?;
-    Ok(Some(version))
+    Ok(Some(format!("{name} {} -> {version}", entry.version)))
+}
+
+/// `boy u <name>` on a pinned package that is already the latest: just unpin.
+fn unpin(home: &Home, name: &str, entry: &Entry) -> Result<()> {
+    if entry.pinned {
+        let mut lock = Lock::load(&home.lock())?;
+        if let Some(entry) = lock.pkgs.get_mut(name) {
+            entry.pinned = false;
+            lock.save(&home.lock())?;
+        }
+    }
+    Ok(())
+}
+
+/// An app may update itself, so boy goes by the version installed at `path`: it
+/// corrects the record when the app updated itself, and replaces the app only when
+/// the latest release is newer than what is installed (PRD section 6.5).
+fn upgrade_app(
+    home: &Home,
+    def: &Def,
+    entry: &Entry,
+    path: &Path,
+    folder: &Path,
+) -> Result<Option<String>> {
+    let name = def.name.as_str();
+    if std::fs::symlink_metadata(path).is_err() {
+        bail!(
+            "{} is gone; run `boy i {name}` to put it back, or `boy r {name}` to forget it",
+            path.display()
+        );
+    }
+    let installed = apps::version_of(path)?;
+    let (tag, latest) = Source::of(def)?.latest(def)?;
+    let plan = plan_app(&entry.version, &installed, &latest)?;
+
+    let mut entry = entry.clone();
+    let mut said = None;
+    if plan.correct {
+        entry.version = installed.clone();
+        entry.file = crate::defs::expand(&def.current_plat()?.file, &installed);
+        let mut lock = Lock::load(&home.lock())?;
+        lock.pkgs.insert(name.to_string(), entry.clone());
+        lock.save(&home.lock())?;
+    }
+    if plan.replace {
+        insert::put(home, def, &tag, &latest, false, Some(&entry), folder)?;
+        said = Some(format!("{name} {} -> {latest}", entry.version));
+    } else {
+        unpin(home, name, &entry)?;
+    }
+    if plan.correct {
+        let line = format!("{name} {} -> {installed} (updated itself)", plan.recorded);
+        return Ok(Some(match said {
+            Some(then) => format!("{line}, {then}"),
+            None => line,
+        }));
+    }
+    Ok(said)
+}
+
+/// What `boy u` does with an app.
+#[derive(Debug, PartialEq)]
+struct AppPlan {
+    /// The version in the lock, before any correction.
+    recorded: String,
+    /// The installed version is not the recorded one: record it.
+    correct: bool,
+    /// The latest release is newer than the installed version: replace the app.
+    replace: bool,
+}
+
+/// Decide from the recorded, installed and latest versions. Versions that cannot be
+/// compared change nothing: boy does not guess which is newer.
+fn plan_app(recorded: &str, installed: &str, latest: &str) -> Result<AppPlan> {
+    let Some(order) = crate::defs::compare_versions(latest, installed) else {
+        bail!(
+            "cannot compare the installed version `{installed}` with the release `{latest}`; \
+             nothing was changed (check the definition's `tags`)"
+        );
+    };
+    Ok(AppPlan {
+        recorded: recorded.to_string(),
+        correct: installed != recorded,
+        replace: order == std::cmp::Ordering::Greater,
+    })
 }
 
 /// Version folders in `pkgs/` that are not the installed version of their package.
@@ -214,6 +283,27 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_app_goes_by_the_installed_version() {
+        let plan = |r, i, l| plan_app(r, i, l).unwrap();
+        // Up to date.
+        assert!(!plan("1.0", "1.0", "1.0").correct && !plan("1.0", "1.0", "1.0").replace);
+        // Not opened for a while: boy updates it.
+        let p = plan("1.0", "1.0", "1.2");
+        assert!(!p.correct && p.replace);
+        // It updated itself to the latest: only the record changes.
+        let p = plan("1.0", "1.2", "1.2");
+        assert!(p.correct && !p.replace);
+        // It updated itself, but a newer release is out already.
+        let p = plan("1.0", "1.1", "1.2");
+        assert!(p.correct && p.replace);
+        // Ahead of the release (a beta, or a release not on GitHub yet): left alone.
+        let p = plan("1.0", "1.3", "1.2");
+        assert!(p.correct && !p.replace);
+        let err = plan_app("1.0", "1.1-beta", "1.2").unwrap_err().to_string();
+        assert!(err.contains("cannot compare"), "{err}");
     }
 
     #[test]
@@ -377,27 +467,34 @@ mod tests {
     }
 
     #[test]
-    fn a_skipped_program_is_left_alone_and_not_counted_as_failed() {
-        let (_d, home) = home();
-        // A repository that does not exist: asking the network would fail.
+    fn skip_is_ignored_and_a_gone_app_is_said_before_any_network() {
+        let (dir, home) = home();
+        // `skip` is still accepted; the repository does not exist, so asking the
+        // network would fail with another error.
         std::fs::write(
             home.defs().join("zed.toml"),
             "name = \"zed\"\nkind = \"app\"\nskip = true\nfrom = \"github\"\n\
              repo = \"nobody/zed\"\n[plat]\n",
         )
         .unwrap();
+        let folder = dir.path().join("Applications");
         let mut lock = Lock::default();
         let mut zed = entry("1.0");
         zed.kind = Some(Kind::App);
-        zed.pinned = true;
-        lock.pkgs.insert("zed".into(), zed);
+        zed.path = Some(folder.join("Zed.app").to_string_lossy().into_owned());
+        lock.pkgs.insert("zed".into(), zed.clone());
         lock.save(&home.lock()).unwrap();
 
-        let done = upgrade_all(&home, &lock, Some("zed"), Path::new("/nowhere"));
-
-        assert_eq!(done.skipped, ["zed"]);
-        assert!(done.updated.is_empty() && done.failed.is_empty() && done.unchecked.is_empty());
-        assert!(Lock::load(&home.lock()).unwrap().pkgs["zed"].pinned);
+        let err = upgrade(&home, "zed", &zed, &folder)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("is gone") && err.contains("boy r zed"),
+            "{err}"
+        );
+        let done = upgrade_all(&home, &lock, Some("zed"), &folder);
+        assert_eq!(done.failed, ["zed"]);
+        assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["zed"], zed);
     }
 
     /// Hits the network; run with `cargo test -- --ignored`.
