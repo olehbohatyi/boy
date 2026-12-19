@@ -793,7 +793,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 
-    /// An app's definition with the commands `link`.
     /// An app whose commands are `links`, written as `a = "file", b = "file"`.
     fn app_def(links: &str) -> Def {
         let pairs: Vec<String> = links
