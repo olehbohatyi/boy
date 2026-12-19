@@ -244,6 +244,7 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
   - boy downloads the latest release and checks it as on insert, then compares the installed app with the one in the release: the same bundle identifier (`CFBundleIdentifier`), a valid signature (`codesign --verify`) and the same Team ID in it. If any of these differ, boy stops, names what differs, and changes nothing.
   - boy asks `take over /Applications/<App>.app <version>? [y/N]`. The default is no; without a terminal boy does not ask and stops as before.
   - With yes: if the installed version is older than the release, boy replaces the app as on update (it asks to quit the app first). If it is the same or newer, boy leaves the app as it is, even while it runs, and records the installed version. Either way the app's own data under the home is not touched.
+  - If the replace fails after the yes (download, check, copy or quit), the old app stays at its path untouched and `lock.toml` is left as it was, with no record of the app: taking over is recorded only when it is done. The next `boy i <name>` starts again from the question.
   - Without yes, or when the app cannot be taken over, boy stops and says to remove or move the app. boy never replaces an app it neither put there nor took over.
 - **Found by macOS:** because the app is in `/Applications`, Spotlight and Launchpad find it. boy downloads without the quarantine flag, so macOS does not ask to confirm the first start.
 - **Record:** `lock.toml` gets the version, the release file, `kind = "app"` and the full path of the `.app`.
@@ -255,7 +256,12 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
   - **The same version:** nothing to do.
   - **The app is gone** from its recorded path: boy says so and points to `boy i <name>` or `boy r <name>`; it does not install it again on its own.
   - A pinned app (`boy i <name>@<version>`) is left alone by `boy u`, as any pinned program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
-- **No `skip`:** the key `skip` is gone; it was for apps that update themselves, and boy now handles them as above. Order of the change: first a boy that accepts `skip` and ignores it, released; then the definitions drop it (`zed`, `transmission`); then a later boy rejects it like any unknown key. boy 0.8.5 and older keep honouring `skip` until `boy u boy` has run.
+- **No `skip`:** the key `skip` is gone; it was for apps that update themselves, and boy now handles them as above. This section is ahead of the code: everything above comes in boy 0.8.6. Order of the change:
+  1. boy 0.8.6: the code for this section; it still accepts `skip` in a definition and ignores it. Released.
+  2. The definitions drop `skip` (`zed`, `transmission`).
+  3. A later boy rejects `skip` like any unknown key.
+
+  boy 0.8.5 and older keep honouring `skip` until `boy u boy` has run.
 - **Not in v1:** `.pkg` installers, the App Store, and apps outside `/Applications`.
 
 ### 6.6 Traces of a program
