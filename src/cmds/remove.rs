@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::apps;
+use crate::cmds::insert::Links;
 use crate::data;
 use crate::defs::{Def, Kind};
 use crate::home::{self, Home};
@@ -72,14 +73,14 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
         Err(e) => return Err(e).with_context(|| format!("cannot remove {}", pkg_dir.display())),
     };
 
-    let mut removed: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut links = Links::default();
     let ours = Path::new("..").join("pkgs").join(name);
     let result = pending.commit().and_then(|()| {
-        unlink_and_forget(home, &mut lock, name, &entry.bins, &ours, &mut removed)
+        unlink_and_forget(home, &mut lock, name, &entry.bins, &ours, &mut links)
             .inspect_err(|_| pending.restore())
     });
     if let Err(e) = result {
-        relink(&removed);
+        links.undo();
         if moved {
             let _ = std::fs::rename(&trash, &pkg_dir);
         }
@@ -114,11 +115,11 @@ fn remove_app(
         None
     };
 
-    let mut removed = Vec::new();
+    let mut links = Links::default();
     // An app's commands are links into the app itself.
-    let result = unlink_and_forget(home, lock, name, &entry.bins, path, &mut removed);
+    let result = unlink_and_forget(home, lock, name, &entry.bins, path, &mut links);
     if let Err(e) = result {
-        relink(&removed);
+        links.undo();
         if let Some(aside) = &aside {
             let _ = std::fs::rename(aside, path);
         }
@@ -133,12 +134,6 @@ fn remove_app(
     Ok(())
 }
 
-fn relink(removed: &[(PathBuf, PathBuf)]) {
-    for (link, target) in removed {
-        let _ = std::os::unix::fs::symlink(target, link);
-    }
-}
-
 /// 2. Remove the package's links (only those still pointing into it), then
 /// 3. drop it from the lock. Links removed so far are recorded for a rollback.
 fn unlink_and_forget(
@@ -147,16 +142,12 @@ fn unlink_and_forget(
     name: &str,
     bins: &[String],
     ours: &Path,
-    removed: &mut Vec<(PathBuf, PathBuf)>,
+    links: &mut Links,
 ) -> Result<()> {
     for bin in bins {
         let link = home.bins().join(bin);
         match std::fs::read_link(&link) {
-            Ok(target) if target.starts_with(ours) => {
-                std::fs::remove_file(&link)
-                    .with_context(|| format!("cannot remove {}", link.display()))?;
-                removed.push((link, target));
-            }
+            Ok(target) if target.starts_with(ours) => links.remove(&link)?,
             Ok(_) => eprintln!(
                 "warning: {} points elsewhere; left in place",
                 link.display()

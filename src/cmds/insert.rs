@@ -177,8 +177,7 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
     let link_to = inside.map(|inside| home_target(version, &inside));
     let home_link = home.pkgs().join(name).join(defs::HOME);
 
-    let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let mut home_was: Option<Option<PathBuf>> = None;
+    let mut links = Links::default();
     let mut init_was: Option<init::Pending> = None;
     let run = || -> Result<()> {
         let mut linked = Vec::new();
@@ -187,13 +186,14 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
                 continue;
             }
             let target = ours.join(version).join(rel);
-            let at = home.bins().join(&bin);
-            let before = std::fs::read_link(&at).ok();
-            link(&target, &at)?;
-            made.push((at, before));
+            links.set(&target, &home.bins().join(&bin))?;
             linked.push(bin);
         }
-        home_was = Some(set_home(&home_link, link_to.as_deref())?);
+        match &link_to {
+            Some(target) => links.set(target, &home_link)?,
+            // A program that no longer has `[init]` loses the link.
+            None => links.remove(&home_link)?,
+        }
 
         let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(
@@ -223,26 +223,13 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
             if let Some(pending) = &init_was {
                 pending.restore();
             }
-            if let Some(before) = &home_was {
-                let _ = set_home(&home_link, before.as_deref());
-            }
-            undo_links(&made);
+            links.undo();
             if !replaced {
                 let _ = std::fs::remove_dir_all(&pkg_dir);
             }
         }
     }
     result
-}
-
-/// Put links back as they were: where they pointed before, or gone.
-fn undo_links(made: &[(PathBuf, Option<PathBuf>)]) {
-    for (at, before) in made {
-        let _ = match before {
-            Some(target) => link(target, at),
-            None => std::fs::remove_file(at).map_err(Into::into),
-        };
-    }
 }
 
 /// Where `pkgs/<name>/home` points inside the version folder: the `home` of `[init]`
@@ -285,7 +272,7 @@ pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
         eprintln!("warning: {e:#}; insert `{}` again", def.name);
         return Ok(());
     }
-    set_home(&at, Some(&home_target(version, &inside))).map(|_| ())
+    link(&home_target(version, &inside), &at)
 }
 
 /// The folder `home` points to must be in the release, not just named in the definition.
@@ -308,20 +295,6 @@ fn check_home(stage: &Path, inside: Option<&Path>, file: &str) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// Point the link `at` to `target` (relative to its folder), or remove it with `None`.
-/// Returns where it pointed before, to put it back.
-fn set_home(at: &Path, target: Option<&Path>) -> Result<Option<PathBuf>> {
-    let before = std::fs::read_link(at).ok();
-    match target {
-        Some(target) => link(target, at)?,
-        None if before.is_some() => {
-            std::fs::remove_file(at).with_context(|| format!("cannot remove {}", at.display()))?
-        }
-        None => {}
-    }
-    Ok(before)
 }
 
 /// A definition that turned from a program into an app, or back, cannot be switched to.
@@ -405,17 +378,13 @@ fn record_app(
     // Links into the app, the replaced one too, are this program's.
     let ours: Vec<&Path> = [Some(path), old].into_iter().flatten().collect();
     entry.bins.clear();
-    // Each link made, with what was there before.
-    let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut links = Links::default();
     let run = || {
         for (command, file) in def.files(Path::new("")) {
             if !is_ours_to_link(home, &command, &def.name, &ours) {
                 continue;
             }
-            let at = home.bins().join(&command);
-            let before = std::fs::read_link(&at).ok();
-            link(&path.join(file), &at)?;
-            made.push((at, before));
+            links.set(&path.join(file), &home.bins().join(&command))?;
             entry.bins.push(command);
         }
         let mut lock = Lock::load(&home.lock())?;
@@ -424,7 +393,7 @@ fn record_app(
     };
     let result = run();
     if result.is_err() {
-        undo_links(&made);
+        links.undo();
     }
     result
 }
@@ -578,6 +547,41 @@ fn link(target: &Path, link: &Path) -> Result<()> {
     std::fs::rename(&tmp, link).with_context(|| format!("cannot create {}", link.display()))
 }
 
+/// Links changed so far, each with where it pointed before, so that a failed step
+/// can put them all back.
+#[derive(Default)]
+pub struct Links(Vec<(PathBuf, Option<PathBuf>)>);
+
+impl Links {
+    /// Point `at` to `target`.
+    pub fn set(&mut self, target: &Path, at: &Path) -> Result<()> {
+        let before = std::fs::read_link(at).ok();
+        link(target, at)?;
+        self.0.push((at.to_path_buf(), before));
+        Ok(())
+    }
+
+    /// Remove the link `at`; nothing happens when there is none.
+    pub fn remove(&mut self, at: &Path) -> Result<()> {
+        let Ok(before) = std::fs::read_link(at) else {
+            return Ok(());
+        };
+        std::fs::remove_file(at).with_context(|| format!("cannot remove {}", at.display()))?;
+        self.0.push((at.to_path_buf(), Some(before)));
+        Ok(())
+    }
+
+    /// Put every link back as it was, the last change first.
+    pub fn undo(&self) {
+        for (at, before) in self.0.iter().rev() {
+            let _ = match before {
+                Some(target) => link(target, at),
+                None => std::fs::remove_file(at).map_err(Into::into),
+            };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,18 +637,25 @@ mod tests {
             std::fs::create_dir_all(dir.path().join(v)).unwrap();
         }
 
-        assert_eq!(set_home(&at, Some(Path::new("1.0/in"))).unwrap(), None);
+        let mut links = Links::default();
+        links.set(Path::new("1.0/in"), &at).unwrap();
         assert!(at.is_dir());
-        let before = set_home(&at, Some(Path::new("2.0/in"))).unwrap();
-        assert_eq!(before.as_deref(), Some(Path::new("1.0/in")));
+        links.set(Path::new("2.0/in"), &at).unwrap();
         assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("2.0/in"));
-
-        set_home(&at, before.as_deref()).unwrap();
-        assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("1.0/in"));
         // A program that no longer has `[init]` loses it; without one nothing happens.
-        set_home(&at, None).unwrap();
+        links.remove(&at).unwrap();
         assert!(std::fs::symlink_metadata(&at).is_err());
-        set_home(&at, None).unwrap();
+        links.remove(&at).unwrap();
+
+        // An error puts everything back, the last change first: there was nothing.
+        links.undo();
+        assert!(std::fs::symlink_metadata(&at).is_err());
+        let mut links = Links::default();
+        link(Path::new("1.0/in"), &at).unwrap();
+        links.set(Path::new("2.0/in"), &at).unwrap();
+        links.remove(&at).unwrap();
+        links.undo();
+        assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("1.0/in"));
     }
 
     /// Seven things change when a version goes in: if the last one fails, all are as before.
