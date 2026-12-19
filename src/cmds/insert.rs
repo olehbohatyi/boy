@@ -1,6 +1,6 @@
 //! `boy i <name>`: insert a program.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
@@ -93,8 +93,7 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
         Some(old) => {
             // An app was replaced in place; only a program leaves a folder behind.
             if def.kind == Kind::Cli {
-                let commands: Vec<String> = def.commands().cloned().collect();
-                drop_old_version(home, name, &old, &commands);
+                home.drop_version(name, &old.version);
             }
             println!("switched {name} {} -> {version}{pinned}", old.version);
         }
@@ -455,14 +454,8 @@ fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bo
 
 /// Remove the links into the old app that the new one no longer provides.
 fn drop_old_links(home: &Home, old: &Entry, new: &[String]) {
-    let Some(app) = old.path.as_deref() else {
-        return;
-    };
-    for command in old.bins.iter().filter(|c| !new.contains(c)) {
-        let at = home.bins().join(command);
-        if std::fs::read_link(&at).is_ok_and(|t| t.starts_with(app)) {
-            let _ = std::fs::remove_file(&at);
-        }
+    if let Some(app) = old.path.as_deref() {
+        home.unlink_into(Path::new(app), new);
     }
 }
 
@@ -484,22 +477,6 @@ fn fetch(
         return Err(e);
     }
     Ok(part)
-}
-
-/// After switching versions: remove the old version's folder and any of its links
-/// the new version no longer provides. The switch is already done, so failures only warn.
-fn drop_old_version(home: &Home, name: &str, old: &Entry, new_bins: &[String]) {
-    let old_dir = Path::new("..").join("pkgs").join(name).join(&old.version);
-    for bin in old.bins.iter().filter(|b| !new_bins.contains(b)) {
-        let link = home.bins().join(bin);
-        if std::fs::read_link(&link).is_ok_and(|t| t.starts_with(&old_dir)) {
-            let _ = std::fs::remove_file(&link);
-        }
-    }
-    let dir = home.pkgs().join(name).join(&old.version);
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        eprintln!("warning: cannot delete {}: {e}", dir.display());
-    }
 }
 
 /// Put the release into `stage` and check every command is where the definition says.
@@ -575,12 +552,10 @@ fn sums_name(template: &str, version: &str, file: &str) -> (String, bool) {
 
 /// `path` from a definition must stay inside the package folder.
 fn safe_relative(path: &str) -> Result<PathBuf> {
-    let p = PathBuf::from(path);
-    let ok = !path.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)));
-    if !ok {
+    if !defs::is_inside(path) {
         bail!("`path = \"{path}\"` must be a plain relative path");
     }
-    Ok(p)
+    Ok(PathBuf::from(path))
 }
 
 fn make_executable(path: &Path) -> Result<()> {
@@ -1053,36 +1028,6 @@ mod tests {
             Lock::load(&home.lock()).unwrap().pkgs["jq"].version,
             "1.8.2"
         );
-    }
-
-    #[test]
-    fn dropping_the_old_version_keeps_shared_and_foreign_links() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at(dir.path());
-        home.ensure().unwrap();
-        let old_dir = home.pkgs().join("rga").join("1.0");
-        std::fs::create_dir_all(&old_dir).unwrap();
-        let old_link = |bin: &str| PathBuf::from(format!("../pkgs/rga/1.0/{bin}"));
-        // `rga` moved on to the new version already; `rga-old` only the old one had;
-        // `other` belongs to someone else.
-        link(Path::new("../pkgs/rga/2.0/rga"), &home.bins().join("rga")).unwrap();
-        link(&old_link("rga-old"), &home.bins().join("rga-old")).unwrap();
-        link(Path::new("../pkgs/x/1/other"), &home.bins().join("other")).unwrap();
-        let old = Entry {
-            version: "1.0".into(),
-            pinned: false,
-            file: String::new(),
-            bins: vec!["rga".into(), "rga-old".into(), "other".into()],
-            kind: None,
-            path: None,
-        };
-
-        drop_old_version(&home, "rga", &old, &["rga".into()]);
-
-        assert!(!old_dir.exists());
-        assert!(std::fs::symlink_metadata(home.bins().join("rga")).is_ok());
-        assert!(std::fs::symlink_metadata(home.bins().join("rga-old")).is_err());
-        assert!(std::fs::symlink_metadata(home.bins().join("other")).is_ok());
     }
 
     #[test]

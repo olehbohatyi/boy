@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use crate::apps;
 use crate::data;
 use crate::defs::{Def, Kind};
-use crate::home::Home;
+use crate::home::{self, Home};
 use crate::init;
 use crate::lock::{Entry, Lock};
 
@@ -32,14 +32,9 @@ fn traces(
     input: &mut impl BufRead,
     tty: bool,
 ) -> Result<()> {
-    let def = match Def::find(&home.defs(), name) {
-        Ok(Some(def)) => def,
-        // Gone from the registry: nothing is known about its traces.
-        Ok(None) => return Ok(()),
-        Err(e) => {
-            eprintln!("warning: {e:#}; its traces are left alone");
-            return Ok(());
-        }
+    // Gone from the registry or unreadable: nothing is known about its traces.
+    let Some(def) = Def::find_or_warn(&home.defs(), name, "its traces are left alone") else {
+        return Ok(());
     };
     match &def.data {
         Some(data) => data::offer(&user()?, home.root(), name, data, input, tty),
@@ -93,8 +88,8 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     pending.announce(home);
 
     // 4. The package is gone for boy now; deleting the moved files can only leave clutter.
-    if moved && let Err(e) = std::fs::remove_dir_all(&trash) {
-        eprintln!("warning: cannot delete {}: {e}", trash.display());
+    if moved {
+        home::discard(&trash);
     }
     println!("removed {name} {}", entry.version);
     Ok(())
@@ -131,11 +126,7 @@ fn remove_app(
     }
 
     match aside {
-        Some(aside) => {
-            if let Err(e) = std::fs::remove_dir_all(&aside) {
-                eprintln!("warning: cannot delete {}: {e}", aside.display());
-            }
-        }
+        Some(aside) => home::discard(&aside),
         None => println!("{} was already deleted", path.display()),
     }
     println!("removed {name} {}", entry.version);
