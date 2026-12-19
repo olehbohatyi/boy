@@ -184,10 +184,7 @@ fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Opti
         }
         return Ok(None);
     }
-    match def.kind {
-        Kind::Cli => insert::put_version(home, &def, &tag, &version, false)?,
-        Kind::App => insert::put_app(home, &def, &tag, &version, false, Some(entry), folder)?,
-    }
+    insert::put(home, &def, &tag, &version, false, Some(entry), folder)?;
     Ok(Some(version))
 }
 

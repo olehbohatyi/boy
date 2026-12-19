@@ -74,18 +74,15 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
         None => source.latest(&def)?,
     };
 
-    match def.kind {
-        Kind::Cli => put_version(home, &def, &tag, &version, pin.is_some())?,
-        Kind::App => put_app(
-            home,
-            &def,
-            &tag,
-            &version,
-            pin.is_some(),
-            previous.as_ref(),
-            folder,
-        )?,
-    }
+    put(
+        home,
+        &def,
+        &tag,
+        &version,
+        pin.is_some(),
+        previous.as_ref(),
+        folder,
+    )?;
 
     let pinned = if pin.is_some() { " (pinned)" } else { "" };
     let note = def.init.as_ref().and_then(|init| init.note.clone());
@@ -105,9 +102,26 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
     Ok(())
 }
 
+/// Put one version in place, a program or an app. `old` is the record of the
+/// installed version, which an app replaces in `folder`.
+pub fn put(
+    home: &Home,
+    def: &Def,
+    tag: &str,
+    version: &str,
+    pinned: bool,
+    old: Option<&Entry>,
+    folder: &Path,
+) -> Result<()> {
+    match def.kind {
+        Kind::Cli => put_version(home, def, tag, version, pinned),
+        Kind::App => put_app(home, def, tag, version, pinned, old, folder),
+    }
+}
+
 /// Download, verify and unpack one version into `pkgs/<name>/<version>/`, point the
 /// links at it and record it in the lock. Other versions in `pkgs/<name>/` stay.
-pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -> Result<()> {
+fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -> Result<()> {
     let name = def.name.as_str();
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
@@ -307,7 +321,7 @@ pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
 
 /// Download and verify an app's `.dmg`, copy the app into `folder` and record it.
 /// `old` is the record of the version it replaces.
-pub fn put_app(
+fn put_app(
     home: &Home,
     def: &Def,
     tag: &str,
