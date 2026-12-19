@@ -55,7 +55,7 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - Next to the version folders, `pkgs/<name>/home` is a relative symlink into the installed one (section 6.4). `home` is therefore not accepted as a version.
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
-- `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied.
+- `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over.
 - The one place outside the boy folder boy ever writes is `/Applications`, and only for `kind = "app"`. Besides that app, boy removes only the traces a definition lists in `[data]` (section 6.6), only when the user says yes, and moves them to `~/.Trash`, which is the other place outside the boy folder it writes to.
 
 ## 6. Registry
@@ -82,7 +82,6 @@ All keys have four letters.
 | `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
 | `sums` | no | Name of the checksum file in the release, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
 | `site` | no | `github` only. An `https://` address the release files and checksum files are downloaded from instead of the GitHub release; the version still comes from GitHub. May contain `{version}` and no other placeholder. |
-| `skip` | no | `true` when `boy u` must leave the program alone, usually because it updates itself (for example Zed or VS Code). Default `false`. |
 | `[data]` | no | Folders and files the program leaves under the user's home (settings, caches, logs); `boy r` can remove them too (section 6.6). |
 | `[plat]` | yes | One entry per supported platform: `file` is the release file name, `path` is the executable inside the archive (or the name to save a bare binary as); for `app` it is the name of the `.app` inside the file. |
 
@@ -231,7 +230,6 @@ info = "High-performance code editor"
 from = "github"
 repo = "zed-industries/zed"
 kind = "app"
-skip = true
 bins = [{ zed = "Contents/MacOS/cli" }]
 
 [plat]
@@ -240,12 +238,30 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 ```
 
 - **Insert:** boy downloads the `.dmg` into `temp/` and checks it as for any program. It mounts the image read-only and hidden (`hdiutil attach -nobrowse -readonly`) on a folder inside `temp/`, copies the `.app` to `/Applications` with `ditto`, which keeps the signature, links and attributes, and unmounts the image. The image is unmounted on every path, also after an error. The copy first gets a hidden temporary name in `/Applications` and is renamed in one step, so `/Applications` never holds a half copy.
-- **Not mine, not touched:** if `/Applications/<name>.app` already exists and `lock.toml` has no record of it, boy stops and says to remove or move it. boy never replaces an app it did not put there.
+- **Installed version:** an app may update itself, so `lock.toml` is not the last word on its version. boy reads the version of the installed app from its `Contents/Info.plist` (`CFBundleShortVersionString`) and compares it with the release versions it takes from the tags (for example Zed `1.33.0` and tag `v1.33.0`). Whether the two have the same form is checked in review, like the rest of the definition. If the installed version cannot be read or compared, boy says so and changes nothing; it does not guess.
+- **Taking over:** if `/Applications/<App>.app` already exists and `lock.toml` has no record of it, `boy i <name>` may take it over instead of stopping:
+  - boy refuses an app another manager owns: one from the App Store (`Contents/_MASReceipt`) or from Homebrew (a `Caskroom/<name>` folder under the Homebrew prefix, `/usr/local` or `/opt/homebrew`). It says which manager owns it and changes nothing.
+  - boy downloads the latest release and checks it as on insert, then compares the installed app with the one in the release: the same bundle identifier (`CFBundleIdentifier`), a valid signature (`codesign --verify`) and the same Team ID in it. If any of these differ, boy stops, names what differs, and changes nothing.
+  - boy asks `take over /Applications/<App>.app <version>? [y/N]`. The default is no; without a terminal boy does not ask and stops as before.
+  - With yes: if the installed version is older than the release, boy replaces the app as on update (it asks to quit the app first). If it is the same or newer, boy leaves the app as it is, even while it runs, and records the installed version. Either way the app's own data under the home is not touched.
+  - If the replace fails after the yes (download, check, copy or quit), the old app stays at its path untouched and `lock.toml` is left as it was, with no record of the app: taking over is recorded only when it is done. The next `boy i <name>` starts again from the question.
+  - Without yes, or when the app cannot be taken over, boy stops and says to remove or move the app. boy never replaces an app it neither put there nor took over.
 - **Found by macOS:** because the app is in `/Applications`, Spotlight and Launchpad find it. boy downloads without the quarantine flag, so macOS does not ask to confirm the first start.
 - **Record:** `lock.toml` gets the version, the release file, `kind = "app"` and the full path of the `.app`.
 - **Remove:** `boy r <name>` deletes the `.app` at the recorded path and the record, and removes the links. It deletes nothing else: the path must be directly inside `/Applications` and end in `.app`, or boy refuses.
 - **Commands:** each pair in `bins` maps a command name to a file inside the app (section 6.2). boy makes `bins/<name>` a symlink to `/Applications/<App>.app/<file>`. This is the one **absolute** symlink boy makes, because the app is outside the boy folder. It does not break when the boy folder moves.
-- **Updates:** with `skip = true`, `boy u` and `boy u <name>` skip the app and say so. Without it, boy replaces the app in the same way as on insert, but not while the app is running: it asks to quit it first. `boy i <name>@<version>` works as for any program.
+- **Updates:** boy and the app's own updater may both update an app; boy reads the installed version first and acts on it:
+  - **The app updated itself** (installed newer than `lock.toml`): boy only corrects the record and says so, `zed 1.30.0 -> 1.33.0 (updated itself)`. Nothing is downloaded.
+  - **A newer release** (newer than the installed version, for example after the app was not opened for a while): boy replaces the app in the same way as on insert, but not while it is running: it asks to quit it first.
+  - **The same version:** nothing to do.
+  - **The app is gone** from its recorded path: boy says so and points to `boy i <name>` or `boy r <name>`; it does not install it again on its own.
+  - A pinned app (`boy i <name>@<version>`) is left alone by `boy u`, as any pinned program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
+- **No `skip`:** the key `skip` is gone; it was for apps that update themselves, and boy now handles them as above. This section is ahead of the code: everything above comes in boy 0.8.6. Order of the change:
+  1. boy 0.8.6: the code for this section; it still accepts `skip` in a definition and ignores it. Released.
+  2. The definitions drop `skip` (`zed`, `transmission`).
+  3. A later boy rejects `skip` like any unknown key.
+
+  boy 0.8.5 and older keep honouring `skip` until `boy u boy` has run.
 - **Not in v1:** `.pkg` installers, the App Store, and apps outside `/Applications`.
 
 ### 6.6 Traces of a program
@@ -330,7 +346,7 @@ The help and the README name each command with a six-letter word, on purpose: `i
 | `boy r <name>` | Remove the package folder and its symlinks, and drop it from `lock.toml`. For an app, also delete its `.app` from `/Applications`. If the definition has `[data]`, then ask whether to move its traces to the Trash too (section 6.6). |
 | `boy l` | List installed packages with their versions, marking pinned ones. |
 | `boy s [query]` | Search the local registry copy by name, description and commands, ignoring case; without a query, list every program. No network, except that the very first search fetches the registry. |
-| `boy u` | Refresh the registry, update every package that is not pinned and has no `skip = true`, then clean up. |
+| `boy u` | Refresh the registry, update every package that is not pinned, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
 | `boy u <name>` | Update one package. This also unpins it. |
 
 `boy l` prints one line per package, sorted by name, in aligned columns; pinned packages are marked. With nothing installed it prints `nothing inserted`.
