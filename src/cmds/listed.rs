@@ -15,7 +15,7 @@ pub fn listed(home: &Home) -> Result<()> {
 ///
 /// ```text
 /// hyperfine  2.0.0
-/// jq         1.7.1   pinned
+/// jq         1.7.1   keep
 /// just       1.59.0
 /// ```
 fn render(lock: &Lock) -> String {
