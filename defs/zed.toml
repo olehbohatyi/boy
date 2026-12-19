@@ -7,6 +7,18 @@ kind = "app"
 skip = true
 link = { zed = "Contents/MacOS/cli" }
 
+# What Zed leaves under the home: settings, extensions and databases, caches, logs,
+# preferences and the saved window state.
+[data]
+dirs = [
+  "~/.config/zed",
+  "~/Library/Application Support/Zed",
+  "~/Library/Caches/Zed",
+  "~/Library/Logs/Zed",
+  "~/Library/Preferences/dev.zed.Zed.plist",
+  "~/Library/Saved Application State/dev.zed.Zed.savedState",
+]
+
 # The release has no checksum file.
 [plat]
 macos-x86_64  = { file = "Zed-x86_64.dmg", path = "Zed.app" }
