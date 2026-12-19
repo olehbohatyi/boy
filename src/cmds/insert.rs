@@ -1,6 +1,5 @@
 //! `boy i <name>`: insert a program.
 
-use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -94,7 +93,8 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
         Some(old) => {
             // An app was replaced in place; only a program leaves a folder behind.
             if def.kind == Kind::Cli {
-                drop_old_version(home, name, &old, &def.bins);
+                let commands: Vec<String> = def.commands().cloned().collect();
+                drop_old_version(home, name, &old, &commands);
             }
             println!("switched {name} {} -> {version}{pinned}", old.version);
         }
@@ -124,7 +124,7 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
 
     // Unpack into a staging folder in temp/, then move it into pkgs/ in one step.
     let stage = home.temp().join(format!("{name}-{version}.d"));
-    let staged = stage_release(&part, form, &stage, &exe, &def.bins, &file)
+    let staged = stage_release(&part, form, &stage, &exe, &def.files(&exe), &file)
         .and_then(|()| check_home(&stage, inside.as_deref(), &file));
     let _ = std::fs::remove_file(&part);
     if let Err(e) = staged {
@@ -183,16 +183,16 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
     let mut init_was: Option<init::Pending> = None;
     let run = || -> Result<()> {
         let mut linked = Vec::new();
-        for bin in &def.bins {
-            if !is_ours_to_link(home, bin, name, &[&ours]) {
+        for (bin, rel) in def.files(&exe) {
+            if !is_ours_to_link(home, &bin, name, &[&ours]) {
                 continue;
             }
-            let target = ours.join(version).join(bin_path(&exe, bin, def.bins.len()));
-            let at = home.bins().join(bin);
+            let target = ours.join(version).join(rel);
+            let at = home.bins().join(&bin);
             let before = std::fs::read_link(&at).ok();
             link(&target, &at)?;
             made.push((at, before));
-            linked.push(bin.clone());
+            linked.push(bin);
         }
         home_was = Some(set_home(&home_link, link_to.as_deref())?);
 
@@ -358,7 +358,13 @@ pub fn put_app(
 
     let part = fetch(home, def, source, tag, version, &file)?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
-    let needs: Vec<&str> = def.link.values().map(String::as_str).collect();
+    // An app has pairs only, so the files do not depend on `path`.
+    let files: Vec<String> = def
+        .files(Path::new(""))
+        .into_iter()
+        .map(|(_, file)| file.to_string_lossy().into_owned())
+        .collect();
+    let needs: Vec<&str> = files.iter().map(String::as_str).collect();
     let placed = apps::place(
         &part,
         &plat.path,
@@ -371,7 +377,7 @@ pub fn put_app(
                 version: version.to_string(),
                 pinned,
                 file: file.clone(),
-                bins: def.link.keys().cloned().collect(),
+                bins: def.commands().cloned().collect(),
                 kind: Some(Kind::App),
                 path: Some(path.to_string_lossy().into_owned()),
             };
@@ -381,7 +387,8 @@ pub fn put_app(
     let _ = std::fs::remove_file(&part);
     placed?;
     if let Some(old) = old {
-        drop_old_links(home, old, &def.link);
+        let commands: Vec<String> = def.commands().cloned().collect();
+        drop_old_links(home, old, &commands);
     }
     Ok(())
 }
@@ -402,15 +409,15 @@ fn record_app(
     // Each link made, with what was there before.
     let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let run = || {
-        for (command, file) in &def.link {
-            if !is_ours_to_link(home, command, &def.name, &ours) {
+        for (command, file) in def.files(Path::new("")) {
+            if !is_ours_to_link(home, &command, &def.name, &ours) {
                 continue;
             }
-            let at = home.bins().join(command);
+            let at = home.bins().join(&command);
             let before = std::fs::read_link(&at).ok();
             link(&path.join(file), &at)?;
             made.push((at, before));
-            entry.bins.push(command.clone());
+            entry.bins.push(command);
         }
         let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(def.name.clone(), entry);
@@ -447,11 +454,11 @@ fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bo
 }
 
 /// Remove the links into the old app that the new one no longer provides.
-fn drop_old_links(home: &Home, old: &Entry, new: &BTreeMap<String, String>) {
+fn drop_old_links(home: &Home, old: &Entry, new: &[String]) {
     let Some(app) = old.path.as_deref() else {
         return;
     };
-    for command in old.bins.iter().filter(|c| !new.contains_key(*c)) {
+    for command in old.bins.iter().filter(|c| !new.contains(c)) {
         let at = home.bins().join(command);
         if std::fs::read_link(&at).is_ok_and(|t| t.starts_with(app)) {
             let _ = std::fs::remove_file(&at);
@@ -501,7 +508,7 @@ fn stage_release(
     form: Form,
     stage: &Path,
     exe: &Path,
-    bins: &[String],
+    files: &[(String, PathBuf)],
     file: &str,
 ) -> Result<()> {
     if stage.exists() {
@@ -516,11 +523,13 @@ fn stage_release(
         pack::extract(part, form, stage)?;
     }
     let root = stage.canonicalize()?;
-    for bin in bins {
-        let rel = bin_path(exe, bin, bins.len());
-        let path = stage.join(&rel);
+    for (_, rel) in files {
+        let path = stage.join(rel);
         if !path.is_file() {
-            bail!("`{}` is not in `{file}` (check `path`)", rel.display());
+            bail!(
+                "`{}` is not in `{file}` (check `path` and `bins`)",
+                rel.display()
+            );
         }
         // A command may be a symlink inside the release, but never to a file outside it.
         if !path.canonicalize()?.starts_with(&root) {
@@ -562,15 +571,6 @@ fn check_sums(
 fn sums_name(template: &str, version: &str, file: &str) -> (String, bool) {
     let name = defs::expand(template, version).replace("{file}", file);
     (name, template.contains("{file}"))
-}
-
-/// With one command, `path` is the executable. With several, they sit next to it.
-fn bin_path(exe: &Path, bin: &str, bin_count: usize) -> PathBuf {
-    if bin_count == 1 {
-        exe.to_path_buf()
-    } else {
-        exe.with_file_name(bin)
-    }
 }
 
 /// `path` from a definition must stay inside the package folder.
@@ -793,11 +793,17 @@ mod tests {
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 
-    /// An app's definition with the commands `link`.
-    fn app_def(link: &str) -> Def {
+    /// An app whose commands are `links`, written as `a = "file", b = "file"`.
+    fn app_def(links: &str) -> Def {
+        let pairs: Vec<String> = links
+            .split(", ")
+            .filter(|p| !p.is_empty())
+            .map(|p| format!("{{ {p} }}"))
+            .collect();
         Def::parse(&format!(
             "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"a/zed\"\n\
-             link = {{ {link} }}\n[plat]\n"
+             bins = [{}]\n[plat]\n",
+            pairs.join(", ")
         ))
         .unwrap()
     }
@@ -902,7 +908,8 @@ mod tests {
         link(Path::new("elsewhere"), &home.bins().join("c")).unwrap();
 
         let new = app_def("a = \"Contents/cli\"");
-        drop_old_links(&home, &app_entry(&app, &["a", "b", "c"]), &new.link);
+        let commands: Vec<String> = new.commands().cloned().collect();
+        drop_old_links(&home, &app_entry(&app, &["a", "b", "c"]), &commands);
 
         let there = |name: &str| std::fs::symlink_metadata(home.bins().join(name)).is_ok();
         assert!(there("a") && !there("b") && there("c"));
@@ -1079,22 +1086,6 @@ mod tests {
     }
 
     #[test]
-    fn single_command_uses_path() {
-        assert_eq!(
-            bin_path(Path::new("dir/jq"), "jq", 1),
-            PathBuf::from("dir/jq")
-        );
-    }
-
-    #[test]
-    fn several_commands_sit_next_to_path() {
-        assert_eq!(
-            bin_path(Path::new("dir/rga"), "rga-preproc", 2),
-            PathBuf::from("dir/rga-preproc")
-        );
-    }
-
-    #[test]
     fn path_must_stay_inside_the_package() {
         assert!(safe_relative("jq").is_ok());
         assert!(safe_relative("a/b/jq").is_ok());
@@ -1122,9 +1113,9 @@ mod tests {
         tar.into_inner().unwrap().finish().unwrap();
 
         let stage = dir.path().join("stage");
-        let bins = vec!["jq".to_string()];
+        let files = vec![("jq".to_string(), PathBuf::from("jq"))];
         let err =
-            stage_release(&tarball, Form::TarGz, &stage, Path::new("jq"), &bins, "f").unwrap_err();
+            stage_release(&tarball, Form::TarGz, &stage, Path::new("jq"), &files, "f").unwrap_err();
         assert!(err.to_string().contains("outside"), "{err}");
     }
 

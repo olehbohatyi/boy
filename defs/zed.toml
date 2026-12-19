@@ -5,7 +5,7 @@ repo = "zed-industries/zed"
 kind = "app"
 # Zed updates itself.
 skip = true
-link = { zed = "Contents/MacOS/cli" }
+bins = [{ zed = "Contents/MacOS/cli" }]
 
 # What Zed leaves under the home: settings, extensions and databases, caches, logs,
 # preferences and the saved window state.

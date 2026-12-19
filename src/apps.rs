@@ -112,7 +112,7 @@ pub fn place(
     pack::copy_app(dmg, app, mount, &staged)?;
     if let Some(missing) = needs.iter().find(|file| !staged.join(file).is_file()) {
         let _ = std::fs::remove_dir_all(&staged);
-        bail!("`{missing}` is not in `{app}` (check `link`)");
+        bail!("`{missing}` is not in `{app}` (check `bins`)");
     }
 
     // Move the old app out of the way only now, when the new one is ready.
