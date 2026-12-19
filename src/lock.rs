@@ -65,7 +65,11 @@ impl TryFrom<Raw> for Entry {
     fn try_from(raw: Raw) -> Result<Self, String> {
         let place = match (raw.kind, raw.path) {
             (Some(Kind::App), Some(path)) => Place::App(path),
-            (Some(Kind::App), None) => return Err("an app has no `path`".into()),
+            (Some(Kind::App), None) => {
+                return Err(
+                    "an app without `path`; add the path of its `.app` (check lock.toml)".into(),
+                );
+            }
             _ => Place::Pkgs,
         };
         Ok(Self {
@@ -159,7 +163,7 @@ mod tests {
         )
         .unwrap();
         let err = format!("{:#}", Lock::load(&path).unwrap_err());
-        assert!(err.contains("an app has no `path`"), "{err}");
+        assert!(err.contains("an app without `path`"), "{err}");
     }
 
     #[test]
