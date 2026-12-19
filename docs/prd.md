@@ -51,7 +51,7 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 
 - Every release is kept whole in `pkgs/<name>/<version>/`, so tools that need files next to the binary (for example a `runtime/` folder) work.
 - A command in `bins/` that is not the program's own link is never overwritten: boy warns, leaves it, and does not provide that command.
-- `bins/` holds **relative** symlinks, for example `bins/jq -> ../pkgs/jq/1.8.2/jq`. Together with the next rule, this makes the whole folder portable. The one exception is a `link` into an app (section 6.5), which is absolute because the app is in `/Applications`.
+- `bins/` holds **relative** symlinks, for example `bins/jq -> ../pkgs/jq/1.8.2/jq`. Together with the next rule, this makes the whole folder portable. The one exception is a command inside an app (section 6.5), which is absolute because the app is in `/Applications`.
 - Next to the version folders, `pkgs/<name>/home` is a relative symlink into the installed one (section 6.4). `home` is therefore not accepted as a version.
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
@@ -79,11 +79,10 @@ All keys have four letters.
 | `from` | yes | Source type. Selects the implementation that fetches it: `github`, `oracle` or `python`. |
 | `repo` | yes | Where the program lives in that source: for `github` the repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `python` the Python series, for example `3.15`. |
 | `tags` | no | Release tag pattern. Default `v{version}`. |
-| `bins` | yes for `cli`, not allowed for `app` | Commands the package provides. Each gets a symlink in `bins/`. With several commands, each is found in the same folder as `path`. |
+| `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
 | `sums` | no | Name of the checksum file in the release, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
 | `site` | no | `github` only. An `https://` address the release files and checksum files are downloaded from instead of the GitHub release; the version still comes from GitHub. May contain `{version}` and no other placeholder. |
 | `skip` | no | `true` when `boy u` must leave the program alone, usually because it updates itself (for example Zed or VS Code). Default `false`. |
-| `link` | no, `app` only | Commands inside the app that get a link in `bins/`: `link = { zed = "Contents/MacOS/cli" }` makes `bins/zed` (section 6.5). |
 | `[data]` | no | Folders and files the program leaves under the user's home (settings, caches, logs); `boy r` can remove them too (section 6.6). |
 | `[plat]` | yes | One entry per supported platform: `file` is the release file name, `path` is the executable inside the archive (or the name to save a bare binary as); for `app` it is the name of the `.app` inside the file. |
 
@@ -117,6 +116,21 @@ bins = ["hyperfine"]
 macos-x86_64  = { file = "hyperfine-v{version}-x86_64-apple-darwin.tar.gz", path = "hyperfine-v{version}-x86_64-apple-darwin/hyperfine" }
 macos-aarch64 = { file = "hyperfine-v{version}-aarch64-apple-darwin.tar.gz", path = "hyperfine-v{version}-aarch64-apple-darwin/hyperfine" }
 ```
+
+**Commands.** `bins` is the one place a definition names commands, for a command-line program and an app alike. An entry is one of two forms:
+
+- **A name**, `"jq"`: the file has the command's name and is found in the same folder as `path`. This is the usual case, and it is `cli` only, since an app has no such folder.
+- **A pair**, `{ name = "file" }`: the command `name` points to `file`, a path inside the package, for a file whose name or folder differs from the command. For a `cli` program the path is inside the version folder, as `path` is; for an app it is inside the `.app`.
+
+```toml
+bins = ["rg"]                                  # a name
+bins = ["tool", { tool-x = "libexec/x" }]      # a name and a pair, mixed
+bins = [{ zed = "Contents/MacOS/cli" }]        # an app: pairs only
+```
+
+A command name is plain (letters, digits, `-`, `_`, `.`) and appears once. A path in a pair stays inside the package: no `/` at the start, no `..`, and a link in it may not lead out. An app may have no commands at all.
+
+boy 0.8.4 and older know only names in `bins`, and `link` instead of pairs for an app: they report `bad definition` for a definition with a pair until `boy u boy` has run.
 
 Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, `.dmg` (only for `kind = "app"`), and bare binaries.
 
@@ -218,7 +232,7 @@ from = "github"
 repo = "zed-industries/zed"
 kind = "app"
 skip = true
-link = { zed = "Contents/MacOS/cli" }
+bins = [{ zed = "Contents/MacOS/cli" }]
 
 [plat]
 macos-x86_64  = { file = "Zed-x86_64.dmg", path = "Zed.app" }
@@ -230,7 +244,7 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 - **Found by macOS:** because the app is in `/Applications`, Spotlight and Launchpad find it. boy downloads without the quarantine flag, so macOS does not ask to confirm the first start.
 - **Record:** `lock.toml` gets the version, the release file, `kind = "app"` and the full path of the `.app`.
 - **Remove:** `boy r <name>` deletes the `.app` at the recorded path and the record, and removes the links. It deletes nothing else: the path must be directly inside `/Applications` and end in `.app`, or boy refuses.
-- **Commands:** `link` maps a command name to a file inside the app. boy makes `bins/<name>` a symlink to `/Applications/<App>.app/<file>`. This is the one **absolute** symlink boy makes, because the app is outside the boy folder. It does not break when the boy folder moves.
+- **Commands:** each pair in `bins` maps a command name to a file inside the app (section 6.2). boy makes `bins/<name>` a symlink to `/Applications/<App>.app/<file>`. This is the one **absolute** symlink boy makes, because the app is outside the boy folder. It does not break when the boy folder moves.
 - **Updates:** with `skip = true`, `boy u` and `boy u <name>` skip the app and say so. Without it, boy replaces the app in the same way as on insert, but not while the app is running: it asks to quit it first. `boy i <name>@<version>` works as for any program.
 - **Not in v1:** `.pkg` installers, the App Store, and apps outside `/Applications`.
 
