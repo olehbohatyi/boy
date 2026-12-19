@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 
 use crate::apps;
 use crate::cmds::insert;
-use crate::defs::{Def, Kind};
+use crate::defs::Def;
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
@@ -79,7 +79,7 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
 fn refresh_init(home: &Home) -> Result<()> {
     let lock = Lock::load(&home.lock())?;
     for (name, entry) in &lock.pkgs {
-        if entry.kind == Some(Kind::App) {
+        if entry.app().is_some() {
             continue;
         }
         // One program that cannot get its link must not keep `init.sh` from the others.
@@ -210,7 +210,7 @@ fn stale_versions(home: &Home, lock: &Lock) -> Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lock::Entry;
+    use crate::lock::{Entry, Place};
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -263,8 +263,7 @@ mod tests {
             pinned: false,
             file: String::new(),
             bins: vec![],
-            kind: None,
-            path: None,
+            place: Place::Pkgs,
         }
     }
 
@@ -388,7 +387,7 @@ mod tests {
         .unwrap();
         let mut lock = Lock::default();
         let mut zed = entry("1.0");
-        zed.kind = Some(Kind::App);
+        zed.place = Place::App("/Applications/Zed.app".into());
         zed.pinned = true;
         lock.pkgs.insert("zed".into(), zed);
         lock.save(&home.lock()).unwrap();

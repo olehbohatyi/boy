@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use crate::apps;
 use crate::cmds::insert::Links;
 use crate::data;
-use crate::defs::{Def, Kind};
+use crate::defs::Def;
 use crate::home::{self, Home};
 use crate::init;
 use crate::lock::{Entry, Lock};
@@ -51,8 +51,8 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     };
 
     home.ensure()?;
-    if entry.kind == Some(Kind::App) {
-        return remove_app(home, &mut lock, name, &entry, folder);
+    if let Some(path) = entry.app() {
+        return remove_app(home, &mut lock, name, &entry, path, folder);
     }
 
     // 0. Write the new `init.sh` aside, so a program that cannot be described fails first.
@@ -102,13 +102,9 @@ fn remove_app(
     lock: &mut Lock,
     name: &str,
     entry: &Entry,
+    path: &Path,
     folder: &Path,
 ) -> Result<()> {
-    let path = entry
-        .path
-        .as_deref()
-        .map(Path::new)
-        .with_context(|| format!("lock.toml has no `path` for `{name}`"))?;
     let aside = if apps::check_removable(folder, path)? {
         Some(apps::set_aside(path)?)
     } else {
@@ -166,6 +162,7 @@ fn unlink_and_forget(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lock::Place;
 
     /// A home with `name` installed the way `boy i` leaves it.
     fn inserted(home: &Home, lock: &mut Lock, name: &str, version: &str) {
@@ -188,8 +185,7 @@ mod tests {
                 pinned: false,
                 file: String::new(),
                 bins: vec![name.into()],
-                kind: None,
-                path: None,
+                place: Place::Pkgs,
             },
         );
     }
@@ -368,8 +364,7 @@ mod tests {
                 pinned: false,
                 file: "Zed.dmg".into(),
                 bins: vec!["zed".into()],
-                kind: Some(Kind::App),
-                path: Some(path.to_string_lossy().into_owned()),
+                place: Place::App(path.to_path_buf()),
             },
         );
         lock.save(&home.lock()).unwrap();
