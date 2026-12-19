@@ -356,6 +356,11 @@ fn take_over(
             path.display()
         )
     };
+    // Only a real app folder: a link, such as one into a Homebrew Caskroom, is not
+    // an app put there by hand, and `boy r` could not remove it later.
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        bail!("{}", not_mine());
+    }
     let rooms: Vec<&Path> = apps::CASKROOMS.iter().map(Path::new).collect();
     if let Some(owner) = apps::owner(path, &rooms) {
         bail!(
@@ -404,7 +409,7 @@ fn take_over(
 
     let question = if replace {
         format!(
-            "take over {} {} and update it to {version}? [y/N] ",
+            "take over {} {} and replace it with {version}? [y/N] ",
             path.display(),
             mine.version
         )
@@ -942,6 +947,51 @@ mod tests {
         assert!(folder.join("Zed.app").is_dir());
         assert!(!home.lock().exists());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    /// Refusals that come before any network: the repository does not exist.
+    #[test]
+    fn a_link_an_app_store_app_and_no_terminal_are_refused_before_the_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("home"));
+        home.ensure().unwrap();
+        let folder = dir.path().join("Applications");
+        std::fs::create_dir_all(&folder).unwrap();
+        let plat = defs::platform_key();
+        std::fs::write(
+            home.defs().join("zed.toml"),
+            format!(
+                "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"nobody/zed\"\n\
+                 [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
+            ),
+        )
+        .unwrap();
+        let app = folder.join("Zed.app");
+        let refused = |answer: &[u8]| {
+            let mut answer = answer;
+            let err = insert_into(&home, "zed", None, &folder, Some(&mut answer))
+                .unwrap_err()
+                .to_string();
+            assert!(!home.lock().exists());
+            assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+            err
+        };
+
+        // A link to an app elsewhere, as a Homebrew cask may leave.
+        let elsewhere = dir.path().join("Caskroom/zed/1.0/Zed.app");
+        crate::apps::tests::app_with_version(&elsewhere, "1.0");
+        std::os::unix::fs::symlink(&elsewhere, &app).unwrap();
+        assert!(refused(b"y\n").contains("did not put it there"));
+        std::fs::remove_file(&app).unwrap();
+
+        crate::apps::tests::app_with_version(&app, "1.0");
+        std::fs::write(app.join("Contents/_MASReceipt"), "").unwrap();
+        assert!(refused(b"y\n").contains("belongs to the App Store"));
+        std::fs::remove_file(app.join("Contents/_MASReceipt")).unwrap();
+
+        // Unsigned: not an app boy can tell apart from another.
+        assert!(refused(b"y\n").contains("cannot take over"));
+        assert!(app.join("Contents/Info.plist").is_file());
     }
 
     #[test]
