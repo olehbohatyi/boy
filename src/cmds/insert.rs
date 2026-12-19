@@ -1,5 +1,6 @@
 //! `boy i <name>`: insert a program.
 
+use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -13,14 +14,25 @@ use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::pack::{self, Form};
 use crate::sync;
+use crate::talk;
 
 /// Install the latest release of `name`, or with `pin` that exact version, pinned.
 pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
-    insert_into(home, name, pin, Path::new(apps::FOLDER))
+    let mut stdin = std::io::stdin().lock();
+    let tty = std::io::stdin().is_terminal();
+    let answers: Option<&mut dyn BufRead> = if tty { Some(&mut stdin) } else { None };
+    insert_into(home, name, pin, Path::new(apps::FOLDER), answers)
 }
 
-/// `insert` with the folder apps go to.
-fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Result<()> {
+/// `insert` with the folder apps go to, and where answers come from: `None` when
+/// there is no terminal to ask on.
+fn insert_into(
+    home: &Home,
+    name: &str,
+    pin: Option<&str>,
+    folder: &Path,
+    answers: Option<&mut dyn BufRead>,
+) -> Result<()> {
     if let Some(version) = pin {
         defs::check_version(version)?;
     }
@@ -63,8 +75,13 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
 
     match &previous {
         Some(old) => check_same_kind(name, old, &def)?,
-        // Fail early, before the download.
-        None if def.kind == Kind::App => apps::check_free(folder, &plat.path)?,
+        // An app put there by hand may be taken over (PRD section 6.5).
+        None if def.kind == Kind::App => {
+            let path = folder.join(&plat.path);
+            if std::fs::symlink_metadata(&path).is_ok() {
+                return take_over(home, &def, pin, &path, folder, answers);
+            }
+        }
         None => {}
     }
 
@@ -318,6 +335,167 @@ pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
     Ok(())
 }
 
+/// Take over the app at `path`, which boy did not put there: only one installed by
+/// hand, with the bundle identifier and Team ID of the release's app, and only after
+/// a yes. An older app is replaced by the release; one of the same or a newer version
+/// is recorded as it is and not touched. On any error, or without a yes, `folder` and
+/// the lock are left as they were.
+fn take_over(
+    home: &Home,
+    def: &Def,
+    pin: Option<&str>,
+    path: &Path,
+    folder: &Path,
+    answers: Option<&mut dyn BufRead>,
+) -> Result<()> {
+    let name = def.name.as_str();
+    let not_mine = || {
+        format!(
+            "{} already exists and boy did not put it there; remove or move it, then run this again",
+            path.display()
+        )
+    };
+    // Only a real app folder: a link, such as one into a Homebrew Caskroom, is not
+    // an app put there by hand, and `boy r` could not remove it later.
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        bail!("{}", not_mine());
+    }
+    let rooms: Vec<&Path> = apps::CASKROOMS.iter().map(Path::new).collect();
+    if let Some(owner) = apps::owner(path, &rooms) {
+        bail!(
+            "{} belongs to {owner}; boy leaves it there (remove it with {owner} first to insert it with boy)",
+            path.display()
+        );
+    }
+    // Without a terminal there is no one to say yes: stop before any network.
+    let Some(answers) = answers else {
+        bail!("{}", not_mine());
+    };
+    let mine =
+        apps::Bundle::read(path).with_context(|| format!("cannot take over; {}", not_mine()))?;
+    let plat = def.current_plat()?;
+    let files: Vec<PathBuf> = def
+        .files(Path::new(""))
+        .into_iter()
+        .map(|(_, f)| f)
+        .collect();
+    if let Some(missing) = files.iter().find(|f| !path.join(f).is_file()) {
+        bail!(
+            "`{}` is not in {} (check `bins`); {}",
+            missing.display(),
+            path.display(),
+            not_mine()
+        );
+    }
+
+    let source = Source::of(def)?;
+    let (tag, version) = match pin {
+        Some(version) => source.pinned(def, version, &defs::expand(&plat.file, version))?,
+        None => source.latest(def)?,
+    };
+    let file = defs::expand(&plat.file, &version);
+    let part = fetch(home, def, source, &tag, &version, &file)?;
+    let mount = home.temp().join(format!("{name}-{version}.mount"));
+    let decided = pack::with_app(&part, &plat.path, &mount, apps::Bundle::read)
+        .and_then(|theirs| plan_take_over(&mine, &theirs, &version, pin.is_some()));
+    let replace = match decided {
+        Ok(replace) => replace,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.context(not_mine()));
+        }
+    };
+
+    let question = if replace {
+        format!(
+            "take over {} {} and replace it with {version}? [y/N] ",
+            path.display(),
+            mine.version
+        )
+    } else {
+        format!("take over {} {}? [y/N] ", path.display(), mine.version)
+    };
+    // A running app cannot be replaced: say so before asking.
+    if replace && let Err(e) = apps::check_not_running(path) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    let mut answers = answers;
+    if !talk::ask(&question, false, &mut answers) {
+        let _ = std::fs::remove_file(&part);
+        bail!("{}", not_mine());
+    }
+
+    let pinned = pin.is_some();
+    let done = if replace {
+        place_app(
+            home,
+            def,
+            &version,
+            pinned,
+            &part,
+            &file,
+            Some(path),
+            folder,
+        )
+    } else {
+        let entry = Entry {
+            version: mine.version.clone(),
+            pinned,
+            file: defs::expand(&plat.file, &mine.version),
+            bins: def.commands().cloned().collect(),
+            kind: Some(Kind::App),
+            path: Some(path.to_string_lossy().into_owned()),
+        };
+        record_app(home, def, path, None, entry)
+    };
+    let _ = std::fs::remove_file(&part);
+    done?;
+    let pinned = if pinned { " (pinned)" } else { "" };
+    if replace {
+        println!("took over {name} {} -> {version}{pinned}", mine.version);
+    } else {
+        println!("took over {name} {}{pinned}", mine.version);
+    }
+    Ok(())
+}
+
+/// Whether taking over replaces the installed app (`mine`) with the release's
+/// (`theirs`, of `version`): only for the same app from the same developer. Without a
+/// pin, an older app is replaced, and the same or a newer one stays; with a pin, any
+/// other version is.
+fn plan_take_over(
+    mine: &apps::Bundle,
+    theirs: &apps::Bundle,
+    version: &str,
+    pinned: bool,
+) -> Result<bool> {
+    if mine.id != theirs.id {
+        bail!(
+            "the installed app is `{}`, the release has `{}`",
+            mine.id,
+            theirs.id
+        );
+    }
+    if mine.team != theirs.team {
+        bail!(
+            "the installed app is signed by team `{}`, the release by `{}`",
+            mine.team,
+            theirs.team
+        );
+    }
+    if pinned {
+        return Ok(mine.version != version);
+    }
+    match defs::compare_versions(version, &mine.version) {
+        Some(order) => Ok(order == std::cmp::Ordering::Greater),
+        None => bail!(
+            "cannot compare the installed version `{}` with the release `{version}`",
+            mine.version
+        ),
+    }
+}
+
 /// Download and verify an app's `.dmg`, copy the app into `folder` and record it.
 /// `old` is the record of the version it replaces.
 fn put_app(
@@ -329,7 +507,6 @@ fn put_app(
     old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
-    let name = def.name.as_str();
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
     let file = defs::expand(&plat.file, version);
@@ -342,6 +519,31 @@ fn put_app(
     }
 
     let part = fetch(home, def, source, tag, version, &file)?;
+    let placed = place_app(home, def, version, pinned, &part, &file, old_path, folder);
+    let _ = std::fs::remove_file(&part);
+    placed?;
+    if let Some(old) = old {
+        let commands: Vec<String> = def.commands().cloned().collect();
+        drop_old_links(home, old, &commands);
+    }
+    Ok(())
+}
+
+/// Copy the app out of the downloaded `.dmg` at `part` into `folder`, replacing the
+/// app at `old_path`, and record it.
+#[allow(clippy::too_many_arguments)]
+fn place_app(
+    home: &Home,
+    def: &Def,
+    version: &str,
+    pinned: bool,
+    part: &Path,
+    file: &str,
+    old_path: Option<&Path>,
+    folder: &Path,
+) -> Result<()> {
+    let name = def.name.as_str();
+    let plat = def.current_plat()?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
     // An app has pairs only, so the files do not depend on `path`.
     let files: Vec<String> = def
@@ -350,32 +552,17 @@ fn put_app(
         .map(|(_, file)| file.to_string_lossy().into_owned())
         .collect();
     let needs: Vec<&str> = files.iter().map(String::as_str).collect();
-    let placed = apps::place(
-        &part,
-        &plat.path,
-        &mount,
-        folder,
-        old_path,
-        &needs,
-        |path| {
-            let entry = Entry {
-                version: version.to_string(),
-                pinned,
-                file: file.clone(),
-                bins: def.commands().cloned().collect(),
-                kind: Some(Kind::App),
-                path: Some(path.to_string_lossy().into_owned()),
-            };
-            record_app(home, def, path, old_path, entry)
-        },
-    );
-    let _ = std::fs::remove_file(&part);
-    placed?;
-    if let Some(old) = old {
-        let commands: Vec<String> = def.commands().cloned().collect();
-        drop_old_links(home, old, &commands);
-    }
-    Ok(())
+    apps::place(part, &plat.path, &mount, folder, old_path, &needs, |path| {
+        let entry = Entry {
+            version: version.to_string(),
+            pinned,
+            file: file.to_string(),
+            bins: def.commands().cloned().collect(),
+            kind: Some(Kind::App),
+            path: Some(path.to_string_lossy().into_owned()),
+        };
+        record_app(home, def, path, old_path, entry)
+    })
 }
 
 /// Point the app's commands at the files inside the app at `path`, and record it.
@@ -744,7 +931,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = insert_into(&home, "zed", None, &folder)
+        let err = insert_into(&home, "zed", None, &folder, None)
             .unwrap_err()
             .to_string();
 
@@ -752,6 +939,145 @@ mod tests {
         assert!(folder.join("Zed.app").is_dir());
         assert!(!home.lock().exists());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    /// Refusals that come before any network: the repository does not exist.
+    #[test]
+    fn a_link_an_app_store_app_and_no_terminal_are_refused_before_the_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("home"));
+        home.ensure().unwrap();
+        let folder = dir.path().join("Applications");
+        std::fs::create_dir_all(&folder).unwrap();
+        let plat = defs::platform_key();
+        std::fs::write(
+            home.defs().join("zed.toml"),
+            format!(
+                "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"nobody/zed\"\n\
+                 [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
+            ),
+        )
+        .unwrap();
+        let app = folder.join("Zed.app");
+        let refused = |answer: &[u8]| {
+            let mut answer = answer;
+            let err = insert_into(&home, "zed", None, &folder, Some(&mut answer))
+                .unwrap_err()
+                .to_string();
+            assert!(!home.lock().exists());
+            assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+            err
+        };
+
+        // A link to an app elsewhere, as a Homebrew cask may leave.
+        let elsewhere = dir.path().join("Caskroom/zed/1.0/Zed.app");
+        crate::apps::tests::app_with_version(&elsewhere, "1.0");
+        std::os::unix::fs::symlink(&elsewhere, &app).unwrap();
+        assert!(refused(b"y\n").contains("did not put it there"));
+        std::fs::remove_file(&app).unwrap();
+
+        crate::apps::tests::app_with_version(&app, "1.0");
+        std::fs::write(app.join("Contents/_MASReceipt"), "").unwrap();
+        assert!(refused(b"y\n").contains("belongs to the App Store"));
+        std::fs::remove_file(app.join("Contents/_MASReceipt")).unwrap();
+
+        // Unsigned: not an app boy can tell apart from another.
+        assert!(refused(b"y\n").contains("cannot take over"));
+        assert!(app.join("Contents/Info.plist").is_file());
+    }
+
+    #[test]
+    fn takes_over_only_the_same_app_and_replaces_only_an_older_one() {
+        let bundle = |id: &str, version: &str, team: &str| apps::Bundle {
+            id: id.into(),
+            version: version.into(),
+            team: team.into(),
+        };
+        let theirs = bundle("org.m0k.transmission", "4.1.5", "TEAM");
+        let plan = |mine: &apps::Bundle, version: &str, pinned| {
+            plan_take_over(mine, &theirs, version, pinned)
+        };
+        let same = |v| bundle("org.m0k.transmission", v, "TEAM");
+
+        assert!(
+            plan(&same("4.1.4"), "4.1.5", false).unwrap(),
+            "older: replaced"
+        );
+        assert!(!plan(&same("4.1.5"), "4.1.5", false).unwrap(), "same: kept");
+        assert!(
+            !plan(&same("4.2.0"), "4.1.5", false).unwrap(),
+            "newer: kept"
+        );
+        assert!(
+            plan(&same("4.2.0"), "4.1.5", true).unwrap(),
+            "pinned: that version"
+        );
+        assert!(!plan(&same("4.1.5"), "4.1.5", true).unwrap());
+
+        let err = plan(&bundle("org.other", "4.1.5", "TEAM"), "4.1.5", false).unwrap_err();
+        assert!(err.to_string().contains("org.other"), "{err}");
+        let err = plan(
+            &bundle("org.m0k.transmission", "4.1.5", "ELSE"),
+            "4.1.5",
+            false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("team `ELSE`"), "{err}");
+        let err = plan(&same("4.1.5-beta"), "4.1.5", false).unwrap_err();
+        assert!(err.to_string().contains("cannot compare"), "{err}");
+    }
+
+    /// Hits the network; run with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn takes_over_a_transmission_installed_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Applications");
+        std::fs::create_dir(&folder).unwrap();
+        let app = folder.join("Transmission.app");
+        let lock_of = |home: &Home| {
+            Lock::load(&home.lock())
+                .unwrap()
+                .pkgs
+                .get("transmission")
+                .cloned()
+        };
+        // Put there by another boy home: for these homes it is an app put there by hand.
+        let other = Home::at(dir.path().join("other"));
+        insert_into(&other, "transmission", Some("4.1.4"), &folder, None).unwrap();
+        assert_eq!(apps::version_of(&app).unwrap(), "4.1.4");
+
+        let home = Home::at(dir.path().join("home"));
+        // Without a terminal, or without a yes, nothing changes.
+        let err = insert_into(&home, "transmission", None, &folder, None).unwrap_err();
+        assert!(err.to_string().contains("did not put it there"), "{err}");
+        let mut no: &[u8] = b"n\n";
+        assert!(insert_into(&home, "transmission", None, &folder, Some(&mut no)).is_err());
+        assert_eq!(lock_of(&home), None);
+        assert_eq!(apps::version_of(&app).unwrap(), "4.1.4");
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+
+        // Older than the latest release: replaced.
+        let mut yes: &[u8] = b"y\n";
+        insert_into(&home, "transmission", None, &folder, Some(&mut yes)).unwrap();
+        let entry = lock_of(&home).unwrap();
+        assert_ne!(entry.version, "4.1.4");
+        assert_eq!(apps::version_of(&app).unwrap(), entry.version);
+        assert_eq!(entry.path.as_deref(), app.to_str());
+        assert!(!entry.pinned);
+
+        // The same version: recorded, the app is not touched.
+        let third = Home::at(dir.path().join("third"));
+        let before = std::fs::metadata(&app).unwrap().modified().unwrap();
+        let mut yes: &[u8] = b"y\n";
+        insert_into(&third, "transmission", None, &folder, Some(&mut yes)).unwrap();
+        assert_eq!(lock_of(&third).unwrap().version, entry.version);
+        assert_eq!(std::fs::metadata(&app).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            std::fs::read_link(third.bins().join("transmission")).unwrap(),
+            app.join("Contents/MacOS/Transmission")
+        );
+        assert_eq!(std::fs::read_dir(third.temp()).unwrap().count(), 0);
     }
 
     #[test]
