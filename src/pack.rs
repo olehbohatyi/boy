@@ -135,13 +135,17 @@ fn check_link(root: &Path, parent: &Path, link: &Path, target: &str, what: &str)
 /// exist yet. The image is mounted read-only on the folder `mount`, and unmounted
 /// again whatever happens. On an error nothing is left at `dest`.
 pub fn copy_app(dmg: &Path, app: &str, mount: &Path, dest: &Path) -> Result<()> {
+    copy_with(Tool::pick(dmg, mount), dmg, app, mount, dest)
+}
+
+fn copy_with(tool: Tool, dmg: &Path, app: &str, mount: &Path, dest: &Path) -> Result<()> {
     if app.contains('/') || app.starts_with('.') || !app.ends_with(".app") {
         bail!("`{app}` is not an app name such as `Zed.app` (check `path`)");
     }
     if std::fs::symlink_metadata(dest).is_ok() {
         bail!("{} already exists", dest.display());
     }
-    let image = Image::attach(dmg, mount)?;
+    let image = Image::attach(dmg, mount, tool)?;
     let source = image.mount.join(app);
     // A real folder: an image may hold a link of that name to anywhere.
     if !std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir()) {
@@ -150,7 +154,7 @@ pub fn copy_app(dmg: &Path, app: &str, mount: &Path, dest: &Path) -> Result<()> 
     let root = source.canonicalize()?;
     check_links(&root, &root)?;
     // `ditto` keeps the signature, links, permissions and attributes of an app.
-    let copied = run(Command::new("/usr/bin/ditto").arg(&root).arg(dest));
+    let copied = run(Command::new("/usr/bin/ditto").arg(&root).arg(dest)).map(drop);
     if copied.is_err() {
         let _ = std::fs::remove_dir_all(dest);
     }
@@ -176,45 +180,130 @@ fn check_links(root: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The system tool that mounts disk images.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tool {
+    /// `diskutil image`, which takes over from `hdiutil` (deprecated in macOS 27).
+    Diskutil,
+    /// `hdiutil`, for a macOS that does not know `diskutil image`.
+    Hdiutil,
+}
+
+const DISKUTIL: &str = "/usr/sbin/diskutil";
+const HDIUTIL: &str = "/usr/bin/hdiutil";
+
+impl Tool {
+    /// `diskutil image` where this macOS has it, else `hdiutil`; asked once.
+    fn find() -> Self {
+        static TOOL: std::sync::OnceLock<Tool> = std::sync::OnceLock::new();
+        *TOOL.get_or_init(|| {
+            let known = Command::new(DISKUTIL)
+                .args(["image", "attach", "-help"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if known { Tool::Diskutil } else { Tool::Hdiutil }
+        })
+    }
+
+    /// The tool for these paths. `diskutil image` reads them as URLs: on macOS 13 a
+    /// space, `%`, `#`, `?`, `[` or a non-ASCII letter makes it fail or read another
+    /// path, so for any path with more than letters, digits and `/._-+:` `hdiutil`
+    /// mounts the image.
+    fn pick(dmg: &Path, mount: &Path) -> Self {
+        let plain = |path: &Path| {
+            path.as_os_str()
+                .as_encoded_bytes()
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || b"/._-+:".contains(&b))
+        };
+        if plain(dmg) && plain(mount) {
+            Tool::find()
+        } else {
+            Tool::Hdiutil
+        }
+    }
+}
+
 /// A mounted disk image, unmounted when dropped.
 struct Image {
     mount: std::path::PathBuf,
+    /// The whole disk of the image, such as `/dev/disk3`, if the tool said it.
+    disk: Option<String>,
+    tool: Tool,
 }
 
 impl Image {
-    fn attach(dmg: &Path, mount: &Path) -> Result<Self> {
+    fn attach(dmg: &Path, mount: &Path, tool: Tool) -> Result<Self> {
         std::fs::create_dir_all(mount)
             .with_context(|| format!("cannot create {}", mount.display()))?;
-        let attached = run(Command::new("/usr/bin/hdiutil")
-            .args([
-                "attach",
-                "-nobrowse",
-                "-readonly",
-                "-noautoopen",
-                "-mountpoint",
-            ])
-            .arg(mount)
-            .arg(dmg));
-        if let Err(e) = attached {
-            let _ = std::fs::remove_dir(mount);
-            // An image with a license agreement waits for an answer and gets none.
-            return Err(e).context("cannot open the .dmg; the download may be damaged");
+        let mut command = match tool {
+            Tool::Diskutil => {
+                let mut c = Command::new(DISKUTIL);
+                c.args(["image", "attach", "-readOnly", "-nobrowse", "-mountPoint"]);
+                c
+            }
+            Tool::Hdiutil => {
+                let mut c = Command::new(HDIUTIL);
+                c.args([
+                    "attach",
+                    "-nobrowse",
+                    "-readonly",
+                    "-noautoopen",
+                    "-mountpoint",
+                ]);
+                c
+            }
+        };
+        match run(command.arg(mount).arg(dmg)) {
+            Ok(out) => Ok(Self {
+                mount: mount.to_path_buf(),
+                disk: whole_disk(&out),
+                tool,
+            }),
+            Err(e) => {
+                let _ = std::fs::remove_dir(mount);
+                // An image with a license agreement waits for an answer and gets none.
+                Err(e).context("cannot open the .dmg; the download may be damaged")
+            }
         }
-        Ok(Self {
-            mount: mount.to_path_buf(),
-        })
+    }
+
+    fn detach(&self) -> Result<()> {
+        match self.tool {
+            Tool::Diskutil => {
+                // `eject`, not `unmount`: that would leave the image attached.
+                let disk = match &self.disk {
+                    Some(disk) => std::ffi::OsStr::new(disk),
+                    None => self.mount.as_os_str(),
+                };
+                let eject = || run(Command::new(DISKUTIL).arg("eject").arg(disk));
+                eject().or_else(|_| {
+                    run(Command::new(DISKUTIL)
+                        .args(["unmountDisk", "force"])
+                        .arg(disk))?;
+                    eject()
+                })?;
+            }
+            Tool::Hdiutil => {
+                let detach = |force: &[&str]| {
+                    run(Command::new(HDIUTIL)
+                        .arg("detach")
+                        .arg(&self.mount)
+                        .args(force))
+                };
+                detach(&[]).or_else(|_| detach(&["-force"]))?;
+            }
+        }
+        Ok(())
     }
 }
 
 impl Drop for Image {
     fn drop(&mut self) {
-        let detach = |force: &[&str]| {
-            run(Command::new("/usr/bin/hdiutil")
-                .arg("detach")
-                .arg(&self.mount)
-                .args(force))
-        };
-        if let Err(e) = detach(&[]).or_else(|_| detach(&["-force"])) {
+        if let Err(e) = self.detach() {
             eprintln!("warning: cannot unmount {}: {e:#}", self.mount.display());
         }
         // Only when empty, so never anything that is still mounted.
@@ -222,8 +311,16 @@ impl Drop for Image {
     }
 }
 
-/// Run a system tool quietly; on failure report what it wrote to stderr.
-fn run(command: &mut Command) -> Result<()> {
+/// The whole disk in what `attach` printed: the first entry, such as `/dev/disk3`.
+fn whole_disk(out: &str) -> Option<String> {
+    let first = out.split_whitespace().next()?;
+    let name = first.strip_prefix("/dev/disk")?;
+    let whole = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
+    whole.then(|| first.to_string())
+}
+
+/// Run a system tool quietly and return what it printed; on failure report its stderr.
+fn run(command: &mut Command) -> Result<String> {
     let tool = command.get_program().to_string_lossy().into_owned();
     let out = command
         .stdin(Stdio::null())
@@ -235,7 +332,7 @@ fn run(command: &mut Command) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Decompress an xz stream into the file `out`.
@@ -523,7 +620,7 @@ pub mod tests {
         std::fs::create_dir_all(&source).unwrap();
         fill(&source);
         let dmg = dir.join("x.dmg");
-        run(Command::new("/usr/bin/hdiutil")
+        run(Command::new(HDIUTIL)
             .args(["create", "-quiet", "-fs", "HFS+", "-srcfolder"])
             .arg(&source)
             .arg(&dmg))
@@ -542,34 +639,83 @@ pub mod tests {
         symlink("test", macos.join("also")).unwrap();
     }
 
-    fn assert_unmounted(mount: &Path) {
+    /// The tools this macOS has: `hdiutil` always, `diskutil image` where known.
+    fn tools() -> Vec<Tool> {
+        match Tool::find() {
+            Tool::Diskutil => vec![Tool::Diskutil, Tool::Hdiutil],
+            Tool::Hdiutil => vec![Tool::Hdiutil],
+        }
+    }
+
+    /// Nothing is mounted on `mount`, and the image `dmg` is not attached either.
+    fn assert_unmounted(mount: &Path, dmg: &Path) {
         assert!(!mount.exists(), "{} is left", mount.display());
-        let info = Command::new("/usr/bin/hdiutil")
-            .arg("info")
-            .output()
-            .unwrap();
+        let info = Command::new(HDIUTIL).arg("info").output().unwrap();
         let info = String::from_utf8_lossy(&info.stdout).into_owned();
-        assert!(!info.contains(mount.to_str().unwrap()), "{info}");
+        let dmg = dmg.canonicalize().unwrap();
+        for path in [mount, &dmg] {
+            assert!(!info.contains(path.to_str().unwrap()), "{info}");
+        }
+    }
+
+    #[test]
+    fn finds_the_whole_disk_in_what_attach_printed() {
+        let diskutil = "/dev/disk3  \tGUID_partition_scheme\t\n/dev/disk3s1\tApple_HFS\t/m\n";
+        let hdiutil = "/dev/disk4          \tGUID_partition_scheme          \t\n";
+        assert_eq!(whole_disk(diskutil).as_deref(), Some("/dev/disk3"));
+        assert_eq!(whole_disk(hdiutil).as_deref(), Some("/dev/disk4"));
+        for out in [
+            "",
+            "/dev/disk3s1\tApple_HFS\t/m",
+            "/dev/disk",
+            "disk3",
+            "/m",
+        ] {
+            assert_eq!(whole_disk(out), None, "{out:?}");
+        }
     }
 
     #[test]
     fn copies_an_app_out_of_a_dmg_and_unmounts_it() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let dmg = image(dir.path(), app);
-        let (mount, dest) = (dir.path().join("mount"), dir.path().join("Out.app"));
+        let dir = dir.path();
+        let dmg = image(dir, app);
+        for tool in tools() {
+            let (mount, dest) = (dir.join("mount"), dir.join(format!("{tool:?}.app")));
 
+            copy_with(tool, &dmg, "Test.app", &mount, &dest).unwrap();
+
+            let exe = dest.join("Contents/MacOS/test");
+            assert_eq!(exe.metadata().unwrap().permissions().mode() & 0o111, 0o111);
+            let link = std::fs::read_link(dest.join("Contents/MacOS/also")).unwrap();
+            assert_eq!(link, Path::new("test"));
+            assert_unmounted(&mount, &dmg);
+
+            // What is there already is never merged into or replaced.
+            let err = copy_with(tool, &dmg, "Test.app", &mount, &dest).unwrap_err();
+            assert!(err.to_string().contains("already exists"), "{err}");
+        }
+    }
+
+    #[test]
+    fn mounts_with_hdiutil_where_diskutil_misreads_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("a-b_c.d/m");
+        assert_eq!(Tool::pick(&plain, &plain), Tool::find());
+        for name in ["a b", "a%20b", "a#b", "a?b", "a[b", "café"] {
+            let odd = dir.path().join(name);
+            assert_eq!(Tool::pick(&plain, &odd), Tool::Hdiutil, "{name}");
+            assert_eq!(Tool::pick(&odd, &plain), Tool::Hdiutil, "{name}");
+        }
+
+        // A boy home with a space in its path still takes apps out of a .dmg.
+        let dir = dir.path().join("with space");
+        let dmg = image(&dir, app);
+        let (mount, dest) = (dir.join("mount"), dir.join("Out.app"));
         copy_app(&dmg, "Test.app", &mount, &dest).unwrap();
-
-        let exe = dest.join("Contents/MacOS/test");
-        assert_eq!(exe.metadata().unwrap().permissions().mode() & 0o111, 0o111);
-        let link = std::fs::read_link(dest.join("Contents/MacOS/also")).unwrap();
-        assert_eq!(link, Path::new("test"));
-        assert_unmounted(&mount);
-
-        // What is there already is never merged into or replaced.
-        let err = copy_app(&dmg, "Test.app", &mount, &dest).unwrap_err();
-        assert!(err.to_string().contains("already exists"), "{err}");
+        assert!(dest.join("Contents/MacOS/test").is_file());
+        assert_unmounted(&mount, &dmg);
     }
 
     #[test]
@@ -582,16 +728,19 @@ pub mod tests {
         });
         let (mount, dest) = (dir.path().join("mount"), dir.path().join("Out.app"));
 
-        for (name, says) in [
-            ("Test.app", "points outside"),
-            ("Alias.app", "no `Alias.app`"),
-            ("Other.app", "no `Other.app`"),
-            ("../Test.app", "not an app name"),
-        ] {
-            let err = copy_app(&dmg, name, &mount, &dest).unwrap_err().to_string();
-            assert!(err.contains(says), "{name}: {err}");
-            assert!(!dest.exists(), "{name}");
-            assert_unmounted(&mount);
+        for tool in tools() {
+            for (name, says) in [
+                ("Test.app", "points outside"),
+                ("Alias.app", "no `Alias.app`"),
+                ("Other.app", "no `Other.app`"),
+                ("../Test.app", "not an app name"),
+            ] {
+                let err = copy_with(tool, &dmg, name, &mount, &dest).unwrap_err();
+                let err = err.to_string();
+                assert!(err.contains(says), "{tool:?} {name}: {err}");
+                assert!(!dest.exists(), "{tool:?} {name}");
+                assert_unmounted(&mount, &dmg);
+            }
         }
     }
 
@@ -602,12 +751,15 @@ pub mod tests {
         std::fs::write(&dmg, "<html>").unwrap();
         let mount = dir.path().join("mount");
 
-        let err = copy_app(&dmg, "Test.app", &mount, &dir.path().join("Out.app")).unwrap_err();
+        for tool in tools() {
+            let out = dir.path().join("Out.app");
+            let err = copy_with(tool, &dmg, "Test.app", &mount, &out).unwrap_err();
 
-        assert!(
-            format!("{err:#}").contains("cannot open the .dmg"),
-            "{err:#}"
-        );
-        assert_unmounted(&mount);
+            assert!(
+                format!("{err:#}").contains("cannot open the .dmg"),
+                "{tool:?}: {err:#}"
+            );
+            assert_unmounted(&mount, &dmg);
+        }
     }
 }
