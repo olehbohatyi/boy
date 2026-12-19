@@ -6,46 +6,77 @@ use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Algo {
-    Sha256,
-    Sha1,
+use crate::defs;
+
+/// The checksum file of a release (`sums` in a definition), one of three kinds. The
+/// kind is read from the template once, when the definition is read.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "String")]
+pub enum Sums {
+    /// One list for the whole release, such as `SHA256SUMS`: SHA-256 hashes, each on
+    /// a line with the file name.
+    List(String),
+    /// A SHA-256 file made for one download, such as `{file}.sha256`: a line with the
+    /// file name, or only the hash.
+    Sha256(String),
+    /// A SHA-1 file made for one download, as Maven publishes: `{file}.sha1`, only
+    /// the hash.
+    Sha1(String),
 }
 
-impl Algo {
-    /// The algorithm of the checksum file `name`. `per_file` says it belongs to one
-    /// download; only such a file can be SHA-1.
-    pub fn of(name: &str, per_file: bool) -> Self {
-        if per_file && name.ends_with(".sha1") {
-            Algo::Sha1
+impl From<String> for Sums {
+    fn from(template: String) -> Self {
+        if !template.contains("{file}") {
+            Self::List(template)
+        } else if template.ends_with(".sha1") {
+            Self::Sha1(template)
         } else {
-            Algo::Sha256
+            Self::Sha256(template)
         }
     }
 }
 
-/// Check that `path` (downloaded as `file`) matches its hash in `sums`. `per_file`
-/// says the checksum file belongs to `file` alone, so it may hold only the hash.
-pub fn verify(path: &Path, sums: &str, file: &str, per_file: bool, algo: Algo) -> Result<()> {
-    let expected = match algo {
-        Algo::Sha256 => find(sums, file)
-            .or_else(|| per_file.then(|| lone_hash(sums, 64)).flatten())
-            .with_context(|| format!("`{file}` is not in the checksum file"))?,
-        Algo::Sha1 => lone_hash(sums, 40).with_context(|| {
-            format!("the checksum file of `{file}` is not a bare SHA-1 hash (check `sums`)")
-        })?,
-    };
-    let actual = match algo {
-        Algo::Sha256 => hash_file::<Sha256>(path)?,
-        Algo::Sha1 => hash_file::<Sha1>(path)?,
-    };
-    if !actual.eq_ignore_ascii_case(expected) {
-        bail!("checksum mismatch for `{file}`: expected {expected}, got {actual}");
+impl Sums {
+    /// The template as written in the definition.
+    pub fn template(&self) -> &str {
+        match self {
+            Self::List(t) | Self::Sha256(t) | Self::Sha1(t) => t,
+        }
     }
-    Ok(())
+
+    /// The checksum file's name for the release file `file` of `version`.
+    pub fn name(&self, version: &str, file: &str) -> String {
+        defs::expand(self.template(), version).replace("{file}", file)
+    }
+
+    /// Check that `path` (downloaded as `file`) matches its hash in `text`, the
+    /// content of the checksum file.
+    pub fn verify(&self, path: &Path, text: &str, file: &str) -> Result<()> {
+        let expected = match self {
+            Self::List(_) => find(text, file),
+            Self::Sha256(_) => find(text, file).or_else(|| lone_hash(text, 64)),
+            Self::Sha1(_) => lone_hash(text, 40),
+        };
+        let expected = match (self, expected) {
+            (_, Some(hash)) => hash,
+            (Self::Sha1(_), None) => {
+                bail!("the checksum file of `{file}` is not a bare SHA-1 hash (check `sums`)")
+            }
+            (_, None) => bail!("`{file}` is not in the checksum file"),
+        };
+        let actual = match self {
+            Self::Sha1(_) => hash_file::<Sha1>(path)?,
+            _ => hash_file::<Sha256>(path)?,
+        };
+        if !actual.eq_ignore_ascii_case(expected) {
+            bail!("checksum mismatch for `{file}`: expected {expected}, got {actual}");
+        }
+        Ok(())
+    }
 }
 
 /// The hash on the line naming `file`. Accepts `hash  name`, `hash *name`, `./name`
@@ -111,6 +142,18 @@ mod tests {
     // sha256("hello\n")
     const HELLO: &str = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
 
+    fn list() -> Sums {
+        Sums::from("SHA256SUMS".to_string())
+    }
+
+    fn sha256() -> Sums {
+        Sums::from("{file}.sha256".to_string())
+    }
+
+    fn sha1() -> Sums {
+        Sums::from("{file}.sha1".to_string())
+    }
+
     fn file_with(content: &str) -> tempfile::NamedTempFile {
         let f = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(f.path(), content).unwrap();
@@ -118,17 +161,28 @@ mod tests {
     }
 
     #[test]
+    fn names_the_checksum_file_of_a_release_file() {
+        let file = "rg-1.0.0.tar.gz";
+        let list = Sums::from("tool_{version}_checksums.txt".to_string());
+        assert_eq!(list.name("1.0.0", file), "tool_1.0.0_checksums.txt");
+        assert_eq!(sha256().name("1.0.0", file), "rg-1.0.0.tar.gz.sha256");
+        assert_eq!(sha1().name("1.0.0", file), "rg-1.0.0.tar.gz.sha1");
+    }
+
+    #[test]
     fn accepts_a_matching_file() {
         let f = file_with("hello\n");
         let sums = format!("{}  other\n{HELLO}  jq-macos-amd64\n", "0".repeat(64));
-        verify(f.path(), &sums, "jq-macos-amd64", false, Algo::Sha256).unwrap();
+        list().verify(f.path(), &sums, "jq-macos-amd64").unwrap();
     }
 
     #[test]
     fn refuses_a_corrupted_file() {
         let f = file_with("hello, tampered\n");
         let sums = format!("{HELLO}  jq-macos-amd64\n");
-        let err = verify(f.path(), &sums, "jq-macos-amd64", false, Algo::Sha256).unwrap_err();
+        let err = list()
+            .verify(f.path(), &sums, "jq-macos-amd64")
+            .unwrap_err();
         assert!(err.to_string().contains("mismatch"));
     }
 
@@ -136,7 +190,7 @@ mod tests {
     fn refuses_a_file_missing_from_the_list() {
         let f = file_with("hello\n");
         let sums = format!("{HELLO}  jq-macos-arm64\n");
-        assert!(verify(f.path(), &sums, "jq-macos-amd64", false, Algo::Sha256).is_err());
+        assert!(list().verify(f.path(), &sums, "jq-macos-amd64").is_err());
     }
 
     #[test]
@@ -168,17 +222,19 @@ mod tests {
     fn accepts_a_bare_hash_only_from_a_per_file_checksum() {
         let f = file_with("hello\n");
         for sums in [HELLO.to_string(), format!("{HELLO}\r\n")] {
-            verify(f.path(), &sums, "starship.tar.gz", true, Algo::Sha256).unwrap();
-            assert!(verify(f.path(), &sums, "starship.tar.gz", false, Algo::Sha256).is_err());
+            sha256().verify(f.path(), &sums, "starship.tar.gz").unwrap();
+            assert!(list().verify(f.path(), &sums, "starship.tar.gz").is_err());
         }
         let two = format!("{HELLO}\n{HELLO}\n");
-        assert!(verify(f.path(), &two, "starship.tar.gz", true, Algo::Sha256).is_err());
+        assert!(sha256().verify(f.path(), &two, "starship.tar.gz").is_err());
     }
 
     #[test]
     fn refuses_a_corrupted_file_against_a_bare_hash() {
         let f = file_with("hello, tampered\n");
-        let err = verify(f.path(), HELLO, "starship.tar.gz", true, Algo::Sha256).unwrap_err();
+        let err = sha256()
+            .verify(f.path(), HELLO, "starship.tar.gz")
+            .unwrap_err();
         assert!(err.to_string().contains("mismatch"));
     }
 
@@ -186,7 +242,7 @@ mod tests {
     fn a_per_file_checksum_naming_another_file_is_refused() {
         let f = file_with("hello\n");
         let sums = format!("{HELLO}  other.tar.gz\n");
-        assert!(verify(f.path(), &sums, "rg.tar.gz", true, Algo::Sha256).is_err());
+        assert!(sha256().verify(f.path(), &sums, "rg.tar.gz").is_err());
     }
 
     // sha1("hello\n")
@@ -195,28 +251,36 @@ mod tests {
     #[test]
     fn checks_a_per_file_sha1() {
         let f = file_with("hello\n");
-        verify(f.path(), HELLO_SHA1, "mill.sh", true, Algo::Sha1).unwrap();
+        sha1().verify(f.path(), HELLO_SHA1, "mill.sh").unwrap();
         let bad = file_with("tampered\n");
-        let err = verify(bad.path(), HELLO_SHA1, "mill.sh", true, Algo::Sha1).unwrap_err();
+        let err = sha1()
+            .verify(bad.path(), HELLO_SHA1, "mill.sh")
+            .unwrap_err();
         assert!(err.to_string().contains("mismatch"), "{err}");
-        assert!(verify(f.path(), HELLO, "mill.sh", true, Algo::Sha1).is_err());
+        assert!(sha1().verify(f.path(), HELLO, "mill.sh").is_err());
     }
 
     #[test]
     fn a_sha1_file_with_a_name_in_it_says_what_is_wrong() {
         let f = file_with("hello\n");
         let sums = format!("{HELLO_SHA1}  mill.sh\n");
-        let err = verify(f.path(), &sums, "mill.sh", true, Algo::Sha1).unwrap_err();
+        let err = sha1().verify(f.path(), &sums, "mill.sh").unwrap_err();
         assert!(err.to_string().contains("not a bare SHA-1 hash"), "{err}");
     }
 
     #[test]
     fn sha1_comes_only_from_a_per_file_sha1_name() {
-        assert_eq!(Algo::of("tool.sh.sha1", true), Algo::Sha1);
-        assert_eq!(Algo::of("checksums.sha1", false), Algo::Sha256);
-        assert_eq!(Algo::of("tool.sh.sha256", true), Algo::Sha256);
+        assert!(matches!(sha1(), Sums::Sha1(_)));
+        assert!(matches!(
+            Sums::from("checksums.sha1".to_string()),
+            Sums::List(_)
+        ));
+        assert!(matches!(
+            Sums::from("{file}.sha256sum".to_string()),
+            Sums::Sha256(_)
+        ));
         let f = file_with("hello\n");
         let sums = format!("{HELLO_SHA1}  mill.sh\n");
-        assert!(verify(f.path(), &sums, "mill.sh", false, Algo::Sha256).is_err());
+        assert!(list().verify(f.path(), &sums, "mill.sh").is_err());
     }
 }

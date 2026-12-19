@@ -12,7 +12,6 @@ use crate::http;
 use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::pack::{self, Form};
-use crate::sums;
 use crate::sync;
 
 /// Install the latest release of `name`, or with `pin` that exact version, pinned.
@@ -517,20 +516,13 @@ fn check_sums(
         );
         return Ok(());
     };
-    let (sums_file, per_file) = sums_name(sums, version, file);
+    let sums_file = sums.name(version, file);
     let sums_path = home.temp().join(format!("{}-{version}.sums", def.name));
     http::download(&source.url(def, tag, &sums_file), &sums_path)?;
     let text = std::fs::read_to_string(&sums_path);
     let _ = std::fs::remove_file(&sums_path);
     let text = text.with_context(|| format!("cannot read `{sums_file}`"))?;
-    let algo = sums::Algo::of(&sums_file, per_file);
-    sums::verify(part, &text, file, per_file, algo)
-}
-
-/// The checksum file's name in the release, and whether it belongs to `file` alone.
-fn sums_name(template: &str, version: &str, file: &str) -> (String, bool) {
-    let name = defs::expand(template, version).replace("{file}", file);
-    (name, template.contains("{file}"))
+    sums.verify(part, &text, file)
 }
 
 /// `path` from a definition must stay inside the package folder.
@@ -942,34 +934,6 @@ mod tests {
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{dir:?}");
         }
         assert!(!home.lock().exists());
-    }
-
-    #[test]
-    fn sums_name_expands_version_and_file() {
-        let file = "rg-1.0.0.tar.gz";
-        assert_eq!(
-            sums_name("tool_{version}_checksums.txt", "1.0.0", file),
-            ("tool_1.0.0_checksums.txt".to_string(), false)
-        );
-        assert_eq!(
-            sums_name("{file}.sha256", "1.0.0", file),
-            ("rg-1.0.0.tar.gz.sha256".to_string(), true)
-        );
-    }
-
-    #[test]
-    fn a_per_file_sha1_template_checks_with_sha1() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "hello\n").unwrap();
-        let (name, per_file) = sums_name("{file}.sha1", "1.0.0", "tool.sh");
-        let algo = sums::Algo::of(&name, per_file);
-        let hash = "f572d396fae9206628714fb2ce00f72e94f2258f";
-        sums::verify(file.path(), hash, "tool.sh", per_file, algo).unwrap();
-
-        // Without `{file}` the same hash is not accepted.
-        let (name, per_file) = sums_name("all.sha1", "1.0.0", "tool.sh");
-        let algo = sums::Algo::of(&name, per_file);
-        assert!(sums::verify(file.path(), hash, "tool.sh", per_file, algo).is_err());
     }
 
     /// delta ships Apple Silicon only.

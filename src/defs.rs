@@ -31,7 +31,8 @@ pub struct Def {
     pub init: Option<Init>,
     /// What the program leaves under the user's home (`[data]`).
     pub data: Option<crate::data::Data>,
-    pub sums: Option<String>,
+    /// The checksum file of a release.
+    pub sums: Option<crate::sums::Sums>,
     /// Where to download release files from instead of the GitHub release.
     pub site: Option<String>,
     pub plat: BTreeMap<String, Plat>,
@@ -501,7 +502,7 @@ mod tests {
             "fzf-0.75.0-darwin_arm64.tar.gz"
         );
         assert_eq!(
-            expand(def.sums.as_deref().unwrap(), "0.75.0"),
+            expand(def.sums.as_ref().unwrap().template(), "0.75.0"),
             "fzf_0.75.0_checksums.txt"
         );
     }
@@ -611,7 +612,10 @@ mod tests {
             ("gh", "gh_2.106.0_checksums.txt"),
         ] {
             let def = Def::load(&dir, name).unwrap();
-            assert_eq!(expand(def.sums.as_deref().unwrap(), "2.106.0"), sums);
+            assert_eq!(
+                expand(def.sums.as_ref().unwrap().template(), "2.106.0"),
+                sums
+            );
         }
     }
 
@@ -647,7 +651,7 @@ mod tests {
         ] {
             let def = Def::load(&dir, name).unwrap();
             assert_eq!(def.tag_pattern().tag(version), tag, "{name}");
-            assert_eq!(def.sums.as_deref(), sums, "{name}");
+            assert_eq!(def.sums.as_ref().map(|s| s.template()), sums, "{name}");
             assert_eq!(def.plat["macos-x86_64"].file, intel);
             assert_eq!(def.plat["macos-aarch64"].file, arm);
         }
@@ -675,7 +679,7 @@ mod tests {
         for (name, version, tag, sums, intel, arm) in cases {
             let def = Def::load(&dir, name).unwrap();
             assert_eq!(def.tag_pattern().tag(version), tag, "{name}");
-            assert_eq!(def.sums.as_deref(), sums, "{name}");
+            assert_eq!(def.sums.as_ref().map(|s| s.template()), sums, "{name}");
             for (key, (file, path)) in [("macos-x86_64", intel), ("macos-aarch64", arm)] {
                 let plat = &def.plat[key];
                 assert_eq!(expand(&plat.file, version), file, "{name} {key}");
@@ -726,7 +730,10 @@ mod tests {
             crate::from::Source::Oracle
         );
         assert_eq!(def.tag_pattern().tag("27.0.1.1"), "27.0.1.1");
-        assert_eq!(def.sums.as_deref(), Some("{file}.sha256"));
+        assert_eq!(
+            def.sums.as_ref().map(|s| s.template()),
+            Some("{file}.sha256")
+        );
         for (key, arch) in [("macos-x86_64", "x64"), ("macos-aarch64", "aarch64")] {
             let plat = &def.plat[key];
             assert_eq!(
