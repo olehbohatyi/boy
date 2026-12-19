@@ -210,7 +210,7 @@ mod tests {
         let (_dir, home) = setup();
         let mut lock = Lock::default();
         inserted(&home, &mut lock, "jq", "1.8.2");
-        std::os::unix::fs::symlink("1.8.2", home.pkgs().join("jq").join("live")).unwrap();
+        std::os::unix::fs::symlink("1.8.2", home.pkgs().join("jq").join("home")).unwrap();
         lock.save(&home.lock()).unwrap();
 
         remove(&home, "jq").unwrap();
@@ -219,15 +219,15 @@ mod tests {
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 
-    /// `jdk` with setup, installed with its `live` link, and `jq` without.
+    /// `jdk` with setup, installed with its `home` link, and `jq` without.
     fn with_setup(home: &Home, lock: &mut Lock) {
         inserted(home, lock, "jq", "1.8.2");
         inserted(home, lock, "jdk", "25");
-        std::os::unix::fs::symlink("25", home.pkgs().join("jdk").join("live")).unwrap();
+        std::os::unix::fs::symlink("25", home.pkgs().join("jdk").join("home")).unwrap();
         std::fs::write(
             home.defs().join("jdk.toml"),
             "name = \"jdk\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jdk\"]\n\
-             [init]\nenvs = { JAVA_HOME = \"{live}\" }\n[plat]\n",
+             [init]\nenvs = { JAVA_HOME = \"{home}\" }\n[plat]\n",
         )
         .unwrap();
     }
@@ -266,7 +266,7 @@ mod tests {
         assert!(remove(&home, "jdk").is_err());
 
         assert_eq!(std::fs::read_to_string(home.init()).unwrap(), before);
-        assert!(home.pkgs().join("jdk").join("live").exists());
+        assert!(home.pkgs().join("jdk").join("home").exists());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 

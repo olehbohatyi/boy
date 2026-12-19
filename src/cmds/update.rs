@@ -74,7 +74,7 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
 }
 
 /// Write `init.sh` from what is installed, after giving a program that got `[init]`
-/// since it was inserted the `live` link its variables need.
+/// since it was inserted the `home` link its variables need.
 fn refresh_init(home: &Home) -> Result<()> {
     let lock = Lock::load(&home.lock())?;
     for (name, entry) in &lock.pkgs {
@@ -83,9 +83,9 @@ fn refresh_init(home: &Home) -> Result<()> {
         }
         // One program that cannot get its link must not keep `init.sh` from the others.
         if let Ok(Some(def)) = Def::find(&home.defs(), name)
-            && let Err(e) = insert::ensure_live(home, &def, &entry.version)
+            && let Err(e) = insert::ensure_home(home, &def, &entry.version)
         {
-            eprintln!("warning: cannot make the `live` link of {name}: {e:#}");
+            eprintln!("warning: cannot make the `home` link of {name}: {e:#}");
         }
     }
     let pending = init::prepare(home, &lock)?;
@@ -335,7 +335,7 @@ mod tests {
         std::fs::write(
             home.defs().join("jdk.toml"),
             "name = \"jdk\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jdk\"]\n\
-             [init]\nlive = \"in/Home\"\nenvs = { JAVA_HOME = \"{live}\" }\n[plat]\n",
+             [init]\nhome = \"in/Home\"\nenvs = { JAVA_HOME = \"{home}\" }\n[plat]\n",
         )
         .unwrap();
         std::fs::create_dir_all(home.pkgs().join("jdk").join("25").join("in/Home")).unwrap();
@@ -355,14 +355,14 @@ mod tests {
 
         let text = std::fs::read_to_string(home.init()).unwrap();
         assert!(
-            text.contains("export JAVA_HOME=\"$boy_home/pkgs/jdk/live\""),
+            text.contains("export JAVA_HOME=\"$boy_home/pkgs/jdk/home\""),
             "{text}"
         );
         assert_eq!(
-            std::fs::read_link(home.pkgs().join("jdk").join("live")).unwrap(),
+            std::fs::read_link(home.pkgs().join("jdk").join("home")).unwrap(),
             Path::new("25/in/Home")
         );
-        assert!(home.pkgs().join("jdk").join("live").is_dir());
+        assert!(home.pkgs().join("jdk").join("home").is_dir());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
         // A second run changes nothing.
         refresh_init(&home).unwrap();
@@ -394,7 +394,38 @@ mod tests {
         let text = std::fs::read_to_string(home.init()).unwrap();
         assert!(text.contains("JAVA_HOME"), "{text}");
         assert!(text.contains("bins/abc\""), "{text}");
-        assert!(std::fs::symlink_metadata(abc.join("live")).is_err());
+        assert!(std::fs::symlink_metadata(abc.join("home")).is_err());
+    }
+
+    /// The `live` link of 0.8.2 and older becomes `home`, and `init.sh` follows it.
+    #[test]
+    fn an_old_live_link_is_replaced_by_home() {
+        let (_d, home) = home();
+        jdk_without_live(&home);
+        let pkg = home.pkgs().join("jdk");
+        std::os::unix::fs::symlink("25/in/Home", pkg.join("live")).unwrap();
+        // A program without `[init]` loses it too.
+        std::fs::create_dir_all(home.pkgs().join("jq").join("1")).unwrap();
+        std::os::unix::fs::symlink("1", home.pkgs().join("jq").join("live")).unwrap();
+        let mut lock = Lock::load(&home.lock()).unwrap();
+        lock.pkgs.insert("jq".into(), entry("1"));
+        lock.save(&home.lock()).unwrap();
+        std::fs::write(
+            home.defs().join("jq.toml"),
+            "name = \"jq\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jq\"]\n[plat]\n",
+        )
+        .unwrap();
+
+        refresh_init(&home).unwrap();
+
+        assert_eq!(
+            std::fs::read_link(pkg.join("home")).unwrap(),
+            Path::new("25/in/Home")
+        );
+        assert!(std::fs::symlink_metadata(pkg.join("live")).is_err());
+        assert!(std::fs::symlink_metadata(home.pkgs().join("jq").join("live")).is_err());
+        let text = std::fs::read_to_string(home.init()).unwrap();
+        assert!(text.contains("pkgs/jdk/home"), "{text}");
     }
 
     #[test]
@@ -405,7 +436,7 @@ mod tests {
 
         refresh_init(&home).unwrap();
 
-        assert!(std::fs::symlink_metadata(home.pkgs().join("jdk").join("live")).is_err());
+        assert!(std::fs::symlink_metadata(home.pkgs().join("jdk").join("home")).is_err());
         let text = std::fs::read_to_string(home.init()).unwrap();
         assert!(!text.contains("JAVA_HOME"), "{text}");
     }
@@ -414,7 +445,7 @@ mod tests {
     fn the_live_link_is_not_a_stale_version() {
         let (_d, home) = home();
         std::fs::create_dir_all(home.pkgs().join("jdk").join("25.0.2")).unwrap();
-        std::os::unix::fs::symlink("25.0.2", home.pkgs().join("jdk").join("live")).unwrap();
+        std::os::unix::fs::symlink("25.0.2", home.pkgs().join("jdk").join("home")).unwrap();
         let mut lock = Lock::default();
         lock.pkgs.insert("jdk".into(), entry("25.0.2"));
 

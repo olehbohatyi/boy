@@ -51,7 +51,7 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - Every release is kept whole in `pkgs/<name>/<version>/`, so tools that need files next to the binary (for example a `runtime/` folder) work.
 - A command in `bins/` that is not the program's own link is never overwritten: boy warns, leaves it, and does not provide that command.
 - `bins/` holds **relative** symlinks, for example `bins/jq -> ../pkgs/jq/1.8.2/jq`. Together with the next rule, this makes the whole folder portable. The one exception is a `link` into an app (section 6.5), which is absolute because the app is in `/Applications`.
-- Next to the version folders, `pkgs/<name>/live` is a relative symlink into the installed one (section 6.4). `live` is therefore not accepted as a version.
+- Next to the version folders, `pkgs/<name>/home` is a relative symlink into the installed one (section 6.4). `home` is therefore not accepted as a version (nor `live`, the name boy 0.8.2 and older used).
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
 - `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied.
@@ -145,23 +145,23 @@ A definition declares this in an optional `[init]` table, for `cli` programs onl
 
 | Key | Meaning |
 |---|---|
-| `live` | A folder inside the package that variables point to, for example `jdk-{version}.jdk/Contents/Home`. Default: the version folder itself. |
-| `envs` | Environment variables to set. A value is plain text and may use `{live}`. |
+| `home` | The program's home folder inside the package, the one variables like `JAVA_HOME` point to, for example `jdk-{version}.jdk/Contents/Home`. Default: the version folder itself. Boy 0.8.2 and older called this key `live`; it is still read. |
+| `envs` | Environment variables to set. A value is plain text and may use `{home}` (`{live}` is still read). |
 | `eval` | One command of the program itself whose output the shell runs at startup. It may use `{shell}` (`zsh` or `bash`). |
 | `note` | Message printed after insert. |
 
 ```toml
 # jdk
 [init]
-live = "jdk-{version}.jdk/Contents/Home"
-envs = { JAVA_HOME = "{live}" }
+home = "jdk-{version}.jdk/Contents/Home"
+envs = { JAVA_HOME = "{home}" }
 
 # zoxide
 [init]
 eval = "zoxide init {shell}"
 ```
 
-**Stable link.** `pkgs/<name>/live` is a relative symlink to the `live` folder of the installed version; boy moves it on every insert and update, and `{live}` is its path. So a variable stays right in a terminal that was open during `boy u`.
+**Stable link.** `pkgs/<name>/home` is a relative symlink to the `home` folder of the installed version; boy moves it on every insert and update, and `{home}` is its path. So a variable stays right in a terminal that was open during `boy u`.
 
 **One file.** boy collects `[init]` from every installed program into one file, `<home>/init.sh`, read by both zsh and bash:
 
@@ -180,7 +180,7 @@ case ":$PATH:" in
   *) export PATH="$boy_home/bins:$PATH" ;;
 esac
 
-export JAVA_HOME="$boy_home/pkgs/jdk/live"
+export JAVA_HOME="$boy_home/pkgs/jdk/home"
 eval "$("$boy_home/bins/starship" init "$boy_shell")"
 eval "$("$boy_home/bins/zoxide" init "$boy_shell")"
 
@@ -190,8 +190,8 @@ unset boy_shell boy_home
 - The file finds the boy folder from its own location, so it holds no absolute path and stays right when the folder is moved (section 3).
 - `PATH` comes first (added once, however often the file is read), then the variables, then the `eval` lines, each in the order of program names.
 - boy rewrites it on insert, update and remove, from `lock.toml` and the local definitions. It is written in `temp/` and moved onto `init.sh` in one rename. Removing a program therefore removes its setup. The file is never deleted, so the line that reads it never fails.
-- **All or nothing:** the `live` link and `init.sh` change in the same step as the links in `bins/` and `lock.toml`. If any of them cannot be written, all are left as they were and the insert, update or remove fails.
-- `boy u` also rewrites it at the end, whatever it updated, so it exists after an update by a boy that did not write it yet. A program whose definition got `[init]` after it was inserted has no `live` link: `boy u` makes it for the installed version, and warns if that version has no such folder (then the program is inserted again). Its variables are left out until the link exists. An `eval` line needs no link.
+- **All or nothing:** the `home` link and `init.sh` change in the same step as the links in `bins/` and `lock.toml`. If any of them cannot be written, all are left as they were and the insert, update or remove fails.
+- `boy u` also rewrites it at the end, whatever it updated, so it exists after an update by a boy that did not write it yet. A program whose definition got `[init]` after it was inserted has no `home` link: `boy u` makes it for the installed version (and removes the `live` link of boy 0.8.2 and older), and warns if that version has no such folder (then the program is inserted again). Its variables are left out until the link exists. An `eval` line needs no link.
 - **It works at once:** there is no question per program. Inserting `starship` changes the prompt in the next terminal.
 
 **The one line in the shell startup file** is `source "$HOME/.boy/init.sh"` (or the path of the boy home). `install.sh` adds it instead of the `PATH` line, after asking, to `~/.zshrc` for zsh or `~/.bash_profile` for bash. Other shells are not supported: the `PATH` line is printed for them. boy itself never edits shell startup files: when it creates `init.sh` for the first time, for example after updating from an older boy, it prints the line for the user to add in place of the old `PATH`, `JAVA_HOME`, `starship init` and `zoxide init` lines.
