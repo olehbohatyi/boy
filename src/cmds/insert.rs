@@ -1,6 +1,6 @@
 //! `boy i <name>`: insert a program.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
@@ -74,18 +74,15 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
         None => source.latest(&def)?,
     };
 
-    match def.kind {
-        Kind::Cli => put_version(home, &def, &tag, &version, pin.is_some())?,
-        Kind::App => put_app(
-            home,
-            &def,
-            &tag,
-            &version,
-            pin.is_some(),
-            previous.as_ref(),
-            folder,
-        )?,
-    }
+    put(
+        home,
+        &def,
+        &tag,
+        &version,
+        pin.is_some(),
+        previous.as_ref(),
+        folder,
+    )?;
 
     let pinned = if pin.is_some() { " (pinned)" } else { "" };
     let note = def.init.as_ref().and_then(|init| init.note.clone());
@@ -93,8 +90,7 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
         Some(old) => {
             // An app was replaced in place; only a program leaves a folder behind.
             if def.kind == Kind::Cli {
-                let commands: Vec<String> = def.commands().cloned().collect();
-                drop_old_version(home, name, &old, &commands);
+                home.drop_version(name, &old.version);
             }
             println!("switched {name} {} -> {version}{pinned}", old.version);
         }
@@ -106,9 +102,26 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
     Ok(())
 }
 
+/// Put one version in place, a program or an app. `old` is the record of the
+/// installed version, which an app replaces in `folder`.
+pub fn put(
+    home: &Home,
+    def: &Def,
+    tag: &str,
+    version: &str,
+    pinned: bool,
+    old: Option<&Entry>,
+    folder: &Path,
+) -> Result<()> {
+    match def.kind {
+        Kind::Cli => put_version(home, def, tag, version, pinned),
+        Kind::App => put_app(home, def, tag, version, pinned, old, folder),
+    }
+}
+
 /// Download, verify and unpack one version into `pkgs/<name>/<version>/`, point the
 /// links at it and record it in the lock. Other versions in `pkgs/<name>/` stay.
-pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -> Result<()> {
+fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -> Result<()> {
     let name = def.name.as_str();
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
@@ -178,8 +191,7 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
     let link_to = inside.map(|inside| home_target(version, &inside));
     let home_link = home.pkgs().join(name).join(defs::HOME);
 
-    let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let mut home_was: Option<Option<PathBuf>> = None;
+    let mut links = Links::default();
     let mut init_was: Option<init::Pending> = None;
     let run = || -> Result<()> {
         let mut linked = Vec::new();
@@ -188,13 +200,14 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
                 continue;
             }
             let target = ours.join(version).join(rel);
-            let at = home.bins().join(&bin);
-            let before = std::fs::read_link(&at).ok();
-            link(&target, &at)?;
-            made.push((at, before));
+            links.set(&target, &home.bins().join(&bin))?;
             linked.push(bin);
         }
-        home_was = Some(set_home(&home_link, link_to.as_deref())?);
+        match &link_to {
+            Some(target) => links.set(target, &home_link)?,
+            // A program that no longer has `[init]` loses the link.
+            None => links.remove(&home_link)?,
+        }
 
         let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(
@@ -224,26 +237,13 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
             if let Some(pending) = &init_was {
                 pending.restore();
             }
-            if let Some(before) = &home_was {
-                let _ = set_home(&home_link, before.as_deref());
-            }
-            undo_links(&made);
+            links.undo();
             if !replaced {
                 let _ = std::fs::remove_dir_all(&pkg_dir);
             }
         }
     }
     result
-}
-
-/// Put links back as they were: where they pointed before, or gone.
-fn undo_links(made: &[(PathBuf, Option<PathBuf>)]) {
-    for (at, before) in made {
-        let _ = match before {
-            Some(target) => link(target, at),
-            None => std::fs::remove_file(at).map_err(Into::into),
-        };
-    }
 }
 
 /// Where `pkgs/<name>/home` points inside the version folder: the `home` of `[init]`
@@ -286,7 +286,7 @@ pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
         eprintln!("warning: {e:#}; insert `{}` again", def.name);
         return Ok(());
     }
-    set_home(&at, Some(&home_target(version, &inside))).map(|_| ())
+    link(&home_target(version, &inside), &at)
 }
 
 /// The folder `home` points to must be in the release, not just named in the definition.
@@ -311,20 +311,6 @@ fn check_home(stage: &Path, inside: Option<&Path>, file: &str) -> Result<()> {
     Ok(())
 }
 
-/// Point the link `at` to `target` (relative to its folder), or remove it with `None`.
-/// Returns where it pointed before, to put it back.
-fn set_home(at: &Path, target: Option<&Path>) -> Result<Option<PathBuf>> {
-    let before = std::fs::read_link(at).ok();
-    match target {
-        Some(target) => link(target, at)?,
-        None if before.is_some() => {
-            std::fs::remove_file(at).with_context(|| format!("cannot remove {}", at.display()))?
-        }
-        None => {}
-    }
-    Ok(before)
-}
-
 /// A definition that turned from a program into an app, or back, cannot be switched to.
 pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
     if (old.kind == Some(Kind::App)) != (def.kind == Kind::App) {
@@ -335,7 +321,7 @@ pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
 
 /// Download and verify an app's `.dmg`, copy the app into `folder` and record it.
 /// `old` is the record of the version it replaces.
-pub fn put_app(
+fn put_app(
     home: &Home,
     def: &Def,
     tag: &str,
@@ -406,17 +392,13 @@ fn record_app(
     // Links into the app, the replaced one too, are this program's.
     let ours: Vec<&Path> = [Some(path), old].into_iter().flatten().collect();
     entry.bins.clear();
-    // Each link made, with what was there before.
-    let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut links = Links::default();
     let run = || {
         for (command, file) in def.files(Path::new("")) {
             if !is_ours_to_link(home, &command, &def.name, &ours) {
                 continue;
             }
-            let at = home.bins().join(&command);
-            let before = std::fs::read_link(&at).ok();
-            link(&path.join(file), &at)?;
-            made.push((at, before));
+            links.set(&path.join(file), &home.bins().join(&command))?;
             entry.bins.push(command);
         }
         let mut lock = Lock::load(&home.lock())?;
@@ -425,7 +407,7 @@ fn record_app(
     };
     let result = run();
     if result.is_err() {
-        undo_links(&made);
+        links.undo();
     }
     result
 }
@@ -455,14 +437,8 @@ fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bo
 
 /// Remove the links into the old app that the new one no longer provides.
 fn drop_old_links(home: &Home, old: &Entry, new: &[String]) {
-    let Some(app) = old.path.as_deref() else {
-        return;
-    };
-    for command in old.bins.iter().filter(|c| !new.contains(c)) {
-        let at = home.bins().join(command);
-        if std::fs::read_link(&at).is_ok_and(|t| t.starts_with(app)) {
-            let _ = std::fs::remove_file(&at);
-        }
+    if let Some(app) = old.path.as_deref() {
+        home.unlink_into(Path::new(app), new);
     }
 }
 
@@ -484,22 +460,6 @@ fn fetch(
         return Err(e);
     }
     Ok(part)
-}
-
-/// After switching versions: remove the old version's folder and any of its links
-/// the new version no longer provides. The switch is already done, so failures only warn.
-fn drop_old_version(home: &Home, name: &str, old: &Entry, new_bins: &[String]) {
-    let old_dir = Path::new("..").join("pkgs").join(name).join(&old.version);
-    for bin in old.bins.iter().filter(|b| !new_bins.contains(b)) {
-        let link = home.bins().join(bin);
-        if std::fs::read_link(&link).is_ok_and(|t| t.starts_with(&old_dir)) {
-            let _ = std::fs::remove_file(&link);
-        }
-    }
-    let dir = home.pkgs().join(name).join(&old.version);
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        eprintln!("warning: cannot delete {}: {e}", dir.display());
-    }
 }
 
 /// Put the release into `stage` and check every command is where the definition says.
@@ -575,12 +535,10 @@ fn sums_name(template: &str, version: &str, file: &str) -> (String, bool) {
 
 /// `path` from a definition must stay inside the package folder.
 fn safe_relative(path: &str) -> Result<PathBuf> {
-    let p = PathBuf::from(path);
-    let ok = !path.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)));
-    if !ok {
+    if !defs::is_inside(path) {
         bail!("`path = \"{path}\"` must be a plain relative path");
     }
-    Ok(p)
+    Ok(PathBuf::from(path))
 }
 
 fn make_executable(path: &Path) -> Result<()> {
@@ -601,6 +559,41 @@ fn link(target: &Path, link: &Path) -> Result<()> {
     std::os::unix::fs::symlink(target, &tmp)
         .with_context(|| format!("cannot create {}", tmp.display()))?;
     std::fs::rename(&tmp, link).with_context(|| format!("cannot create {}", link.display()))
+}
+
+/// Links changed so far, each with where it pointed before, so that a failed step
+/// can put them all back.
+#[derive(Default)]
+pub struct Links(Vec<(PathBuf, Option<PathBuf>)>);
+
+impl Links {
+    /// Point `at` to `target`.
+    pub fn set(&mut self, target: &Path, at: &Path) -> Result<()> {
+        let before = std::fs::read_link(at).ok();
+        link(target, at)?;
+        self.0.push((at.to_path_buf(), before));
+        Ok(())
+    }
+
+    /// Remove the link `at`; nothing happens when there is none.
+    pub fn remove(&mut self, at: &Path) -> Result<()> {
+        let Ok(before) = std::fs::read_link(at) else {
+            return Ok(());
+        };
+        std::fs::remove_file(at).with_context(|| format!("cannot remove {}", at.display()))?;
+        self.0.push((at.to_path_buf(), Some(before)));
+        Ok(())
+    }
+
+    /// Put every link back as it was, the last change first.
+    pub fn undo(&self) {
+        for (at, before) in self.0.iter().rev() {
+            let _ = match before {
+                Some(target) => link(target, at),
+                None => std::fs::remove_file(at).map_err(Into::into),
+            };
+        }
+    }
 }
 
 #[cfg(test)]
@@ -658,18 +651,25 @@ mod tests {
             std::fs::create_dir_all(dir.path().join(v)).unwrap();
         }
 
-        assert_eq!(set_home(&at, Some(Path::new("1.0/in"))).unwrap(), None);
+        let mut links = Links::default();
+        links.set(Path::new("1.0/in"), &at).unwrap();
         assert!(at.is_dir());
-        let before = set_home(&at, Some(Path::new("2.0/in"))).unwrap();
-        assert_eq!(before.as_deref(), Some(Path::new("1.0/in")));
+        links.set(Path::new("2.0/in"), &at).unwrap();
         assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("2.0/in"));
-
-        set_home(&at, before.as_deref()).unwrap();
-        assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("1.0/in"));
         // A program that no longer has `[init]` loses it; without one nothing happens.
-        set_home(&at, None).unwrap();
+        links.remove(&at).unwrap();
         assert!(std::fs::symlink_metadata(&at).is_err());
-        set_home(&at, None).unwrap();
+        links.remove(&at).unwrap();
+
+        // An error puts everything back, the last change first: there was nothing.
+        links.undo();
+        assert!(std::fs::symlink_metadata(&at).is_err());
+        let mut links = Links::default();
+        link(Path::new("1.0/in"), &at).unwrap();
+        links.set(Path::new("2.0/in"), &at).unwrap();
+        links.remove(&at).unwrap();
+        links.undo();
+        assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("1.0/in"));
     }
 
     /// Seven things change when a version goes in: if the last one fails, all are as before.
@@ -1053,36 +1053,6 @@ mod tests {
             Lock::load(&home.lock()).unwrap().pkgs["jq"].version,
             "1.8.2"
         );
-    }
-
-    #[test]
-    fn dropping_the_old_version_keeps_shared_and_foreign_links() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at(dir.path());
-        home.ensure().unwrap();
-        let old_dir = home.pkgs().join("rga").join("1.0");
-        std::fs::create_dir_all(&old_dir).unwrap();
-        let old_link = |bin: &str| PathBuf::from(format!("../pkgs/rga/1.0/{bin}"));
-        // `rga` moved on to the new version already; `rga-old` only the old one had;
-        // `other` belongs to someone else.
-        link(Path::new("../pkgs/rga/2.0/rga"), &home.bins().join("rga")).unwrap();
-        link(&old_link("rga-old"), &home.bins().join("rga-old")).unwrap();
-        link(Path::new("../pkgs/x/1/other"), &home.bins().join("other")).unwrap();
-        let old = Entry {
-            version: "1.0".into(),
-            pinned: false,
-            file: String::new(),
-            bins: vec!["rga".into(), "rga-old".into(), "other".into()],
-            kind: None,
-            path: None,
-        };
-
-        drop_old_version(&home, "rga", &old, &["rga".into()]);
-
-        assert!(!old_dir.exists());
-        assert!(std::fs::symlink_metadata(home.bins().join("rga")).is_ok());
-        assert!(std::fs::symlink_metadata(home.bins().join("rga-old")).is_err());
-        assert!(std::fs::symlink_metadata(home.bins().join("other")).is_ok());
     }
 
     #[test]

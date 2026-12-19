@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::apps;
+use crate::cmds::insert::Links;
 use crate::data;
 use crate::defs::{Def, Kind};
-use crate::home::Home;
+use crate::home::{self, Home};
 use crate::init;
 use crate::lock::{Entry, Lock};
 
@@ -32,14 +33,9 @@ fn traces(
     input: &mut impl BufRead,
     tty: bool,
 ) -> Result<()> {
-    let def = match Def::find(&home.defs(), name) {
-        Ok(Some(def)) => def,
-        // Gone from the registry: nothing is known about its traces.
-        Ok(None) => return Ok(()),
-        Err(e) => {
-            eprintln!("warning: {e:#}; its traces are left alone");
-            return Ok(());
-        }
+    // Gone from the registry or unreadable: nothing is known about its traces.
+    let Some(def) = Def::find_or_warn(&home.defs(), name, "its traces are left alone") else {
+        return Ok(());
     };
     match &def.data {
         Some(data) => data::offer(&user()?, home.root(), name, data, input, tty),
@@ -77,14 +73,14 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
         Err(e) => return Err(e).with_context(|| format!("cannot remove {}", pkg_dir.display())),
     };
 
-    let mut removed: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut links = Links::default();
     let ours = Path::new("..").join("pkgs").join(name);
     let result = pending.commit().and_then(|()| {
-        unlink_and_forget(home, &mut lock, name, &entry.bins, &ours, &mut removed)
+        unlink_and_forget(home, &mut lock, name, &entry.bins, &ours, &mut links)
             .inspect_err(|_| pending.restore())
     });
     if let Err(e) = result {
-        relink(&removed);
+        links.undo();
         if moved {
             let _ = std::fs::rename(&trash, &pkg_dir);
         }
@@ -93,8 +89,8 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     pending.announce(home);
 
     // 4. The package is gone for boy now; deleting the moved files can only leave clutter.
-    if moved && let Err(e) = std::fs::remove_dir_all(&trash) {
-        eprintln!("warning: cannot delete {}: {e}", trash.display());
+    if moved {
+        home::discard(&trash);
     }
     println!("removed {name} {}", entry.version);
     Ok(())
@@ -119,11 +115,11 @@ fn remove_app(
         None
     };
 
-    let mut removed = Vec::new();
+    let mut links = Links::default();
     // An app's commands are links into the app itself.
-    let result = unlink_and_forget(home, lock, name, &entry.bins, path, &mut removed);
+    let result = unlink_and_forget(home, lock, name, &entry.bins, path, &mut links);
     if let Err(e) = result {
-        relink(&removed);
+        links.undo();
         if let Some(aside) = &aside {
             let _ = std::fs::rename(aside, path);
         }
@@ -131,21 +127,11 @@ fn remove_app(
     }
 
     match aside {
-        Some(aside) => {
-            if let Err(e) = std::fs::remove_dir_all(&aside) {
-                eprintln!("warning: cannot delete {}: {e}", aside.display());
-            }
-        }
+        Some(aside) => home::discard(&aside),
         None => println!("{} was already deleted", path.display()),
     }
     println!("removed {name} {}", entry.version);
     Ok(())
-}
-
-fn relink(removed: &[(PathBuf, PathBuf)]) {
-    for (link, target) in removed {
-        let _ = std::os::unix::fs::symlink(target, link);
-    }
 }
 
 /// 2. Remove the package's links (only those still pointing into it), then
@@ -156,16 +142,12 @@ fn unlink_and_forget(
     name: &str,
     bins: &[String],
     ours: &Path,
-    removed: &mut Vec<(PathBuf, PathBuf)>,
+    links: &mut Links,
 ) -> Result<()> {
     for bin in bins {
         let link = home.bins().join(bin);
         match std::fs::read_link(&link) {
-            Ok(target) if target.starts_with(ours) => {
-                std::fs::remove_file(&link)
-                    .with_context(|| format!("cannot remove {}", link.display()))?;
-                removed.push((link, target));
-            }
+            Ok(target) if target.starts_with(ours) => links.remove(&link)?,
             Ok(_) => eprintln!(
                 "warning: {} points elsewhere; left in place",
                 link.display()

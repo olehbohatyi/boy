@@ -38,14 +38,9 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
         if entry.kind == Some(Kind::App) {
             continue;
         }
-        let def = match Def::find(&home.defs(), name) {
-            Ok(Some(def)) => def,
-            // Gone from the registry: nothing to say about it.
-            Ok(None) => continue,
-            Err(e) => {
-                eprintln!("warning: {e:#}; its shell setup is left out");
-                continue;
-            }
+        // Gone from the registry or unreadable: nothing to say about it.
+        let Some(def) = Def::find_or_warn(&home.defs(), name, "its shell setup is left out") else {
+            continue;
         };
         let Some(init) = &def.init else {
             continue;

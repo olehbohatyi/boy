@@ -5,6 +5,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::home;
 use crate::pack;
 
 /// Where apps go. Passed around, so that tests use a folder of their own.
@@ -153,16 +154,12 @@ pub fn place(
         return Err(e);
     }
     if let Err(e) = record(&path) {
-        if let Err(left) = std::fs::remove_dir_all(&path) {
-            eprintln!("warning: cannot delete {}: {left}", path.display());
-        }
+        home::discard(&path);
         put_back();
         return Err(e);
     }
-    if let Some((_, aside)) = &aside
-        && let Err(e) = std::fs::remove_dir_all(aside)
-    {
-        eprintln!("warning: cannot delete {}: {e}", aside.display());
+    if let Some((_, aside)) = &aside {
+        home::discard(aside);
     }
     Ok(())
 }

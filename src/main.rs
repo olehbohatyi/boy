@@ -10,6 +10,7 @@ mod lock;
 mod pack;
 mod sums;
 mod sync;
+mod talk;
 
 use std::process::ExitCode;
 

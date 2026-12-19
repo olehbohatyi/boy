@@ -65,15 +65,21 @@ pub struct Init {
     pub note: Option<String>,
 }
 
+/// Whether `path` is a plain relative path, which stays inside the folder it is
+/// joined to: not empty, not absolute, no `.` or `..`.
+pub fn is_inside(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+}
+
 impl Init {
     /// Everything here ends up in a shell file, so only plain text gets through.
     fn check(&self, bins: &[String]) -> Result<()> {
         if let Some(home) = &self.home {
             let rest = home.replace("{version}", "0");
-            let inside = Path::new(&rest)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)));
-            if home.is_empty() || !inside || rest.contains(['{', '}']) {
+            if !is_inside(&rest) || rest.contains(['{', '}']) {
                 bail!("`home` must be a folder inside the package, not `{home}` (check `home`)");
             }
         }
@@ -217,10 +223,7 @@ impl Def {
                 );
             }
             for file in pair.values() {
-                let inside = Path::new(file)
-                    .components()
-                    .all(|c| matches!(c, Component::Normal(_)));
-                if file.is_empty() || !inside {
+                if !is_inside(file) {
                     bail!("`{file}` must be a path inside the package (check `bins`)");
                 }
             }
@@ -270,6 +273,15 @@ impl Def {
     /// Load `<defs>/<name>.toml`.
     pub fn load(defs: &Path, name: &str) -> Result<Self> {
         Self::find(defs, name)?.with_context(|| format!("`{name}` is not in the registry"))
+    }
+
+    /// Like `find`, for a step that can do without the definition: a bad one is a
+    /// warning that ends with `skipped`, saying what is left out.
+    pub fn find_or_warn(defs: &Path, name: &str, skipped: &str) -> Option<Self> {
+        Self::find(defs, name).unwrap_or_else(|e| {
+            eprintln!("warning: {e:#}; {skipped}");
+            None
+        })
     }
 
     /// Like `load`, but `None` when the registry has no such program.

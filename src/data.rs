@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::talk;
+
 /// The `[data]` table.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,7 +175,11 @@ pub fn offer(
         eprintln!("left in place: there is no terminal to ask on");
         return Ok(());
     }
-    if !ask("remove these too? they go to the Trash [y/N] ", input) {
+    if !talk::ask(
+        "remove these too? they go to the Trash [y/N] ",
+        false,
+        input,
+    ) {
         return Ok(());
     }
     let bin = user.join(".Trash");
@@ -195,19 +201,6 @@ pub fn offer(
         bail!("{failed} of the traces of {name} could not be moved; the program itself is removed");
     }
     Ok(())
-}
-
-/// A yes/no question; only `y` or `yes` is yes, an empty answer or closed input is no.
-fn ask(question: &str, input: &mut impl BufRead) -> bool {
-    eprint!("{question}");
-    let mut line = String::new();
-    match input.read_line(&mut line) {
-        Ok(0) | Err(_) => {
-            eprintln!();
-            false
-        }
-        Ok(_) => matches!(line.trim().to_lowercase().as_str(), "y" | "yes"),
-    }
 }
 
 #[cfg(test)]
@@ -294,19 +287,6 @@ mod tests {
         offer(&user, &root, "zed", &data, &mut "y\n".as_bytes(), true).unwrap();
 
         assert!(user.join(".Trash/zed/settings.json").exists());
-    }
-
-    #[test]
-    fn the_answer_is_no_unless_it_is_yes() {
-        for (text, yes) in [
-            ("y\n", true),
-            ("YES\n", true),
-            ("\n", false),
-            ("n\n", false),
-            ("", false),
-        ] {
-            assert_eq!(ask("", &mut text.as_bytes()), yes, "{text:?}");
-        }
     }
 
     #[test]

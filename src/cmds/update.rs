@@ -1,7 +1,7 @@
 //! `boy u [name]`: refresh the registry, upgrade packages, clear old versions.
 
 use std::io::BufRead;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Result, bail};
 
@@ -14,6 +14,7 @@ use crate::http;
 use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::sync;
+use crate::talk;
 
 pub fn update(home: &Home, only: Option<&str>) -> Result<()> {
     update_with(home, only, &mut std::io::stdin().lock())
@@ -60,9 +61,9 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     if !stale.is_empty() {
         let list: Vec<String> = stale.iter().map(|(n, v)| format!("{n} {v}")).collect();
         let question = format!("remove old versions ({})? [Y/n] ", list.join(", "));
-        if ask(&question, input) {
+        if talk::ask(&question, true, input) {
             for (name, version) in &stale {
-                drop_version(home, name, version);
+                home.drop_version(name, version);
             }
         }
     }
@@ -183,10 +184,7 @@ fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Opti
         }
         return Ok(None);
     }
-    match def.kind {
-        Kind::Cli => insert::put_version(home, &def, &tag, &version, false)?,
-        Kind::App => insert::put_app(home, &def, &tag, &version, false, Some(entry), folder)?,
-    }
+    insert::put(home, &def, &tag, &version, false, Some(entry), folder)?;
     Ok(Some(version))
 }
 
@@ -207,36 +205,6 @@ fn stale_versions(home: &Home, lock: &Lock) -> Result<Vec<(String, String)>> {
     }
     stale.sort();
     Ok(stale)
-}
-
-/// Delete one old version and any links still pointing into it.
-fn drop_version(home: &Home, name: &str, version: &str) {
-    let inside = Path::new("..").join("pkgs").join(name).join(version);
-    if let Ok(links) = std::fs::read_dir(home.bins()) {
-        for link in links.flatten() {
-            let path: PathBuf = link.path();
-            if std::fs::read_link(&path).is_ok_and(|t| t.starts_with(&inside)) {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-    }
-    let dir = home.pkgs().join(name).join(version);
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        eprintln!("warning: cannot delete {}: {e}", dir.display());
-    }
-}
-
-/// Ask a yes/no question; an empty answer means yes, no answer at all (closed input) means no.
-fn ask(question: &str, input: &mut impl BufRead) -> bool {
-    eprint!("{question}");
-    let mut line = String::new();
-    match input.read_line(&mut line) {
-        Ok(0) | Err(_) => {
-            eprintln!();
-            false
-        }
-        Ok(_) => matches!(line.trim().to_lowercase().as_str(), "" | "y" | "yes"),
-    }
 }
 
 #[cfg(test)]
@@ -279,19 +247,6 @@ mod tests {
             problem(&names(&["x"]), &names(&["a"]))
                 .unwrap()
                 .contains("; could not check a")
-        );
-    }
-
-    #[test]
-    fn answers() {
-        assert!(ask("? ", &mut "\n".as_bytes()));
-        assert!(ask("? ", &mut "Y\n".as_bytes()));
-        assert!(ask("? ", &mut "yes\n".as_bytes()));
-        assert!(!ask("? ", &mut "n\n".as_bytes()));
-        assert!(!ask("? ", &mut "no\n".as_bytes()));
-        assert!(
-            !ask("? ", &mut "".as_bytes()),
-            "closed input keeps old versions"
         );
     }
 
@@ -419,24 +374,6 @@ mod tests {
         lock.pkgs.insert("jdk".into(), entry("25.0.2"));
 
         assert!(stale_versions(&home, &lock).unwrap().is_empty());
-    }
-
-    #[test]
-    fn dropping_a_version_removes_only_its_links() {
-        let (_d, home) = home();
-        std::fs::create_dir_all(home.pkgs().join("rga").join("1.0")).unwrap();
-        let link =
-            |to: &str, name: &str| std::os::unix::fs::symlink(to, home.bins().join(name)).unwrap();
-        link("../pkgs/rga/1.0/rga-old", "rga-old");
-        link("../pkgs/rga/2.0/rga", "rga");
-        link("../pkgs/rga/1.0.1/x", "x"); // a version whose name starts like 1.0
-
-        drop_version(&home, "rga", "1.0");
-
-        assert!(!home.pkgs().join("rga").join("1.0").exists());
-        assert!(std::fs::symlink_metadata(home.bins().join("rga-old")).is_err());
-        assert!(std::fs::symlink_metadata(home.bins().join("rga")).is_ok());
-        assert!(std::fs::symlink_metadata(home.bins().join("x")).is_ok());
     }
 
     #[test]
