@@ -148,4 +148,29 @@ mod tests {
         assert!(std::fs::symlink_metadata(home.bins().join("rga")).is_ok());
         assert!(std::fs::symlink_metadata(home.bins().join("x")).is_ok());
     }
+
+    #[test]
+    fn unlinking_an_app_keeps_the_commands_its_new_version_still_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        let link =
+            |to: &str, name: &str| std::os::unix::fs::symlink(to, home.bins().join(name)).unwrap();
+        // The new version of the app is in the same place as the old one.
+        link("/Applications/Zed.app/Contents/MacOS/cli", "zed");
+        link("/Applications/Zed.app/Contents/MacOS/old", "zed-old");
+        link("/Applications/Zeditor.app/Contents/MacOS/cli", "other");
+        link("../pkgs/jq/1.8.2/jq", "jq");
+
+        home.unlink_into(Path::new("/Applications/Zed.app"), &["zed".to_string()]);
+
+        let there = |name: &str| std::fs::symlink_metadata(home.bins().join(name)).is_ok();
+        assert!(there("zed"), "the new version still has it");
+        assert!(!there("zed-old"), "the new version dropped it");
+        assert!(
+            there("other"),
+            "another app whose name only starts the same"
+        );
+        assert!(there("jq"), "not inside the app");
+    }
 }
