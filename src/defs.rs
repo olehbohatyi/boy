@@ -23,8 +23,9 @@ pub struct Def {
     /// `{ name = "path inside the package" }` (PRD section 6.2).
     #[serde(default)]
     pub bins: Vec<Bin>,
-    /// `boy u` leaves the program alone, usually because it updates itself.
-    #[allow(dead_code)] // read once `boy u` handles it
+    /// Accepted and ignored: boy reads the installed version of an app instead
+    /// (PRD section 6.5). A later boy rejects it, once the definitions dropped it.
+    #[allow(dead_code)]
     #[serde(default)]
     pub skip: bool,
     /// Shell setup of a `cli` program (`[init]`).
@@ -365,6 +366,26 @@ pub fn expand(template: &str, version: &str) -> String {
     template.replace("{version}", version)
 }
 
+/// Compare two versions made of numbers and dots, such as `1.33.0` and `1.4`; a missing
+/// part counts as 0. `None` when either has anything else in it, such as `1.0-pre`:
+/// boy does not guess which of those is newer.
+pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let parts = |v: &str| -> Option<Vec<u64>> {
+        v.split('.')
+            .map(|p| {
+                (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| p.parse().ok())
+                    .flatten()
+            })
+            .collect()
+    };
+    let (mut a, mut b) = (parts(a)?, parts(b)?);
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    Some(a.cmp(&b))
+}
+
 /// A tag pattern such as `v{version}` or `jq-{version}`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TagPattern {
@@ -422,6 +443,19 @@ mod tests {
             Def::find(dir.path(), "jq").unwrap().unwrap().repo,
             "jqlang/jq"
         );
+    }
+
+    #[test]
+    fn compares_versions_of_numbers_and_dots_only() {
+        use std::cmp::Ordering::*;
+        assert_eq!(compare_versions("1.33.0", "1.33.0"), Some(Equal));
+        assert_eq!(compare_versions("1.4", "1.4.0"), Some(Equal));
+        assert_eq!(compare_versions("1.10.0", "1.9.9"), Some(Greater));
+        assert_eq!(compare_versions("4.1.5", "4.2"), Some(Less));
+        for odd in ["1.0-pre", "", "1..2", "v1.0", "1.0 "] {
+            assert_eq!(compare_versions(odd, "1.0"), None, "{odd:?}");
+            assert_eq!(compare_versions("1.0", odd), None, "{odd:?}");
+        }
     }
 
     #[test]
