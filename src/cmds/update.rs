@@ -107,7 +107,7 @@ fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> U
     for (name, entry) in &lock.pkgs {
         let wanted = match only {
             Some(only) => only == name,
-            None => !entry.pinned,
+            None => !entry.keep,
         };
         if !wanted {
             continue;
@@ -173,10 +173,10 @@ fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Opti
 
 /// `boy u <name>` on a pinned package that is already the latest: just unpin.
 fn unpin(home: &Home, name: &str, entry: &Entry) -> Result<()> {
-    if entry.pinned {
+    if entry.keep {
         let mut lock = Lock::load(&home.lock())?;
         if let Some(entry) = lock.pkgs.get_mut(name) {
-            entry.pinned = false;
+            entry.keep = false;
             lock.save(&home.lock())?;
         }
     }
@@ -349,7 +349,7 @@ mod tests {
     fn entry(version: &str) -> Entry {
         Entry {
             version: version.into(),
-            pinned: false,
+            keep: false,
             file: String::new(),
             bins: vec![],
             place: Place::Pkgs,
@@ -504,12 +504,15 @@ mod tests {
         // No answer to the cleanup question: old versions are kept.
         update_with(&home, None, &mut "".as_bytes()).unwrap();
         let lock = Lock::load(&home.lock()).unwrap();
-        assert_eq!(lock.pkgs["jq"].version, "1.7.1", "pinned is left alone");
+        assert_eq!(
+            lock.pkgs["jq"].version, "1.7.1",
+            "a kept version is left alone"
+        );
 
         update_with(&home, Some("jq"), &mut "n\n".as_bytes()).unwrap();
         let lock = Lock::load(&home.lock()).unwrap();
         assert_ne!(lock.pkgs["jq"].version, "1.7.1");
-        assert!(!lock.pkgs["jq"].pinned);
+        assert!(!lock.pkgs["jq"].keep);
         assert!(
             home.pkgs().join("jq").join("1.7.1").exists(),
             "kept until answered yes"

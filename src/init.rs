@@ -184,7 +184,7 @@ mod tests {
     fn entry(version: &str) -> Entry {
         Entry {
             version: version.into(),
-            pinned: false,
+            keep: false,
             file: String::new(),
             bins: Vec::new(),
             place: Place::Pkgs,

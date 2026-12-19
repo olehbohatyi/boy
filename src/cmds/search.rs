@@ -125,7 +125,7 @@ mod tests {
             "jq".into(),
             Entry {
                 version: "1.8.2".into(),
-                pinned: false,
+                keep: false,
                 file: String::new(),
                 bins: vec![],
                 place: Place::Pkgs,

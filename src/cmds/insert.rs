@@ -56,12 +56,12 @@ fn insert_into(
     if let Some(entry) = lock.pkgs.get_mut(name) {
         match pin {
             Some(version) if version == entry.version => {
-                if entry.pinned {
-                    println!("{name} {version} is already inserted and pinned");
+                if entry.keep {
+                    println!("{name} {version} is already inserted and kept");
                 } else {
-                    entry.pinned = true;
+                    entry.keep = true;
                     lock.save(&home.lock())?;
-                    println!("pinned {name} {version}");
+                    println!("keeping {name} {version}");
                 }
                 return Ok(());
             }
@@ -100,7 +100,7 @@ fn insert_into(
         folder,
     )?;
 
-    let pinned = if pin.is_some() { " (pinned)" } else { "" };
+    let pinned = if pin.is_some() { " (keep)" } else { "" };
     let note = def.init.as_ref().and_then(|init| init.note.clone());
     match previous {
         Some(old) => {
@@ -230,7 +230,7 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
             name.to_string(),
             Entry {
                 version: version.to_string(),
-                pinned,
+                keep: pinned,
                 file,
                 bins: linked,
                 place: Place::Pkgs,
@@ -440,7 +440,7 @@ fn take_over(
     } else {
         let entry = Entry {
             version: mine.version.clone(),
-            pinned,
+            keep: pinned,
             file: defs::expand(&plat.file, &mine.version),
             bins: def.commands().cloned().collect(),
             place: Place::App(path.to_path_buf()),
@@ -449,7 +449,7 @@ fn take_over(
     };
     let _ = std::fs::remove_file(&part);
     done?;
-    let pinned = if pinned { " (pinned)" } else { "" };
+    let pinned = if pinned { " (keep)" } else { "" };
     if replace {
         println!("took over {name} {} -> {version}{pinned}", mine.version);
     } else {
@@ -553,7 +553,7 @@ fn place_app(
     apps::place(part, &plat.path, &mount, folder, old_path, &needs, |path| {
         let entry = Entry {
             version: version.to_string(),
-            pinned,
+            keep: pinned,
             file: file.to_string(),
             bins: def.commands().cloned().collect(),
             place: Place::App(path.to_path_buf()),
@@ -867,7 +867,7 @@ mod tests {
             "x".into(),
             Entry {
                 version: "0.9".into(),
-                pinned: false,
+                keep: false,
                 file: "x".into(),
                 bins: vec!["x".into()],
                 place: Place::Pkgs,
@@ -1060,7 +1060,7 @@ mod tests {
         assert_ne!(entry.version, "4.1.4");
         assert_eq!(apps::version_of(&app).unwrap(), entry.version);
         assert_eq!(entry.app(), Some(app.as_path()));
-        assert!(!entry.pinned);
+        assert!(!entry.keep);
 
         // The same version: recorded, the app is not touched.
         let third = Home::at(dir.path().join("third"));
@@ -1092,7 +1092,7 @@ mod tests {
         .unwrap();
         let old = Entry {
             version: "1.0".into(),
-            pinned: false,
+            keep: false,
             file: "Zed.dmg".into(),
             bins: Vec::new(),
             place: Place::App(app.to_path_buf()),
@@ -1124,7 +1124,7 @@ mod tests {
     fn app_entry(app: &Path, commands: &[&str]) -> Entry {
         Entry {
             version: "1.0".into(),
-            pinned: false,
+            keep: false,
             file: "Zed.dmg".into(),
             bins: commands.iter().map(|c| c.to_string()).collect(),
             place: Place::App(app.to_path_buf()),
@@ -1317,13 +1317,13 @@ mod tests {
         let home = Home::at(dir.path());
         insert(&home, "jq", Some("1.7.1")).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["jq"].clone();
-        assert_eq!((entry.version.as_str(), entry.pinned), ("1.7.1", true));
+        assert_eq!((entry.version.as_str(), entry.keep), ("1.7.1", true));
         assert!(home.pkgs().join("jq").join("1.7.1").join("jq").exists());
 
         // Another version switches to it and drops the old one.
         insert(&home, "jq", Some("1.8.2")).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["jq"].clone();
-        assert_eq!((entry.version.as_str(), entry.pinned), ("1.8.2", true));
+        assert_eq!((entry.version.as_str(), entry.keep), ("1.8.2", true));
         assert!(!home.pkgs().join("jq").join("1.7.1").exists());
         assert_eq!(
             std::fs::read_link(home.bins().join("jq")).unwrap(),
