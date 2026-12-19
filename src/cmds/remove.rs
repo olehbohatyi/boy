@@ -14,20 +14,24 @@ use crate::lock::{Entry, Lock};
 
 pub fn remove(home: &Home, name: &str) -> Result<()> {
     remove_from(home, name, Path::new(apps::FOLDER))?;
-    let user = std::env::var_os("HOME").context("HOME is not set")?;
+    let user = || {
+        let user = std::env::var_os("HOME").context("HOME is not set")?;
+        Ok(PathBuf::from(user))
+    };
     let tty = std::io::stdin().is_terminal();
-    traces(
-        home,
-        name,
-        Path::new(&user),
-        &mut std::io::stdin().lock(),
-        tty,
-    )
+    traces(home, name, user, &mut std::io::stdin().lock(), tty)
 }
 
 /// The program is gone; if its definition lists traces under `user`, offer to move them to
-/// the Trash. This can fail without the program coming back.
-fn traces(home: &Home, name: &str, user: &Path, input: &mut impl BufRead, tty: bool) -> Result<()> {
+/// the Trash. This can fail without the program coming back. `user` is the user's home,
+/// asked for only when there is something to offer.
+fn traces(
+    home: &Home,
+    name: &str,
+    user: impl FnOnce() -> Result<PathBuf>,
+    input: &mut impl BufRead,
+    tty: bool,
+) -> Result<()> {
     let def = match Def::find(&home.defs(), name) {
         Ok(Some(def)) => def,
         // Gone from the registry: nothing is known about its traces.
@@ -38,7 +42,7 @@ fn traces(home: &Home, name: &str, user: &Path, input: &mut impl BufRead, tty: b
         }
     };
     match &def.data {
-        Some(data) => data::offer(user, home.root(), name, data, input, tty),
+        Some(data) => data::offer(&user()?, home.root(), name, data, input, tty),
         None => Ok(()),
     }
 }
@@ -480,7 +484,14 @@ mod tests {
     fn the_traces_of_a_removed_program_are_moved_to_the_trash_on_yes() {
         let (_dir, home, user) = with_traces();
 
-        traces(&home, "zed", &user, &mut "y\n".as_bytes(), true).unwrap();
+        traces(
+            &home,
+            "zed",
+            || Ok(user.clone()),
+            &mut "y\n".as_bytes(),
+            true,
+        )
+        .unwrap();
 
         assert!(!user.join(".config/zed").exists());
         assert!(user.join(".Trash/zed/settings.json").exists());
@@ -490,18 +501,61 @@ mod tests {
     fn the_traces_stay_without_a_yes_and_a_program_without_data_asks_nothing() {
         let (_dir, home, user) = with_traces();
 
-        traces(&home, "zed", &user, &mut "\n".as_bytes(), true).unwrap();
-        traces(&home, "zed", &user, &mut "y\n".as_bytes(), false).unwrap();
+        traces(
+            &home,
+            "zed",
+            || Ok(user.clone()),
+            &mut "\n".as_bytes(),
+            true,
+        )
+        .unwrap();
+        traces(
+            &home,
+            "zed",
+            || Ok(user.clone()),
+            &mut "y\n".as_bytes(),
+            false,
+        )
+        .unwrap();
         assert!(user.join(".config/zed/settings.json").exists());
 
         // No definition, or one without `[data]`: nothing to say.
-        traces(&home, "nope", &user, &mut "y\n".as_bytes(), true).unwrap();
+        traces(
+            &home,
+            "nope",
+            || Ok(user.clone()),
+            &mut "y\n".as_bytes(),
+            true,
+        )
+        .unwrap();
         std::fs::write(
             home.defs().join("jq.toml"),
             "name = \"jq\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jq\"]\n[plat]\n",
         )
         .unwrap();
-        traces(&home, "jq", &user, &mut "y\n".as_bytes(), true).unwrap();
+        traces(
+            &home,
+            "jq",
+            || Ok(user.clone()),
+            &mut "y\n".as_bytes(),
+            true,
+        )
+        .unwrap();
         assert!(user.join(".config/zed/settings.json").exists());
+    }
+
+    #[test]
+    fn the_user_home_is_not_needed_when_there_is_nothing_to_offer() {
+        let (_dir, home, _user) = with_traces();
+        std::fs::write(
+            home.defs().join("jq.toml"),
+            "name = \"jq\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jq\"]\n[plat]\n",
+        )
+        .unwrap();
+        let no_home = || -> Result<PathBuf> { bail!("HOME is not set") };
+
+        traces(&home, "jq", no_home, &mut "y\n".as_bytes(), true).unwrap();
+        traces(&home, "nope", no_home, &mut "y\n".as_bytes(), true).unwrap();
+        assert!(traces(&home, "zed", no_home, &mut "y\n".as_bytes(), true).is_err());
     }
 }

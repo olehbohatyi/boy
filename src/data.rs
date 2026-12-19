@@ -23,7 +23,17 @@ impl Data {
         if self.dirs.is_empty() {
             bail!("`dirs` is empty (check `dirs`)");
         }
-        self.dirs.iter().try_for_each(|path| check_path(path))
+        self.dirs.iter().try_for_each(|path| check_path(path))?;
+        // Moving a folder takes what is inside it along, so a path that is listed twice or
+        // lies inside another listed path says the same thing twice.
+        for (i, a) in self.dirs.iter().enumerate() {
+            for b in &self.dirs[i + 1..] {
+                if a == b || b.starts_with(&format!("{a}/")) || a.starts_with(&format!("{b}/")) {
+                    bail!("`{a}` and `{b}` overlap: list the outer one only (check `dirs`)");
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -169,6 +179,10 @@ pub fn offer(
     let bin = user.join(".Trash");
     let mut failed = 0;
     for t in &traces {
+        // Gone since the list was made: nothing left to move.
+        if std::fs::symlink_metadata(&t.path).is_err() {
+            continue;
+        }
         match trash(&bin, &t.path) {
             Ok(_) => println!("moved {} to the Trash", t.shown),
             Err(e) => {
@@ -254,6 +268,32 @@ mod tests {
             assert!(check_path(bad).is_err(), "{bad:?} must be refused");
         }
         assert!(dirs(&[]).check().is_err());
+    }
+
+    #[test]
+    fn a_path_listed_twice_or_inside_another_is_refused() {
+        dirs(&["~/.config/zed", "~/.config/zed2", "~/.config/zed-x/a"])
+            .check()
+            .unwrap();
+        for list in [
+            ["~/.config/zed", "~/.config/zed"],
+            ["~/.config/zed", "~/.config/zed/sub"],
+            ["~/.config/zed/sub", "~/.config/zed"],
+        ] {
+            let err = dirs(&list).check().unwrap_err().to_string();
+            assert!(err.contains("overlap"), "{list:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_trace_that_is_gone_when_it_is_its_turn_is_not_an_error() {
+        let (_d, user, root) = user();
+        // Written by hand, as a definition that passed `check` cannot nest paths.
+        let data = dirs(&["~/.config/zed", "~/.config/zed/settings.json"]);
+
+        offer(&user, &root, "zed", &data, &mut "y\n".as_bytes(), true).unwrap();
+
+        assert!(user.join(".Trash/zed/settings.json").exists());
     }
 
     #[test]

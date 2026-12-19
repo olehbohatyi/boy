@@ -252,10 +252,11 @@ dirs = [
 
 `dirs` is a list of folders or single files. `[data]` is allowed for `cli` and `app` programs alike (`[init]` is not for apps).
 
-- **Ask, never assume:** the traces are the user's settings, so boy does not delete them silently. After `boy r <name>` has removed the program as usual, boy lists the traces that exist, with their sizes, and asks `remove these too? [y/N]` (the default is no, as a wrong yes cannot be undone by boy). A trace that does not exist is not listed; if none exist, boy does not ask. With no terminal to answer on (a script), boy removes nothing and says so. There is no flag for it in v1.
+- **Ask, never assume:** the traces are the user's settings, so boy does not delete them silently. After `boy r <name>` has removed the program as usual, boy lists the traces that exist, with their sizes, and asks `remove these too? they go to the Trash [y/N]` (the default is no, as a wrong yes cannot be undone by boy). A trace that does not exist is not listed; if none exist, boy does not ask. With no terminal to answer on (a script), boy removes nothing and says so. There is no flag for it in v1.
 - **Trash first:** with yes, boy moves each trace to the Trash (`~/.Trash`) and does not delete it for good, so a mistake can be undone. Emptying the Trash is up to the user. A name already in the Trash gets a number added.
 - **Limits, so that a definition cannot reach anything else:**
   - every path starts with `~/` and stays inside the user's home: no `..`, no `.`, no variables, no `*`;
+  - a path is listed once and none lies inside another listed path;
   - it has at least two components below the home (`~/Library/Caches/Zed` is fine, `~/Library`, `~/.config` and `~/` are refused);
   - a path that is a symlink is moved as a link and never followed, and a path whose parent folder is a link that leaves the home is refused;
   - only the listed paths are touched, and boy never looks for more.
