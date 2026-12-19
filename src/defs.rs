@@ -31,6 +31,8 @@ pub struct Def {
     pub skip: bool,
     /// Shell setup of a `cli` program (`[init]`).
     pub init: Option<Init>,
+    /// What the program leaves under the user's home (`[data]`).
+    pub data: Option<crate::data::Data>,
     pub sums: Option<String>,
     /// Where to download release files from instead of the GitHub release.
     pub site: Option<String>,
@@ -132,6 +134,9 @@ impl Def {
         match def.kind {
             Kind::Cli => def.check_cli()?,
             Kind::App => def.check_app()?,
+        }
+        if let Some(data) = &def.data {
+            data.check()?;
         }
         TagPattern::new(&def.tags)?;
         if let Some(site) = &def.site {
@@ -750,6 +755,31 @@ mod tests {
             "name = \"x\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"x\", \"xx\"]\n\
              [init]\n{init}\n[plat]\n"
         ))
+    }
+
+    #[test]
+    fn parses_the_traces_of_a_program() {
+        let with = |data: &str| Def::parse(&format!("{JQ}\n[data]\n{data}"));
+        let def = with("dirs = [\"~/.config/jq\", \"~/Library/Logs/jq\"]").unwrap();
+        assert_eq!(def.data.unwrap().dirs.len(), 2);
+        assert!(Def::parse(JQ).unwrap().data.is_none());
+        for bad in [
+            "dirs = []",
+            "dirs = [\"/etc/jq\"]",
+            "dirs = [\"~/Library\"]",
+            "dirs = [\"~/a/../b\"]",
+            "dirs = [\"~/a/*\"]",
+            "dirs = [\"$HOME/a/b\"]",
+            "dirz = [\"~/a/b\"]",
+        ] {
+            assert!(with(bad).is_err(), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn an_app_may_list_traces_too() {
+        let text = format!("{ZED}\n[data]\ndirs = [\"~/.config/zed\"]\n");
+        assert!(Def::parse(&text).unwrap().data.is_some());
     }
 
     #[test]

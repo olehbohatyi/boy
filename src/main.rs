@@ -1,5 +1,6 @@
 mod apps;
 mod cmds;
+mod data;
 mod defs;
 mod from;
 mod home;
