@@ -15,6 +15,7 @@ The user types `boy i jq` and never needs to know where the program comes from o
 ## 3. Principles
 
 - KISS: simple enough that I never need to open the documentation. Running `boy` with no arguments prints the five commands.
+- boy answers for the whole program: it puts the program on the machine and, when asked, takes it off again, with everything the program wrote on its own (settings, caches, logs). It is not the program's fault that it keeps files elsewhere, and not the user's job to hunt for them: the definition lists them (section 6.6), and boy asks before it removes them.
 - Prebuilt binaries only: no compilation on the user's machine, no Xcode, no Command Line Tools.
 - Curated, not guessed: every supported program has a hand-written definition that has been tested. No heuristics for picking files.
 - One installer, no code per program: a definition says where to download from, which file format it is, how to unpack it, what to run or place, what to link and where it goes. Adding a program is writing a definition, never writing code. Only a source (section 6.3) has code of its own, and only to find the latest version and the download links.
@@ -55,7 +56,7 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
 - `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied.
-- The one place outside the boy folder boy ever writes is `/Applications`, and only for `kind = "app"`. The one thing outside it boy ever deletes besides that app is a trace listed in `[data]` (section 6.6), only when the user says yes.
+- The one place outside the boy folder boy ever writes is `/Applications`, and only for `kind = "app"`. Besides that app, boy removes only the traces a definition lists in `[data]` (section 6.6), only when the user says yes, and moves them to `~/.Trash`, which is the other place outside the boy folder it writes to.
 
 ## 6. Registry
 
@@ -235,7 +236,7 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 
 ### 6.6 Traces of a program
 
-A program writes to the user's home on its own: Zed keeps settings in `~/.config/zed`, extensions and databases in `~/Library/Application Support/Zed`, plus caches, logs, a preferences file and saved window state. `boy r` removes the program, not these. The `[data]` table lists them, so that a program can be removed without leaving anything and a new install starts from a blank page:
+boy is the package manager, so it answers for everything that belongs to a program it installed, wherever the program puts it. A program writes to the user's home on its own: Zed keeps settings in `~/.config/zed`, extensions and databases in `~/Library/Application Support/Zed`, plus caches, logs, a preferences file and saved window state. Without help, `boy r` would remove the program and leave these behind, and the next install would not start from a blank page. The `[data]` table is where the definition says what the program leaves, so that boy can remove it completely, as it installed it completely:
 
 ```toml
 [data]
@@ -251,7 +252,7 @@ dirs = [
 
 `dirs` is a list of folders or single files. `[data]` is allowed for `cli` and `app` programs alike (`[init]` is not for apps).
 
-- **Ask, never assume:** after `boy r <name>` has removed the program as usual, boy lists the traces that exist, with their sizes, and asks `remove these too? [y/N]`. The default is no, because they hold the user's own settings. A trace that does not exist is not listed; if none exist, boy does not ask. With no terminal to answer on (a script), boy removes nothing and says so. There is no flag for it in v1.
+- **Ask, never assume:** the traces are the user's settings, so boy does not delete them silently. After `boy r <name>` has removed the program as usual, boy lists the traces that exist, with their sizes, and asks `remove these too? [y/N]` (the default is no, as a wrong yes cannot be undone by boy). A trace that does not exist is not listed; if none exist, boy does not ask. With no terminal to answer on (a script), boy removes nothing and says so. There is no flag for it in v1.
 - **Trash first:** with yes, boy moves each trace to the Trash (`~/.Trash`) and does not delete it for good, so a mistake can be undone. Emptying the Trash is up to the user. A name already in the Trash gets a number added.
 - **Limits, so that a definition cannot reach anything else:**
   - every path starts with `~/` and stays inside the user's home: no `..`, no `.`, no variables, no `*`;
@@ -261,7 +262,8 @@ dirs = [
 - **Program first:** the program is already removed when the question comes. If a trace cannot be moved, boy says which one and exits with an error, but the program stays removed. Nothing in `bins/`, `pkgs/`, `init.sh` or `lock.toml` depends on a trace.
 - **Registry rule:** paths are written by hand and checked in review, like the rest of the registry. A program whose traces are not known has no `[data]`.
 - **Older boy:** boy 0.8.3 and older reject unknown keys, so they report `bad definition` for a program with `[data]` until `boy u boy` has run. Code and release first, definitions after.
-- **Not in v1:** removing traces without removing the program, listing them, a flag to skip the question, and programs that write to the system (`/Library`, launch agents, keychain items).
+- **Where:** traces in the user's home, which is where programs write without special rights. A trace in the system (`/Library`, launch agents, keychain items) needs root, which boy never asks for, so it cannot be listed.
+- **Not in v1:** removing traces without removing the program, listing them, and a flag to skip the question.
 
 ## 7. Network: the github Source
 
