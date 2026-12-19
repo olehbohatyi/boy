@@ -1,7 +1,7 @@
 //! `lock.toml`: what is installed.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -15,20 +15,88 @@ pub struct Lock {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Raw", into = "Raw")]
 pub struct Entry {
     pub version: String,
-    #[serde(default)]
     pub pinned: bool,
     /// The release file it was installed from.
     pub file: String,
     /// Symlinks created in `bins/`.
     pub bins: Vec<String>,
-    /// `app` for a desktop app; absent for a command-line program.
+    /// Where it was put.
+    pub place: Place,
+}
+
+/// Where an installed program is: a command-line program in `pkgs/`, or a desktop
+/// app at the full path boy copied it to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Place {
+    Pkgs,
+    App(PathBuf),
+}
+
+impl Entry {
+    /// The path of the app, or `None` for a command-line program.
+    pub fn app(&self) -> Option<&Path> {
+        match &self.place {
+            Place::Pkgs => None,
+            Place::App(path) => Some(path),
+        }
+    }
+}
+
+/// An entry as it is written in `lock.toml`: an app has `kind = "app"` and `path`.
+#[derive(Serialize, Deserialize)]
+struct Raw {
+    version: String,
+    #[serde(default)]
+    pinned: bool,
+    file: String,
+    bins: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<Kind>,
-    /// The full path of the `.app` boy copied.
+    kind: Option<Kind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
+    path: Option<PathBuf>,
+}
+
+impl TryFrom<Raw> for Entry {
+    type Error = String;
+
+    fn try_from(raw: Raw) -> Result<Self, String> {
+        let place = match (raw.kind, raw.path) {
+            (Some(Kind::App), Some(path)) => Place::App(path),
+            (Some(Kind::App), None) => {
+                return Err(
+                    "an app without `path`; add the path of its `.app` (check lock.toml)".into(),
+                );
+            }
+            _ => Place::Pkgs,
+        };
+        Ok(Self {
+            version: raw.version,
+            pinned: raw.pinned,
+            file: raw.file,
+            bins: raw.bins,
+            place,
+        })
+    }
+}
+
+impl From<Entry> for Raw {
+    fn from(entry: Entry) -> Self {
+        let (kind, path) = match entry.place {
+            Place::Pkgs => (None, None),
+            Place::App(path) => (Some(Kind::App), Some(path)),
+        };
+        Self {
+            version: entry.version,
+            pinned: entry.pinned,
+            file: entry.file,
+            bins: entry.bins,
+            kind,
+            path,
+        }
+    }
 }
 
 impl Lock {
@@ -74,12 +142,10 @@ mod tests {
         )
         .unwrap();
         let mut lock = Lock::load(&path).unwrap();
-        assert_eq!(lock.pkgs["jq"].kind, None);
-        assert_eq!(lock.pkgs["jq"].path, None);
+        assert_eq!(lock.pkgs["jq"].place, Place::Pkgs);
 
         let mut app = lock.pkgs["jq"].clone();
-        app.kind = Some(Kind::App);
-        app.path = Some("/Applications/Zed.app".into());
+        app.place = Place::App("/Applications/Zed.app".into());
         lock.pkgs.insert("zed".into(), app.clone());
         lock.save(&path).unwrap();
 
@@ -87,6 +153,17 @@ mod tests {
         assert!(text.contains("kind = \"app\""), "{text}");
         assert_eq!(text.matches("kind").count(), 1, "{text}");
         assert_eq!(Lock::load(&path).unwrap().pkgs["zed"], app);
+
+        // An app without its path is a broken lock, not a program.
+        std::fs::write(
+            &path,
+            format!(
+                "{text}\n[pkgs.bad]\nversion = \"1\"\nfile = \"x\"\nbins = []\nkind = \"app\"\n"
+            ),
+        )
+        .unwrap();
+        let err = format!("{:#}", Lock::load(&path).unwrap_err());
+        assert!(err.contains("an app without `path`"), "{err}");
     }
 
     #[test]
@@ -98,8 +175,7 @@ mod tests {
             pinned: false,
             file: "jq-macos-amd64".into(),
             bins: vec!["jq".into()],
-            kind: None,
-            path: None,
+            place: Place::Pkgs,
         };
         let mut lock = Lock::default();
         lock.pkgs.insert("jq".into(), entry.clone());

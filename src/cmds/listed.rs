@@ -45,7 +45,7 @@ fn render(lock: &Lock) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lock::Entry;
+    use crate::lock::{Entry, Place};
 
     fn entry(version: &str, pinned: bool) -> Entry {
         Entry {
@@ -53,8 +53,7 @@ mod tests {
             pinned,
             file: String::new(),
             bins: vec![],
-            kind: None,
-            path: None,
+            place: Place::Pkgs,
         }
     }
 

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::defs::{self, Def, Kind};
+use crate::defs::{self, Def};
 use crate::home::Home;
 use crate::lock::Lock;
 
@@ -35,7 +35,7 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
     let mut envs = String::new();
     let mut evals = String::new();
     for (name, entry) in &lock.pkgs {
-        if entry.kind == Some(Kind::App) {
+        if entry.app().is_some() {
             continue;
         }
         // Gone from the registry or unreadable: nothing to say about it.
@@ -179,7 +179,7 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::lock::Entry;
+    use crate::lock::{Entry, Place};
 
     fn entry(version: &str) -> Entry {
         Entry {
@@ -187,8 +187,7 @@ mod tests {
             pinned: false,
             file: String::new(),
             bins: Vec::new(),
-            kind: None,
-            path: None,
+            place: Place::Pkgs,
         }
     }
 
@@ -275,7 +274,7 @@ mod tests {
     fn an_app_a_program_gone_from_the_registry_and_a_missing_link_add_nothing() {
         let (_dir, home, mut lock) = home_with(&[("jdk", SETUP)]);
         let mut zed = entry("1.0");
-        zed.kind = Some(Kind::App);
+        zed.place = Place::App("/Applications/Zed.app".into());
         lock.pkgs.insert("zed".into(), zed);
         lock.pkgs.insert("old".into(), entry("1.0"));
         let with = render(&home, &lock).unwrap();

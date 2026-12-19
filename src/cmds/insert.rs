@@ -11,7 +11,7 @@ use crate::from::Source;
 use crate::home::Home;
 use crate::http;
 use crate::init;
-use crate::lock::{Entry, Lock};
+use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
 use crate::sync;
 use crate::talk;
@@ -233,8 +233,7 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
                 pinned,
                 file,
                 bins: linked,
-                kind: None,
-                path: None,
+                place: Place::Pkgs,
             },
         );
         let pending = init::prepare(home, &lock)?;
@@ -329,7 +328,7 @@ fn check_home(stage: &Path, inside: Option<&Path>, file: &str) -> Result<()> {
 
 /// A definition that turned from a program into an app, or back, cannot be switched to.
 pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
-    if (old.kind == Some(Kind::App)) != (def.kind == Kind::App) {
+    if old.app().is_some() != (def.kind == Kind::App) {
         bail!("`{name}` changed its `kind`; run `boy r {name}`, then `boy i {name}`");
     }
     Ok(())
@@ -444,8 +443,7 @@ fn take_over(
             pinned,
             file: defs::expand(&plat.file, &mine.version),
             bins: def.commands().cloned().collect(),
-            kind: Some(Kind::App),
-            path: Some(path.to_string_lossy().into_owned()),
+            place: Place::App(path.to_path_buf()),
         };
         record_app(home, def, path, None, entry)
     };
@@ -510,7 +508,7 @@ fn put_app(
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
     let file = defs::expand(&plat.file, version);
-    let old_path = old.and_then(|e| e.path.as_deref()).map(Path::new);
+    let old_path = old.and_then(Entry::app);
     // Fail early, before the download.
     if let Some(path) = old_path
         && apps::check_removable(folder, path)?
@@ -558,8 +556,7 @@ fn place_app(
             pinned,
             file: file.to_string(),
             bins: def.commands().cloned().collect(),
-            kind: Some(Kind::App),
-            path: Some(path.to_string_lossy().into_owned()),
+            place: Place::App(path.to_path_buf()),
         };
         record_app(home, def, path, old_path, entry)
     })
@@ -623,8 +620,8 @@ fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bo
 
 /// Remove the links into the old app that the new one no longer provides.
 fn drop_old_links(home: &Home, old: &Entry, new: &[String]) {
-    if let Some(app) = old.path.as_deref() {
-        home.unlink_into(Path::new(app), new);
+    if let Some(app) = old.app() {
+        home.unlink_into(app, new);
     }
 }
 
@@ -873,8 +870,7 @@ mod tests {
                 pinned: false,
                 file: "x".into(),
                 bins: vec!["x".into()],
-                kind: None,
-                path: None,
+                place: Place::Pkgs,
             },
         );
         lock.save(&home.lock()).unwrap();
@@ -1063,7 +1059,7 @@ mod tests {
         let entry = lock_of(&home).unwrap();
         assert_ne!(entry.version, "4.1.4");
         assert_eq!(apps::version_of(&app).unwrap(), entry.version);
-        assert_eq!(entry.path.as_deref(), app.to_str());
+        assert_eq!(entry.app(), Some(app.as_path()));
         assert!(!entry.pinned);
 
         // The same version: recorded, the app is not touched.
@@ -1099,8 +1095,7 @@ mod tests {
             pinned: false,
             file: "Zed.dmg".into(),
             bins: Vec::new(),
-            kind: Some(Kind::App),
-            path: Some(app.to_string_lossy().into_owned()),
+            place: Place::App(app.to_path_buf()),
         };
 
         let err = put_app(&home, &def, "v2.0", "2.0", false, Some(&old), &folder)
@@ -1132,8 +1127,7 @@ mod tests {
             pinned: false,
             file: "Zed.dmg".into(),
             bins: commands.iter().map(|c| c.to_string()).collect(),
-            kind: Some(Kind::App),
-            path: Some(app.to_string_lossy().into_owned()),
+            place: Place::App(app.to_path_buf()),
         }
     }
 

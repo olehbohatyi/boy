@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 
 use crate::apps;
 use crate::cmds::insert;
-use crate::defs::{Def, Kind};
+use crate::defs::Def;
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
@@ -75,7 +75,7 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
 fn refresh_init(home: &Home) -> Result<()> {
     let lock = Lock::load(&home.lock())?;
     for (name, entry) in &lock.pkgs {
-        if entry.kind == Some(Kind::App) {
+        if entry.app().is_some() {
             continue;
         }
         // One program that cannot get its link must not keep `init.sh` from the others.
@@ -158,10 +158,9 @@ fn problem(failed: &[String], unchecked: &[String]) -> Option<String> {
 fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Option<String>> {
     let def = Def::load(&home.defs(), name)?;
     insert::check_same_kind(name, entry, &def)?;
-    if def.kind == Kind::App
-        && let Some(path) = entry.path.as_deref()
-    {
-        return upgrade_app(home, &def, entry, Path::new(path), folder);
+    // The same kind as the definition, checked above.
+    if let Some(path) = entry.app() {
+        return upgrade_app(home, &def, entry, path, folder);
     }
     let (tag, version) = Source::of(&def)?.latest(&def)?;
     if version == entry.version {
@@ -279,7 +278,7 @@ fn stale_versions(home: &Home, lock: &Lock) -> Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lock::Entry;
+    use crate::lock::{Entry, Place};
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -353,8 +352,7 @@ mod tests {
             pinned: false,
             file: String::new(),
             bins: vec![],
-            kind: None,
-            path: None,
+            place: Place::Pkgs,
         }
     }
 
@@ -480,8 +478,7 @@ mod tests {
         let folder = dir.path().join("Applications");
         let mut lock = Lock::default();
         let mut zed = entry("1.0");
-        zed.kind = Some(Kind::App);
-        zed.path = Some(folder.join("Zed.app").to_string_lossy().into_owned());
+        zed.place = Place::App(folder.join("Zed.app"));
         lock.pkgs.insert("zed".into(), zed.clone());
         lock.save(&home.lock()).unwrap();
 
