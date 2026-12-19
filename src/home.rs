@@ -28,6 +28,9 @@ impl Home {
         Ok(Self::at(Path::new(&user).join(".boy")))
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     pub fn bins(&self) -> PathBuf {
         self.root.join("bins")
     }

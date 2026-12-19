@@ -1,17 +1,46 @@
 //! `boy r <name>`.
 
+use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 use crate::apps;
-use crate::defs::Kind;
+use crate::data;
+use crate::defs::{Def, Kind};
 use crate::home::Home;
 use crate::init;
 use crate::lock::{Entry, Lock};
 
 pub fn remove(home: &Home, name: &str) -> Result<()> {
-    remove_from(home, name, Path::new(apps::FOLDER))
+    remove_from(home, name, Path::new(apps::FOLDER))?;
+    let user = std::env::var_os("HOME").context("HOME is not set")?;
+    let tty = std::io::stdin().is_terminal();
+    traces(
+        home,
+        name,
+        Path::new(&user),
+        &mut std::io::stdin().lock(),
+        tty,
+    )
+}
+
+/// The program is gone; if its definition lists traces under `user`, offer to move them to
+/// the Trash. This can fail without the program coming back.
+fn traces(home: &Home, name: &str, user: &Path, input: &mut impl BufRead, tty: bool) -> Result<()> {
+    let def = match Def::find(&home.defs(), name) {
+        Ok(Some(def)) => def,
+        // Gone from the registry: nothing is known about its traces.
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            eprintln!("warning: {e:#}; its traces are left alone");
+            return Ok(());
+        }
+    };
+    match &def.data {
+        Some(data) => data::offer(user, home.root(), name, data, input, tty),
+        None => Ok(()),
+    }
 }
 
 /// `remove` with the folder apps are in.
@@ -429,5 +458,50 @@ mod tests {
         let (_dir, home) = setup();
         let err = remove(&home, "nope").unwrap_err();
         assert!(err.to_string().contains("not inserted"));
+    }
+
+    /// A registry copy with `zed` listing two traces, and a user home that has them.
+    fn with_traces() -> (Vec<tempfile::TempDir>, Home, PathBuf) {
+        let (boy, home) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.defs().join("zed.toml"),
+            "name = \"zed\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"zed\"]\n\
+             [data]\ndirs = [\"~/.config/zed\", \"~/Library/Logs/Zed\"]\n[plat]\n",
+        )
+        .unwrap();
+        let user = dir.path().join("user");
+        std::fs::create_dir_all(user.join(".config/zed")).unwrap();
+        std::fs::write(user.join(".config/zed/settings.json"), "{}").unwrap();
+        (vec![boy, dir], home, user)
+    }
+
+    #[test]
+    fn the_traces_of_a_removed_program_are_moved_to_the_trash_on_yes() {
+        let (_dir, home, user) = with_traces();
+
+        traces(&home, "zed", &user, &mut "y\n".as_bytes(), true).unwrap();
+
+        assert!(!user.join(".config/zed").exists());
+        assert!(user.join(".Trash/zed/settings.json").exists());
+    }
+
+    #[test]
+    fn the_traces_stay_without_a_yes_and_a_program_without_data_asks_nothing() {
+        let (_dir, home, user) = with_traces();
+
+        traces(&home, "zed", &user, &mut "\n".as_bytes(), true).unwrap();
+        traces(&home, "zed", &user, &mut "y\n".as_bytes(), false).unwrap();
+        assert!(user.join(".config/zed/settings.json").exists());
+
+        // No definition, or one without `[data]`: nothing to say.
+        traces(&home, "nope", &user, &mut "y\n".as_bytes(), true).unwrap();
+        std::fs::write(
+            home.defs().join("jq.toml"),
+            "name = \"jq\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jq\"]\n[plat]\n",
+        )
+        .unwrap();
+        traces(&home, "jq", &user, &mut "y\n".as_bytes(), true).unwrap();
+        assert!(user.join(".config/zed/settings.json").exists());
     }
 }
