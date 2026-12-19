@@ -936,6 +936,7 @@ mod tests {
         assert!(!home.lock().exists());
     }
 
+    /// delta ships Apple Silicon only.
     #[test]
     fn delta_definition_is_apple_silicon_only() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
