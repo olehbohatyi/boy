@@ -1,7 +1,7 @@
 //! Program definitions from the registry (`defs/<name>.toml`).
 
-use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -19,12 +19,10 @@ pub struct Def {
     pub repo: String,
     #[serde(default = "default_tags")]
     pub tags: String,
-    /// Commands of a `cli` program. An app has `link` instead.
+    /// Commands to link in `bins/`: each entry is a name, found next to `path`, or a pair
+    /// `{ name = "path inside the package" }` (PRD section 6.2).
     #[serde(default)]
-    pub bins: Vec<String>,
-    /// Commands inside an app: the name in `bins/` and the file it points to.
-    #[serde(default)]
-    pub link: BTreeMap<String, String>,
+    pub bins: Vec<Bin>,
     /// `boy u` leaves the program alone, usually because it updates itself.
     #[allow(dead_code)] // read once `boy u` handles it
     #[serde(default)]
@@ -37,6 +35,17 @@ pub struct Def {
     /// Where to download release files from instead of the GitHub release.
     pub site: Option<String>,
     pub plat: BTreeMap<String, Plat>,
+}
+
+/// One entry of `bins`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Bin {
+    /// `"jq"`: the file has the command's name and lies next to `path` (`cli` only).
+    Name(String),
+    /// `{ zed = "Contents/MacOS/cli" }`: the command and its file inside the package; for
+    /// an app, inside the `.app`.
+    Pair(BTreeMap<String, String>),
 }
 
 /// The `[init]` table: what a program needs from the shell. It only describes, so
@@ -131,6 +140,7 @@ fn default_tags() -> String {
 impl Def {
     pub fn parse(text: &str) -> Result<Self> {
         let def: Def = toml::from_str(text)?;
+        def.check_bins()?;
         match def.kind {
             Kind::Cli => def.check_cli()?,
             Kind::App => def.check_app()?,
@@ -157,11 +167,9 @@ impl Def {
         if self.bins.is_empty() {
             bail!("`bins` is empty");
         }
-        if !self.link.is_empty() {
-            bail!("`link` works only with `kind = \"app\"` (check `link`)");
-        }
         if let Some(init) = &self.init {
-            init.check(&self.bins)?;
+            let commands: Vec<String> = self.commands().cloned().collect();
+            init.check(&commands)?;
         }
         if let Some(plat) = self.plat.values().find(|p| p.file.ends_with(".dmg")) {
             bail!(
@@ -173,8 +181,10 @@ impl Def {
     }
 
     fn check_app(&self) -> Result<()> {
-        if !self.bins.is_empty() {
-            bail!("an app has no `bins`; name its commands in `link`");
+        if self.bins.iter().any(|b| matches!(b, Bin::Name(_))) {
+            bail!(
+                "an app names its commands as pairs, such as `{{ zed = \"Contents/MacOS/cli\" }}` (check `bins`)"
+            );
         }
         if self.init.is_some() {
             bail!("an app has no `[init]` (check `init`)");
@@ -191,13 +201,37 @@ impl Def {
                 );
             }
         }
-        for (name, file) in &self.link {
-            check_name(name)?;
-            let inside = Path::new(file)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)));
-            if file.is_empty() || !inside {
-                bail!("`link` must point inside the app, not to `{file}` (check `link`)");
+        Ok(())
+    }
+
+    /// Every command has a plain name and appears once; a pair names one command and a
+    /// file inside the package.
+    fn check_bins(&self) -> Result<()> {
+        for bin in &self.bins {
+            let Bin::Pair(pair) = bin else {
+                continue;
+            };
+            if pair.len() != 1 {
+                bail!(
+                    "a pair in `bins` names one command, such as `{{ zed = \"Contents/MacOS/cli\" }}` (check `bins`)"
+                );
+            }
+            for file in pair.values() {
+                let inside = Path::new(file)
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_)));
+                if file.is_empty() || !inside {
+                    bail!("`{file}` must be a path inside the package (check `bins`)");
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for name in self.commands() {
+            if check_name(name).is_err() {
+                bail!("`{name}` is not a valid command name (check `bins`)");
+            }
+            if !seen.insert(name) {
+                bail!("`{name}` is in `bins` twice (check `bins`)");
             }
         }
         Ok(())
@@ -205,7 +239,32 @@ impl Def {
 
     /// The command names the program puts in `bins/`.
     pub fn commands(&self) -> impl Iterator<Item = &String> {
-        self.bins.iter().chain(self.link.keys())
+        self.bins.iter().flat_map(|bin| match bin {
+            Bin::Name(name) => vec![name],
+            Bin::Pair(pair) => pair.keys().collect(),
+        })
+    }
+
+    /// Each command with its file inside the package. A pair says where the file is. A
+    /// name lies next to `exe`, the expanded `path`, and is `exe` itself when it is the only
+    /// name, so a single command may have another file name.
+    pub fn files(&self, exe: &Path) -> Vec<(String, PathBuf)> {
+        let names = self
+            .bins
+            .iter()
+            .filter(|b| matches!(b, Bin::Name(_)))
+            .count();
+        self.bins
+            .iter()
+            .flat_map(|bin| match bin {
+                Bin::Name(name) if names == 1 => vec![(name.clone(), exe.to_path_buf())],
+                Bin::Name(name) => vec![(name.clone(), exe.with_file_name(name))],
+                Bin::Pair(pair) => pair
+                    .iter()
+                    .map(|(name, file)| (name.clone(), PathBuf::from(file)))
+                    .collect(),
+            })
+            .collect()
     }
 
     /// Load `<defs>/<name>.toml`.
@@ -467,7 +526,10 @@ mod tests {
     fn ripgrep_all_definition_lists_every_command() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "ripgrep-all").unwrap();
-        assert_eq!(def.bins, ["rga", "rga-preproc", "rga-fzf", "rga-fzf-open"]);
+        assert_eq!(
+            def.commands().collect::<Vec<_>>(),
+            ["rga", "rga-preproc", "rga-fzf", "rga-fzf-open"]
+        );
         assert_eq!(def.tag_pattern().tag("0.10.10"), "v0.10.10");
         for (key, arch) in [("macos-x86_64", "x86_64"), ("macos-aarch64", "aarch64")] {
             let plat = &def.plat[key];
@@ -699,7 +761,7 @@ mod tests {
         repo = "zed-industries/zed"
         kind = "app"
         skip = true
-        link = { zed = "Contents/MacOS/cli" }
+        bins = [{ zed = "Contents/MacOS/cli" }]
 
         [plat]
         macos-x86_64  = { file = "Zed-x86_64.dmg", path = "Zed.app" }
@@ -726,7 +788,11 @@ mod tests {
     fn refuses_an_app_definition_that_breaks_a_rule() {
         for (from, to, says) in [
             ("kind = \"app\"", "kind = \"gui\"", "gui"),
-            ("skip = true", "bins = [\"zed\"]", "no `bins`"),
+            (
+                "bins = [{ zed = \"Contents/MacOS/cli\" }]",
+                "bins = [\"zed\"]",
+                "as pairs",
+            ),
             ("Zed-x86_64.dmg", "Zed-x86_64.zip", "must be a .dmg"),
             (
                 "path = \"Zed.app\" }\n        macos-a",
@@ -738,14 +804,69 @@ mod tests {
                 "path = \"Zed\" }\n        macos-a",
                 "`path`",
             ),
-            ("Contents/MacOS/cli", "../cli", "`link`"),
-            ("Contents/MacOS/cli", "/bin/sh", "`link`"),
+            ("Contents/MacOS/cli", "../cli", "`bins`"),
+            ("Contents/MacOS/cli", "/bin/sh", "`bins`"),
             ("{ zed =", "{ \"a/b\" =", "a/b"),
+            ("\" }]", "\", x = \"y\" }]", "names one command"),
+            ("\" }]", "\" }, { zed = \"b\" }]", "twice"),
+            (
+                "skip = true",
+                "link = { zed = \"Contents/MacOS/cli\" }",
+                "link",
+            ),
         ] {
             let text = ZED.replacen(from, to, 1);
             assert_ne!(text, ZED, "{from} not found");
             let err = format!("{:#}", Def::parse(&text).unwrap_err());
             assert!(err.contains(says), "{to}: {err}");
+        }
+    }
+
+    #[test]
+    fn names_and_pairs_can_be_mixed_in_bins() {
+        let def = Def::parse(&JQ.replace(
+            "bins = [\"jq\"]",
+            "bins = [\"jq\", { jq-x = \"libexec/x\" }, \"jqq\"]",
+        ))
+        .unwrap();
+        assert_eq!(def.commands().collect::<Vec<_>>(), ["jq", "jq-x", "jqq"]);
+        // Names lie next to `path`, a pair is where it says.
+        assert_eq!(
+            def.files(Path::new("dir/jq")),
+            [
+                ("jq".to_string(), PathBuf::from("dir/jq")),
+                ("jq-x".to_string(), PathBuf::from("libexec/x")),
+                ("jqq".to_string(), PathBuf::from("dir/jqq")),
+            ]
+        );
+        // The only name is `path` itself, whatever the file is called.
+        let one =
+            Def::parse(&JQ.replace("bins = [\"jq\"]", "bins = [\"jq\", { x = \"y/x\" }]")).unwrap();
+        assert_eq!(
+            one.files(Path::new("dir/jq-macos")),
+            [
+                ("jq".to_string(), PathBuf::from("dir/jq-macos")),
+                ("x".to_string(), PathBuf::from("y/x")),
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_bins_that_break_a_rule() {
+        for (bins, says) in [
+            ("[]", "empty"),
+            ("[\"jq\", \"jq\"]", "twice"),
+            ("[\"jq\", { jq = \"x\" }]", "twice"),
+            ("[\"a/b\"]", "not a valid command"),
+            ("[\".jq\"]", "not a valid command"),
+            ("[{ x = \"../x\" }]", "inside the package"),
+            ("[{ x = \"\" }]", "inside the package"),
+            ("[{ x = \"a\", y = \"b\" }]", "names one command"),
+            ("[{}]", "names one command"),
+        ] {
+            let text = JQ.replace("bins = [\"jq\"]", &format!("bins = {bins}"));
+            let err = format!("{:#}", Def::parse(&text).unwrap_err());
+            assert!(err.contains(says), "{bins}: {err}");
         }
     }
 
