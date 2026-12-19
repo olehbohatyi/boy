@@ -51,19 +51,19 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
             continue;
         };
         if !init.envs.is_empty() {
-            let live = home.pkgs().join(name).join(defs::LIVE);
-            if std::fs::symlink_metadata(live).is_err() {
+            let at = home.pkgs().join(name).join(defs::HOME);
+            if std::fs::symlink_metadata(at).is_err() {
                 // The definition got `[init]` after this version was inserted.
                 eprintln!(
-                    "warning: `{name}` has no `live` link yet; \
+                    "warning: `{name}` has no `home` link yet; \
                      its variables are left out until it is inserted again"
                 );
             } else {
-                let live = format!("$boy_home/pkgs/{name}/{}", defs::LIVE);
+                let link = format!("$boy_home/pkgs/{name}/{}", defs::HOME);
                 for (var, value) in &init.envs {
                     envs.push_str(&format!(
                         "export {var}=\"{}\"\n",
-                        value.replace("{live}", &live)
+                        value.replace("{home}", &link)
                     ));
                 }
             }
@@ -214,7 +214,7 @@ mod tests {
             .unwrap();
             let version = home.pkgs().join(name).join("1.0");
             std::fs::create_dir_all(version.join("Home")).unwrap();
-            std::os::unix::fs::symlink("1.0/Home", home.pkgs().join(name).join("live")).unwrap();
+            std::os::unix::fs::symlink("1.0/Home", home.pkgs().join(name).join("home")).unwrap();
             lock.pkgs.insert((*name).into(), entry("1.0"));
         }
         (dir, home, lock)
@@ -240,7 +240,7 @@ mod tests {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    const SETUP: &str = "[init]\nenvs = { JAVA_HOME = \"{live}\" }\neval = \"jdk init {shell}\"";
+    const SETUP: &str = "[init]\nenvs = { JAVA_HOME = \"{home}\" }\neval = \"jdk init {shell}\"";
 
     #[test]
     fn a_home_without_setup_only_gets_the_path() {
@@ -268,7 +268,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{needle}\n{text}"))
         };
         assert!(at("export PATH") < at("export JAVA_HOME"));
-        assert!(at("export JAVA_HOME=\"$boy_home/pkgs/jdk/live\"") < at("bins/jdk\""));
+        assert!(at("export JAVA_HOME=\"$boy_home/pkgs/jdk/home\"") < at("bins/jdk\""));
         assert!(at("bins/jdk\"") < at("bins/starship\""));
         assert!(at("bins/starship\"") < at("bins/zoxide\""));
         assert!(text.contains(
@@ -286,7 +286,7 @@ mod tests {
         let with = render(&home, &lock).unwrap();
         assert_eq!(with.matches("export JAVA_HOME").count(), 1);
 
-        std::fs::remove_file(home.pkgs().join("jdk").join("live")).unwrap();
+        std::fs::remove_file(home.pkgs().join("jdk").join("home")).unwrap();
         let without = render(&home, &lock).unwrap();
         assert!(!without.contains("JAVA_HOME"), "{without}");
         // The command still runs from `bins/`, so its line stays.
@@ -311,7 +311,7 @@ mod tests {
             let root = home.init().parent().unwrap().to_path_buf();
             let root = root.canonicalize().unwrap();
             assert!(
-                out.contains(&format!("JAVA_HOME={}/pkgs/jdk/live", root.display())),
+                out.contains(&format!("JAVA_HOME={}/pkgs/jdk/home", root.display())),
                 "{shell}: {out}"
             );
             assert!(
@@ -328,7 +328,7 @@ mod tests {
             std::fs::rename(&root, &moved).unwrap();
             let out = run(shell, &moved.join("init.sh"));
             assert!(
-                out.contains(&format!("JAVA_HOME={}/pkgs/jdk/live", moved.display())),
+                out.contains(&format!("JAVA_HOME={}/pkgs/jdk/home", moved.display())),
                 "{shell} moved: {out}"
             );
             std::fs::rename(&moved, &root).unwrap();

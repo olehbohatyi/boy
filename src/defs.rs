@@ -42,9 +42,10 @@ pub struct Def {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Init {
-    /// The folder inside the package that variables point to; may use `{version}`.
-    pub live: Option<String>,
-    /// Environment variables to set; a value may use `{live}`.
+    /// The folder inside the package that variables point to, like `JAVA_HOME`; may use
+    /// `{version}`.
+    pub home: Option<String>,
+    /// Environment variables to set; a value may use `{home}`.
     #[serde(default)]
     pub envs: BTreeMap<String, String>,
     /// One command of the program whose output the shell runs; may use `{shell}`.
@@ -56,13 +57,13 @@ pub struct Init {
 impl Init {
     /// Everything here ends up in a shell file, so only plain text gets through.
     fn check(&self, bins: &[String]) -> Result<()> {
-        if let Some(live) = &self.live {
-            let rest = live.replace("{version}", "0");
+        if let Some(home) = &self.home {
+            let rest = home.replace("{version}", "0");
             let inside = Path::new(&rest)
                 .components()
                 .all(|c| matches!(c, Component::Normal(_)));
-            if live.is_empty() || !inside || rest.contains(['{', '}']) {
-                bail!("`live` must be a folder inside the package, not `{live}` (check `live`)");
+            if home.is_empty() || !inside || rest.contains(['{', '}']) {
+                bail!("`home` must be a folder inside the package, not `{home}` (check `home`)");
             }
         }
         for (name, value) in &self.envs {
@@ -72,11 +73,11 @@ impl Init {
             if !shell_name || name == "PATH" {
                 bail!("`{name}` cannot be set as a variable (check `envs`)");
             }
-            let rest = value.replace("{live}", "");
+            let rest = value.replace("{home}", "");
             let shell_syntax =
                 |c: char| c.is_control() || matches!(c, '"' | '$' | '`' | '\\' | '{' | '}');
             if rest.contains(shell_syntax) {
-                bail!("`{name}` must be plain text, with `{{live}}` only (check `envs`)");
+                bail!("`{name}` must be plain text, with `{{home}}` only (check `envs`)");
             }
         }
         if let Some(eval) = &self.eval {
@@ -242,8 +243,8 @@ impl Def {
     }
 }
 
-/// The link in `pkgs/<name>/` to the installed version; a version cannot have this name.
-pub const LIVE: &str = "live";
+/// The link in `pkgs/<name>/` into the installed version; a version cannot have this name.
+pub const HOME: &str = "home";
 
 /// A version from the command line becomes part of a URL and a folder name.
 pub fn check_version(version: &str) -> Result<()> {
@@ -252,7 +253,7 @@ pub fn check_version(version: &str) -> Result<()> {
         && version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b));
-    if !plain || version == LIVE {
+    if !plain || version == HOME {
         bail!("`{version}` is not a valid version");
     }
     Ok(())
@@ -754,13 +755,13 @@ mod tests {
     #[test]
     fn parses_shell_setup() {
         let def = with_init(
-            "live = \"jdk-{version}.jdk/Contents/Home\"\n\
-             envs = { JAVA_HOME = \"{live}\", _X2 = \"{live}/lib\" }\n\
+            "home = \"jdk-{version}.jdk/Contents/Home\"\n\
+             envs = { JAVA_HOME = \"{home}\", _X2 = \"{home}/lib\" }\n\
              eval = \"x init {shell} --cmd=cd\"\nnote = \"open a new terminal\"",
         )
         .unwrap();
         let init = def.init.unwrap();
-        assert_eq!(init.envs["JAVA_HOME"], "{live}");
+        assert_eq!(init.envs["JAVA_HOME"], "{home}");
         assert_eq!(init.eval.as_deref(), Some("x init {shell} --cmd=cd"));
         // The other command and `{shell}` inside a word, as fzf needs.
         with_init("eval = \"xx --{shell}\"").unwrap();
@@ -771,11 +772,11 @@ mod tests {
     fn refuses_shell_setup_that_is_more_than_a_description() {
         for (init, says) in [
             ("dirs = [\"a\"]", "dirs"),
-            ("live = \"../x\"", "`live`"),
-            ("live = \"/usr\"", "`live`"),
-            ("live = \"\"", "`live`"),
-            ("live = \"{home}\"", "`live`"),
-            ("envs = { PATH = \"{live}\" }", "`PATH`"),
+            ("home = \"../x\"", "`home`"),
+            ("home = \"/usr\"", "`home`"),
+            ("home = \"\"", "`home`"),
+            ("home = \"{home}\"", "`home`"),
+            ("envs = { PATH = \"{home}\" }", "`PATH`"),
             ("envs = { \"A B\" = \"x\" }", "`A B`"),
             ("envs = { 1A = \"x\" }", "`1A`"),
             ("envs = { A = \"$HOME\" }", "plain text"),
