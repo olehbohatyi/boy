@@ -397,37 +397,6 @@ mod tests {
         assert!(std::fs::symlink_metadata(abc.join("home")).is_err());
     }
 
-    /// The `live` link of 0.8.2 and older becomes `home`, and `init.sh` follows it.
-    #[test]
-    fn an_old_live_link_is_replaced_by_home() {
-        let (_d, home) = home();
-        jdk_without_live(&home);
-        let pkg = home.pkgs().join("jdk");
-        std::os::unix::fs::symlink("25/in/Home", pkg.join("live")).unwrap();
-        // A program without `[init]` loses it too.
-        std::fs::create_dir_all(home.pkgs().join("jq").join("1")).unwrap();
-        std::os::unix::fs::symlink("1", home.pkgs().join("jq").join("live")).unwrap();
-        let mut lock = Lock::load(&home.lock()).unwrap();
-        lock.pkgs.insert("jq".into(), entry("1"));
-        lock.save(&home.lock()).unwrap();
-        std::fs::write(
-            home.defs().join("jq.toml"),
-            "name = \"jq\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jq\"]\n[plat]\n",
-        )
-        .unwrap();
-
-        refresh_init(&home).unwrap();
-
-        assert_eq!(
-            std::fs::read_link(pkg.join("home")).unwrap(),
-            Path::new("25/in/Home")
-        );
-        assert!(std::fs::symlink_metadata(pkg.join("live")).is_err());
-        assert!(std::fs::symlink_metadata(home.pkgs().join("jq").join("live")).is_err());
-        let text = std::fs::read_to_string(home.init()).unwrap();
-        assert!(text.contains("pkgs/jdk/home"), "{text}");
-    }
-
     #[test]
     fn a_version_without_the_live_folder_gets_a_warning_and_no_variable() {
         let (_d, home) = home();

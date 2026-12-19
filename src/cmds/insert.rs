@@ -115,7 +115,7 @@ pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: boo
     let file = defs::expand(&plat.file, version);
     let exe = safe_relative(&defs::expand(&plat.path, version))?;
     let form = Form::of(&file);
-    if version == defs::HOME || version == defs::OLD_LIVE {
+    if version == defs::HOME {
         bail!("`{version}` is not a valid version");
     }
     let inside = home_inside(def, version)?;
@@ -269,16 +269,13 @@ fn home_target(version: &str, inside: &Path) -> PathBuf {
 
 /// A program whose definition got `[init]` after it was inserted has no `home` link:
 /// make it for the installed version. A folder the version does not have is only said.
-/// The `live` link of boy 0.8.2 and older is replaced by it.
 pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
     let pkg = home.pkgs().join(&def.name);
     let Some(inside) = home_inside(def, version)? else {
-        drop_old_live(&pkg);
         return Ok(());
     };
     let at = pkg.join(defs::HOME);
     if std::fs::symlink_metadata(&at).is_ok() {
-        drop_old_live(&pkg);
         return Ok(());
     }
     if let Err(e) = check_home(
@@ -289,17 +286,7 @@ pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
         eprintln!("warning: {e:#}; insert `{}` again", def.name);
         return Ok(());
     }
-    set_home(&at, Some(&home_target(version, &inside)))?;
-    drop_old_live(&pkg);
-    Ok(())
-}
-
-/// Remove the `live` link that boy 0.8.2 and older made in `pkgs/<name>/`.
-fn drop_old_live(pkg: &Path) {
-    let old = pkg.join(defs::OLD_LIVE);
-    if std::fs::symlink_metadata(&old).is_ok_and(|m| m.file_type().is_symlink()) {
-        let _ = std::fs::remove_file(old);
-    }
+    set_home(&at, Some(&home_target(version, &inside))).map(|_| ())
 }
 
 /// The folder `home` points to must be in the release, not just named in the definition.
@@ -629,12 +616,12 @@ mod tests {
     }
 
     #[test]
-    fn live_is_set_only_for_a_program_with_init() {
+    fn home_is_set_only_for_a_program_with_init() {
         let none = with_init("");
         assert_eq!(home_inside(&none, "1.0").unwrap(), None);
         let whole = with_init("[init]");
         assert_eq!(home_inside(&whole, "1.0").unwrap(), Some(PathBuf::new()));
-        let inner = with_init("[init]\nlive = \"jdk-{version}.jdk/Contents/Home\"");
+        let inner = with_init("[init]\nhome = \"jdk-{version}.jdk/Contents/Home\"");
         assert_eq!(
             home_inside(&inner, "25.0.1").unwrap(),
             Some(PathBuf::from("jdk-25.0.1.jdk/Contents/Home"))
@@ -642,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn live_must_be_a_folder_inside_the_release() {
+    fn home_must_be_a_folder_inside_the_release() {
         let dir = tempfile::tempdir().unwrap();
         let stage = dir.path().join("stage");
         std::fs::create_dir_all(stage.join("jdk/Home")).unwrap();
@@ -744,7 +731,6 @@ mod tests {
     #[test]
     fn home_is_not_a_version() {
         assert!(defs::check_version("home").is_err());
-        assert!(defs::check_version("live").is_err());
         assert!(defs::check_version("1.0").is_ok());
     }
 

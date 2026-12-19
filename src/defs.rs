@@ -43,10 +43,9 @@ pub struct Def {
 #[serde(deny_unknown_fields)]
 pub struct Init {
     /// The folder inside the package that variables point to, like `JAVA_HOME`; may use
-    /// `{version}`. Boy 0.8.2 and older called it `live`, which is still read.
-    #[serde(alias = "live")]
+    /// `{version}`.
     pub home: Option<String>,
-    /// Environment variables to set; a value may use `{home}` (`{live}` is still read).
+    /// Environment variables to set; a value may use `{home}`.
     #[serde(default)]
     pub envs: BTreeMap<String, String>,
     /// One command of the program whose output the shell runs; may use `{shell}`.
@@ -74,7 +73,7 @@ impl Init {
             if !shell_name || name == "PATH" {
                 bail!("`{name}` cannot be set as a variable (check `envs`)");
             }
-            let rest = value.replace("{home}", "").replace("{live}", "");
+            let rest = value.replace("{home}", "");
             let shell_syntax =
                 |c: char| c.is_control() || matches!(c, '"' | '$' | '`' | '\\' | '{' | '}');
             if rest.contains(shell_syntax) {
@@ -246,8 +245,6 @@ impl Def {
 
 /// The link in `pkgs/<name>/` into the installed version; a version cannot have this name.
 pub const HOME: &str = "home";
-/// What boy 0.8.2 and older called that link.
-pub const OLD_LIVE: &str = "live";
 
 /// A version from the command line becomes part of a URL and a folder name.
 pub fn check_version(version: &str) -> Result<()> {
@@ -256,7 +253,7 @@ pub fn check_version(version: &str) -> Result<()> {
         && version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b));
-    if !plain || version == HOME || version == OLD_LIVE {
+    if !plain || version == HOME {
         bail!("`{version}` is not a valid version");
     }
     Ok(())
@@ -765,9 +762,6 @@ mod tests {
         .unwrap();
         let init = def.init.unwrap();
         assert_eq!(init.envs["JAVA_HOME"], "{home}");
-        // The names of 0.8.2 and older are still read.
-        let old = with_init("live = \"in/Home\"\nenvs = { A = \"{live}\" }").unwrap();
-        assert_eq!(old.init.unwrap().home.as_deref(), Some("in/Home"));
         assert_eq!(init.eval.as_deref(), Some("x init {shell} --cmd=cd"));
         // The other command and `{shell}` inside a word, as fzf needs.
         with_init("eval = \"xx --{shell}\"").unwrap();
@@ -782,7 +776,6 @@ mod tests {
             ("home = \"/usr\"", "`home`"),
             ("home = \"\"", "`home`"),
             ("home = \"{home}\"", "`home`"),
-            ("live = \"../x\"", "`home`"),
             ("envs = { PATH = \"{home}\" }", "`PATH`"),
             ("envs = { \"A B\" = \"x\" }", "`A B`"),
             ("envs = { 1A = \"x\" }", "`1A`"),

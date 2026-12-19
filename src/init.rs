@@ -63,7 +63,7 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
                 for (var, value) in &init.envs {
                     envs.push_str(&format!(
                         "export {var}=\"{}\"\n",
-                        value.replace("{home}", &link).replace("{live}", &link)
+                        value.replace("{home}", &link)
                     ));
                 }
             }
