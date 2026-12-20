@@ -161,6 +161,25 @@ fn copy_with(tool: Tool, dmg: &Path, app: &str, mount: &Path, dest: &Path) -> Re
     copied.with_context(|| format!("cannot copy `{app}` out of the .dmg"))
 }
 
+/// Mount the `.dmg` read-only on `mount`, call `look` with the path of `app` inside it,
+/// and unmount it again whatever happens.
+pub fn with_app<T>(
+    dmg: &Path,
+    app: &str,
+    mount: &Path,
+    look: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    if app.contains('/') || app.starts_with('.') || !app.ends_with(".app") {
+        bail!("`{app}` is not an app name such as `Zed.app` (check `path`)");
+    }
+    let image = Image::attach(dmg, mount, Tool::pick(dmg, mount))?;
+    let source = image.mount.join(app);
+    if !std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir()) {
+        bail!("there is no `{app}` in the .dmg (check `path`)");
+    }
+    look(&source)
+}
+
 /// Check every link below `dir`, a folder of the app at `root`.
 fn check_links(root: &Path, dir: &Path) -> Result<()> {
     let entries =
@@ -742,6 +761,24 @@ pub mod tests {
                 assert_unmounted(&mount, &dmg);
             }
         }
+    }
+
+    #[test]
+    fn looks_into_an_app_in_a_dmg_and_unmounts_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = image(dir.path(), app);
+        let mount = dir.path().join("mount");
+        let seen = with_app(&dmg, "Test.app", &mount, |at| {
+            Ok(at.join("Contents/MacOS/test").is_file())
+        })
+        .unwrap();
+        assert!(seen);
+        assert_unmounted(&mount, &dmg);
+        assert!(with_app(&dmg, "Other.app", &mount, |_| Ok(())).is_err());
+        assert_unmounted(&mount, &dmg);
+        let err = with_app(&dmg, "Test.app", &mount, |_| -> Result<()> { bail!("odd") });
+        assert_eq!(err.unwrap_err().to_string(), "odd");
+        assert_unmounted(&mount, &dmg);
     }
 
     #[test]

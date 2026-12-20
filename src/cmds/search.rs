@@ -93,7 +93,7 @@ fn render(found: &[&Def], lock: &Lock) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lock::Entry;
+    use crate::lock::{Entry, Place};
 
     fn def(name: &str, info: &str, bins: &[&str]) -> Def {
         Def::parse(&format!(
@@ -125,11 +125,10 @@ mod tests {
             "jq".into(),
             Entry {
                 version: "1.8.2".into(),
-                pinned: false,
+                keep: false,
                 file: String::new(),
                 bins: vec![],
-                kind: None,
-                path: None,
+                place: Place::Pkgs,
             },
         );
         assert_eq!(

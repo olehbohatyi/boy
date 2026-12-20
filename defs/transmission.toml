@@ -1,0 +1,26 @@
+name = "transmission"
+info = "Fast, easy and free BitTorrent client"
+from = "github"
+repo = "transmission/transmission"
+tags = "{version}"
+kind = "app"
+bins = [{ transmission = "Contents/MacOS/Transmission" }]
+
+# What Transmission leaves under the home: torrents and resume data, caches,
+# preferences, web storage and the Quick Look extension's container.
+[data]
+dirs = [
+  "~/Library/Application Support/Transmission",
+  "~/Library/Caches/org.m0k.transmission",
+  "~/Library/HTTPStorages/org.m0k.transmission",
+  "~/Library/WebKit/org.m0k.transmission",
+  "~/Library/Preferences/org.m0k.transmission.plist",
+  "~/Library/Saved Application State/org.m0k.transmission.savedState",
+  "~/Library/Application Scripts/org.m0k.transmission.QuickLookExtension",
+  "~/Library/Containers/org.m0k.transmission.QuickLookExtension",
+]
+
+# One universal image for both platforms; the release has no checksum file.
+[plat]
+macos-x86_64  = { file = "Transmission-{version}.dmg", path = "Transmission.app" }
+macos-aarch64 = { file = "Transmission-{version}.dmg", path = "Transmission.app" }

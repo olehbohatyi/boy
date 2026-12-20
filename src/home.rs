@@ -59,6 +59,34 @@ impl Home {
         }
         Ok(())
     }
+
+    /// Remove the links in `bins/` that point into `dir` (as they were made: relative
+    /// to `bins/`, or absolute for an app), except the commands in `keep`.
+    pub fn unlink_into(&self, dir: &Path, keep: &[String]) {
+        let Ok(links) = std::fs::read_dir(self.bins()) else {
+            return;
+        };
+        for link in links.flatten() {
+            let kept = keep.iter().any(|k| link.file_name() == k.as_str());
+            if !kept && std::fs::read_link(link.path()).is_ok_and(|t| t.starts_with(dir)) {
+                let _ = std::fs::remove_file(link.path());
+            }
+        }
+    }
+
+    /// Delete one version of a program and any links still pointing into it.
+    /// It is no longer in use, so failures only warn.
+    pub fn drop_version(&self, name: &str, version: &str) {
+        self.unlink_into(&Path::new("..").join("pkgs").join(name).join(version), &[]);
+        discard(&self.pkgs().join(name).join(version));
+    }
+}
+
+/// Delete a folder nothing needs any more; a failure only leaves clutter, so it warns.
+pub fn discard(dir: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        eprintln!("warning: cannot delete {}: {e}", dir.display());
+    }
 }
 
 /// Find the home from where the boy binary lives:
@@ -99,5 +127,50 @@ mod tests {
     #[test]
     fn a_dev_build_is_not_a_home() {
         assert_eq!(root_from_exe(Path::new("/src/boy/target/debug/boy")), None);
+    }
+
+    #[test]
+    fn dropping_a_version_removes_only_its_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        std::fs::create_dir_all(home.pkgs().join("rga").join("1.0")).unwrap();
+        let link =
+            |to: &str, name: &str| std::os::unix::fs::symlink(to, home.bins().join(name)).unwrap();
+        link("../pkgs/rga/1.0/rga-old", "rga-old");
+        link("../pkgs/rga/2.0/rga", "rga");
+        link("../pkgs/rga/1.0.1/x", "x"); // a version whose name starts like 1.0
+
+        home.drop_version("rga", "1.0");
+
+        assert!(!home.pkgs().join("rga").join("1.0").exists());
+        assert!(std::fs::symlink_metadata(home.bins().join("rga-old")).is_err());
+        assert!(std::fs::symlink_metadata(home.bins().join("rga")).is_ok());
+        assert!(std::fs::symlink_metadata(home.bins().join("x")).is_ok());
+    }
+
+    #[test]
+    fn unlinking_an_app_keeps_the_commands_its_new_version_still_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        let link =
+            |to: &str, name: &str| std::os::unix::fs::symlink(to, home.bins().join(name)).unwrap();
+        // The new version of the app is in the same place as the old one.
+        link("/Applications/Zed.app/Contents/MacOS/cli", "zed");
+        link("/Applications/Zed.app/Contents/MacOS/old", "zed-old");
+        link("/Applications/Zeditor.app/Contents/MacOS/cli", "other");
+        link("../pkgs/jq/1.8.2/jq", "jq");
+
+        home.unlink_into(Path::new("/Applications/Zed.app"), &["zed".to_string()]);
+
+        let there = |name: &str| std::fs::symlink_metadata(home.bins().join(name)).is_ok();
+        assert!(there("zed"), "the new version still has it");
+        assert!(!there("zed-old"), "the new version dropped it");
+        assert!(
+            there("other"),
+            "another app whose name only starts the same"
+        );
+        assert!(there("jq"), "not inside the app");
     }
 }

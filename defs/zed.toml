@@ -3,8 +3,6 @@ info = "High-performance code editor"
 from = "github"
 repo = "zed-industries/zed"
 kind = "app"
-# Zed updates itself.
-skip = true
 bins = [{ zed = "Contents/MacOS/cli" }]
 
 # What Zed leaves under the home: settings, extensions and databases, caches, logs,

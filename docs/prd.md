@@ -55,7 +55,25 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - Next to the version folders, `pkgs/<name>/home` is a relative symlink into the installed one (section 6.4). `home` is therefore not accepted as a version.
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
-- `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied.
+- `lock.toml` records each package in a table of its own name: version, `keep` (whether boy keeps this version, section 8), the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over:
+
+  ```toml
+  [jq]
+  version = "1.7.1"
+  keep = true
+  file = "jq-macos-amd64"
+  bins = ["jq"]
+
+  [zed]
+  version = "1.33.0"
+  keep = false
+  file = "Zed-x86_64.dmg"
+  bins = ["zed"]
+  kind = "app"
+  path = "/Applications/Zed.app"
+  ```
+
+  boy 0.8.6 and older wrote `[pkgs.<name>]` tables and `pinned` instead of `keep`. boy still reads that form, and the next insert, update or remove writes the file in the form above. A boy older than 0.8.7 does not read the new form: it sees nothing installed.
 - The one place outside the boy folder boy ever writes is `/Applications`, and only for `kind = "app"`. Besides that app, boy removes only the traces a definition lists in `[data]` (section 6.6), only when the user says yes, and moves them to `~/.Trash`, which is the other place outside the boy folder it writes to.
 
 ## 6. Registry
@@ -82,7 +100,6 @@ All keys have four letters.
 | `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
 | `sums` | no | Name of the checksum file in the release, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
 | `site` | no | `github` only. An `https://` address the release files and checksum files are downloaded from instead of the GitHub release; the version still comes from GitHub. May contain `{version}` and no other placeholder. |
-| `skip` | no | `true` when `boy u` must leave the program alone, usually because it updates itself (for example Zed or VS Code). Default `false`. |
 | `[data]` | no | Folders and files the program leaves under the user's home (settings, caches, logs); `boy r` can remove them too (section 6.6). |
 | `[plat]` | yes | One entry per supported platform: `file` is the release file name, `path` is the executable inside the archive (or the name to save a bare binary as); for `app` it is the name of the `.app` inside the file. |
 
@@ -231,7 +248,6 @@ info = "High-performance code editor"
 from = "github"
 repo = "zed-industries/zed"
 kind = "app"
-skip = true
 bins = [{ zed = "Contents/MacOS/cli" }]
 
 [plat]
@@ -241,12 +257,31 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 
 - **Insert:** boy downloads the `.dmg` into `temp/` and checks it as for any program. It mounts the image read-only and hidden on a folder inside `temp/`, copies the `.app` to `/Applications` with `ditto`, which keeps the signature, links and attributes, and unmounts the image. The image is unmounted on every path, also after an error. The copy first gets a hidden temporary name in `/Applications` and is renamed in one step, so `/Applications` never holds a half copy.
 - **Mount tool:** macOS 27 deprecates `hdiutil` in favour of `diskutil image`. boy mounts with `diskutil image attach -readOnly -nobrowse -mountPoint` and ejects the whole image with `diskutil eject` (if that fails, `diskutil unmountDisk force`, then `eject`). A macOS that does not know `diskutil image` (boy's Intel build runs from 10.12) gets the old way: `hdiutil attach -nobrowse -readonly -noautoopen -mountpoint`, `hdiutil detach` (then `-force`). boy asks `diskutil image attach -help` once to choose. `diskutil image` reads paths as URLs: on macOS 13 a space, `%`, `#`, `?`, `[` or a non-ASCII letter in the path of the image or the mount folder makes it fail or open another path, so for such a boy home boy mounts with `hdiutil` too. Neither tool may wait for an answer: an image with a license agreement fails, it does not hang (not yet tried with `diskutil image`; no image at hand has one). Tried on macOS 13.7.8 with four official images, none with a license agreement: Signal, VS Code (UDBZ), Warp (APFS, which adds a second disk) and WhatsApp. Both tools mount each one and leave nothing attached, except that `hdiutil` asks whether to open WhatsApp while the file has the quarantine flag and, with no terminal, cancels at once; without the flag, as boy downloads, it opens. `diskutil image` does not ask.
-- **Not mine, not touched:** if `/Applications/<name>.app` already exists and `lock.toml` has no record of it, boy stops and says to remove or move it. boy never replaces an app it did not put there.
+- **Installed version:** an app may update itself, so `lock.toml` is not the last word on its version. boy reads the version of the installed app from its `Contents/Info.plist` (`CFBundleShortVersionString`) and compares it with the release versions it takes from the tags (for example Zed `1.33.0` and tag `v1.33.0`). Whether the two have the same form is checked in review, like the rest of the definition. If the installed version cannot be read or compared, boy says so and changes nothing; it does not guess.
+- **Taking over:** if `/Applications/<App>.app` already exists and `lock.toml` has no record of it, `boy i <name>` may take it over instead of stopping:
+  - boy refuses an app another manager owns: one from the App Store (`Contents/_MASReceipt`) or from Homebrew (a `Caskroom/<name>` folder under the Homebrew prefix, `/usr/local` or `/opt/homebrew`). It says which manager owns it and changes nothing.
+  - boy downloads the latest release and checks it as on insert, then compares the installed app with the one in the release: the same bundle identifier (`CFBundleIdentifier`), a valid signature (`codesign --verify`) and the same Team ID in it. If any of these differ, boy stops, names what differs, and changes nothing.
+  - boy asks `take over /Applications/<App>.app <version>? [y/N]`. The default is no; without a terminal boy does not ask and stops as before.
+  - With yes: if the installed version is older than the release, boy replaces the app as on update (it asks to quit the app first). If it is the same or newer, boy leaves the app as it is, even while it runs, and records the installed version. With a version asked for by name, `boy i <name>@<version>`, boy replaces any other version, a newer one too, since that version was asked for; the question says so. Either way the app's own data under the home is not touched.
+  - Only a real app folder is taken over: a link in `/Applications`, such as one into a Homebrew Caskroom, is refused like an app of another manager.
+  - If the replace fails after the yes (download, check, copy or quit), the old app stays at its path untouched and `lock.toml` is left as it was, with no record of the app: taking over is recorded only when it is done. The next `boy i <name>` starts again from the question.
+  - Without yes, or when the app cannot be taken over, boy stops and says to remove or move the app. boy never replaces an app it neither put there nor took over.
 - **Found by macOS:** because the app is in `/Applications`, Spotlight and Launchpad find it. boy downloads without the quarantine flag, so macOS does not ask to confirm the first start.
 - **Record:** `lock.toml` gets the version, the release file, `kind = "app"` and the full path of the `.app`.
 - **Remove:** `boy r <name>` deletes the `.app` at the recorded path and the record, and removes the links. It deletes nothing else: the path must be directly inside `/Applications` and end in `.app`, or boy refuses.
 - **Commands:** each pair in `bins` maps a command name to a file inside the app (section 6.2). boy makes `bins/<name>` a symlink to `/Applications/<App>.app/<file>`. This is the one **absolute** symlink boy makes, because the app is outside the boy folder. It does not break when the boy folder moves.
-- **Updates:** with `skip = true`, `boy u` and `boy u <name>` skip the app and say so. Without it, boy replaces the app in the same way as on insert, but not while the app is running: it asks to quit it first. `boy i <name>@<version>` works as for any program.
+- **Updates:** boy and the app's own updater may both update an app; boy reads the installed version first and acts on it:
+  - **The app updated itself** (installed newer than `lock.toml`): boy only corrects the record and says so, `zed 1.30.0 -> 1.33.0 (updated itself)`. Nothing is downloaded.
+  - **A newer release** (newer than the installed version, for example after the app was not opened for a while): boy replaces the app in the same way as on insert, but not while it is running: it asks to quit it first.
+  - **The same version:** nothing to do.
+  - **The app is gone** from its recorded path: boy says so and points to `boy i <name>` or `boy r <name>`; it does not install it again on its own.
+  - A kept app (`boy i <name>@<version>`, `keep = true`) is left alone by `boy u`, as any kept program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
+- **No `skip`:** the key `skip` is gone; it was for apps that update themselves, and boy now handles them as above. This section is ahead of the code: everything above comes in boy 0.8.6. Order of the change:
+  1. boy 0.8.6: the code for this section; it still accepts `skip` in a definition and ignores it. Released.
+  2. The definitions drop `skip` (`zed`, `transmission`).
+  3. A later boy rejects `skip` like any unknown key.
+
+  boy 0.8.5 and older keep honouring `skip` until `boy u boy` has run.
 - **Not in v1:** `.pkg` installers, the App Store, and apps outside `/Applications`.
 
 ### 6.6 Traces of a program
@@ -300,7 +335,7 @@ Because none of this goes through the API, there is no rate limit to worry about
 For Oracle JDK, which is not published on GitHub. It needs no account and no token. `repo` is a Java major version, and `tags` is `{version}`.
 
 - **Latest version:** `https://java.oraclecloud.com/javaVersions` lists each major version with its latest release. boy takes the entry for `repo`.
-- **Download:** `https://download.oracle.com/java/<repo>/archive/<file>`. A pinned version exists if its file does.
+- **Download:** `https://download.oracle.com/java/<repo>/archive/<file>`. A version asked for by name exists if its file does.
 - **Checksum:** as for `github`; Oracle publishes a bare hash beside each file, so `sums = "{file}.sha256"`.
 
 A new major version is a change to `repo` in the definition.
@@ -311,7 +346,7 @@ For Python from python-build-standalone (`astral-sh/python-build-standalone`), w
 
 - **Version:** boy's version is `<python>+<tag>`, for example `3.15.2+20261201`. It is a valid version for `boy i python@3.15.2+20261201` and appears in `boy l`.
 - **Latest version:** the tag comes from the `releases/latest` redirect, as for `github`. boy then downloads the release's `SHA256SUMS`, which lists every file, and finds the files that match the platform's `file` template (with `{version}` in place of the Python version and the tag). The highest patch of the series wins; pre-releases such as `3.16.0a2` are skipped.
-- **Download:** `https://github.com/astral-sh/python-build-standalone/releases/download/<tag>/<file>`. A pinned version exists if its file does.
+- **Download:** `https://github.com/astral-sh/python-build-standalone/releases/download/<tag>/<file>`. A version asked for by name exists if its file does.
 - **Checksum:** `sums = "SHA256SUMS"`.
 
 Each new date is a new version, even when the Python patch is the same. A virtual environment keeps the path of the interpreter it was made with, so it breaks when `boy u` removes that version; use `python3 -m venv` again, or a tool that manages its own interpreters.
@@ -327,18 +362,18 @@ The help and the README name each command with a six-letter word, on purpose: `i
 | Command | Behavior |
 |---|---|
 | `boy i <name>` | Install the latest version and record it in `lock.toml`. |
-| `boy i <name>@<version>` | Install that exact version and mark it as pinned. If another version is installed, switch to this one and delete the old one (this is the rollback). |
+| `boy i <name>@<version>` | Install that exact version and keep it (`keep = true`). If another version is installed, switch to this one and delete the old one (this is the rollback). |
 | `boy r <name>` | Remove the package folder and its symlinks, and drop it from `lock.toml`. For an app, also delete its `.app` from `/Applications`. If the definition has `[data]`, then ask whether to move its traces to the Trash too (section 6.6). |
-| `boy l` | List installed packages with their versions, marking pinned ones. |
+| `boy l` | List installed packages with their versions, marking kept ones. |
 | `boy s [query]` | Search the local registry copy by name, description and commands, ignoring case; without a query, list every program. No network, except that the very first search fetches the registry. |
-| `boy u` | Refresh the registry, update every package that is not pinned and has no `skip = true`, then clean up. |
-| `boy u <name>` | Update one package. This also unpins it. |
+| `boy u` | Refresh the registry, update every package that is not kept, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
+| `boy u <name>` | Update one package. This also clears its `keep`. |
 
-`boy l` prints one line per package, sorted by name, in aligned columns; pinned packages are marked. With nothing installed it prints `nothing inserted`.
+`boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`. With nothing installed it prints `nothing inserted`.
 
 ```
 hyperfine  2.0.0
-jq         1.7.1   pinned
+jq         1.7.1   keep
 just       1.59.0
 ```
 

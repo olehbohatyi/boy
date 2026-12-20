@@ -1,6 +1,7 @@
 //! `boy i <name>`: insert a program.
 
-use std::path::{Component, Path, PathBuf};
+use std::io::{BufRead, IsTerminal};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
@@ -10,18 +11,28 @@ use crate::from::Source;
 use crate::home::Home;
 use crate::http;
 use crate::init;
-use crate::lock::{Entry, Lock};
+use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
-use crate::sums;
 use crate::sync;
+use crate::talk;
 
 /// Install the latest release of `name`, or with `pin` that exact version, pinned.
 pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
-    insert_into(home, name, pin, Path::new(apps::FOLDER))
+    let mut stdin = std::io::stdin().lock();
+    let tty = std::io::stdin().is_terminal();
+    let answers: Option<&mut dyn BufRead> = if tty { Some(&mut stdin) } else { None };
+    insert_into(home, name, pin, Path::new(apps::FOLDER), answers)
 }
 
-/// `insert` with the folder apps go to.
-fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Result<()> {
+/// `insert` with the folder apps go to, and where answers come from: `None` when
+/// there is no terminal to ask on.
+fn insert_into(
+    home: &Home,
+    name: &str,
+    pin: Option<&str>,
+    folder: &Path,
+    answers: Option<&mut dyn BufRead>,
+) -> Result<()> {
     if let Some(version) = pin {
         defs::check_version(version)?;
     }
@@ -45,12 +56,12 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
     if let Some(entry) = lock.pkgs.get_mut(name) {
         match pin {
             Some(version) if version == entry.version => {
-                if entry.pinned {
-                    println!("{name} {version} is already inserted and pinned");
+                if entry.keep {
+                    println!("{name} {version} is already inserted and kept");
                 } else {
-                    entry.pinned = true;
+                    entry.keep = true;
                     lock.save(&home.lock())?;
-                    println!("pinned {name} {version}");
+                    println!("keeping {name} {version}");
                 }
                 return Ok(());
             }
@@ -64,8 +75,13 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
 
     match &previous {
         Some(old) => check_same_kind(name, old, &def)?,
-        // Fail early, before the download.
-        None if def.kind == Kind::App => apps::check_free(folder, &plat.path)?,
+        // An app put there by hand may be taken over (PRD section 6.5).
+        None if def.kind == Kind::App => {
+            let path = folder.join(&plat.path);
+            if std::fs::symlink_metadata(&path).is_ok() {
+                return take_over(home, &def, pin, &path, folder, answers);
+            }
+        }
         None => {}
     }
 
@@ -74,27 +90,23 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
         None => source.latest(&def)?,
     };
 
-    match def.kind {
-        Kind::Cli => put_version(home, &def, &tag, &version, pin.is_some())?,
-        Kind::App => put_app(
-            home,
-            &def,
-            &tag,
-            &version,
-            pin.is_some(),
-            previous.as_ref(),
-            folder,
-        )?,
-    }
+    put(
+        home,
+        &def,
+        &tag,
+        &version,
+        pin.is_some(),
+        previous.as_ref(),
+        folder,
+    )?;
 
-    let pinned = if pin.is_some() { " (pinned)" } else { "" };
+    let pinned = if pin.is_some() { " (keep)" } else { "" };
     let note = def.init.as_ref().and_then(|init| init.note.clone());
     match previous {
         Some(old) => {
             // An app was replaced in place; only a program leaves a folder behind.
             if def.kind == Kind::Cli {
-                let commands: Vec<String> = def.commands().cloned().collect();
-                drop_old_version(home, name, &old, &commands);
+                home.drop_version(name, &old.version);
             }
             println!("switched {name} {} -> {version}{pinned}", old.version);
         }
@@ -106,9 +118,26 @@ fn insert_into(home: &Home, name: &str, pin: Option<&str>, folder: &Path) -> Res
     Ok(())
 }
 
+/// Put one version in place, a program or an app. `old` is the record of the
+/// installed version, which an app replaces in `folder`.
+pub fn put(
+    home: &Home,
+    def: &Def,
+    tag: &str,
+    version: &str,
+    pinned: bool,
+    old: Option<&Entry>,
+    folder: &Path,
+) -> Result<()> {
+    match def.kind {
+        Kind::Cli => put_version(home, def, tag, version, pinned),
+        Kind::App => put_app(home, def, tag, version, pinned, old, folder),
+    }
+}
+
 /// Download, verify and unpack one version into `pkgs/<name>/<version>/`, point the
 /// links at it and record it in the lock. Other versions in `pkgs/<name>/` stay.
-pub fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -> Result<()> {
+fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -> Result<()> {
     let name = def.name.as_str();
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
@@ -178,8 +207,7 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
     let link_to = inside.map(|inside| home_target(version, &inside));
     let home_link = home.pkgs().join(name).join(defs::HOME);
 
-    let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let mut home_was: Option<Option<PathBuf>> = None;
+    let mut links = Links::default();
     let mut init_was: Option<init::Pending> = None;
     let run = || -> Result<()> {
         let mut linked = Vec::new();
@@ -188,24 +216,24 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
                 continue;
             }
             let target = ours.join(version).join(rel);
-            let at = home.bins().join(&bin);
-            let before = std::fs::read_link(&at).ok();
-            link(&target, &at)?;
-            made.push((at, before));
+            links.set(&target, &home.bins().join(&bin))?;
             linked.push(bin);
         }
-        home_was = Some(set_home(&home_link, link_to.as_deref())?);
+        match &link_to {
+            Some(target) => links.set(target, &home_link)?,
+            // A program that no longer has `[init]` loses the link.
+            None => links.remove(&home_link)?,
+        }
 
         let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(
             name.to_string(),
             Entry {
                 version: version.to_string(),
-                pinned,
+                keep: pinned,
                 file,
                 bins: linked,
-                kind: None,
-                path: None,
+                place: Place::Pkgs,
             },
         );
         let pending = init::prepare(home, &lock)?;
@@ -224,26 +252,13 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
             if let Some(pending) = &init_was {
                 pending.restore();
             }
-            if let Some(before) = &home_was {
-                let _ = set_home(&home_link, before.as_deref());
-            }
-            undo_links(&made);
+            links.undo();
             if !replaced {
                 let _ = std::fs::remove_dir_all(&pkg_dir);
             }
         }
     }
     result
-}
-
-/// Put links back as they were: where they pointed before, or gone.
-fn undo_links(made: &[(PathBuf, Option<PathBuf>)]) {
-    for (at, before) in made {
-        let _ = match before {
-            Some(target) => link(target, at),
-            None => std::fs::remove_file(at).map_err(Into::into),
-        };
-    }
 }
 
 /// Where `pkgs/<name>/home` points inside the version folder: the `home` of `[init]`
@@ -286,7 +301,7 @@ pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
         eprintln!("warning: {e:#}; insert `{}` again", def.name);
         return Ok(());
     }
-    set_home(&at, Some(&home_target(version, &inside))).map(|_| ())
+    link(&home_target(version, &inside), &at)
 }
 
 /// The folder `home` points to must be in the release, not just named in the definition.
@@ -311,31 +326,177 @@ fn check_home(stage: &Path, inside: Option<&Path>, file: &str) -> Result<()> {
     Ok(())
 }
 
-/// Point the link `at` to `target` (relative to its folder), or remove it with `None`.
-/// Returns where it pointed before, to put it back.
-fn set_home(at: &Path, target: Option<&Path>) -> Result<Option<PathBuf>> {
-    let before = std::fs::read_link(at).ok();
-    match target {
-        Some(target) => link(target, at)?,
-        None if before.is_some() => {
-            std::fs::remove_file(at).with_context(|| format!("cannot remove {}", at.display()))?
-        }
-        None => {}
-    }
-    Ok(before)
-}
-
 /// A definition that turned from a program into an app, or back, cannot be switched to.
 pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
-    if (old.kind == Some(Kind::App)) != (def.kind == Kind::App) {
+    if old.app().is_some() != (def.kind == Kind::App) {
         bail!("`{name}` changed its `kind`; run `boy r {name}`, then `boy i {name}`");
     }
     Ok(())
 }
 
+/// Take over the app at `path`, which boy did not put there: only one installed by
+/// hand, with the bundle identifier and Team ID of the release's app, and only after
+/// a yes. An older app is replaced by the release; one of the same or a newer version
+/// is recorded as it is and not touched. On any error, or without a yes, `folder` and
+/// the lock are left as they were.
+fn take_over(
+    home: &Home,
+    def: &Def,
+    pin: Option<&str>,
+    path: &Path,
+    folder: &Path,
+    answers: Option<&mut dyn BufRead>,
+) -> Result<()> {
+    let name = def.name.as_str();
+    let not_mine = || {
+        format!(
+            "{} already exists and boy did not put it there; remove or move it, then run this again",
+            path.display()
+        )
+    };
+    // Only a real app folder: a link, such as one into a Homebrew Caskroom, is not
+    // an app put there by hand, and `boy r` could not remove it later.
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        bail!("{}", not_mine());
+    }
+    let rooms: Vec<&Path> = apps::CASKROOMS.iter().map(Path::new).collect();
+    if let Some(owner) = apps::owner(path, &rooms) {
+        bail!(
+            "{} belongs to {owner}; boy leaves it there (remove it with {owner} first to insert it with boy)",
+            path.display()
+        );
+    }
+    // Without a terminal there is no one to say yes: stop before any network.
+    let Some(answers) = answers else {
+        bail!("{}", not_mine());
+    };
+    let mine =
+        apps::Bundle::read(path).with_context(|| format!("cannot take over; {}", not_mine()))?;
+    let plat = def.current_plat()?;
+    let files: Vec<PathBuf> = def
+        .files(Path::new(""))
+        .into_iter()
+        .map(|(_, f)| f)
+        .collect();
+    if let Some(missing) = files.iter().find(|f| !path.join(f).is_file()) {
+        bail!(
+            "`{}` is not in {} (check `bins`); {}",
+            missing.display(),
+            path.display(),
+            not_mine()
+        );
+    }
+
+    let source = Source::of(def)?;
+    let (tag, version) = match pin {
+        Some(version) => source.pinned(def, version, &defs::expand(&plat.file, version))?,
+        None => source.latest(def)?,
+    };
+    let file = defs::expand(&plat.file, &version);
+    let part = fetch(home, def, source, &tag, &version, &file)?;
+    let mount = home.temp().join(format!("{name}-{version}.mount"));
+    let decided = pack::with_app(&part, &plat.path, &mount, apps::Bundle::read)
+        .and_then(|theirs| plan_take_over(&mine, &theirs, &version, pin.is_some()));
+    let replace = match decided {
+        Ok(replace) => replace,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.context(not_mine()));
+        }
+    };
+
+    let question = if replace {
+        format!(
+            "take over {} {} and replace it with {version}? [y/N] ",
+            path.display(),
+            mine.version
+        )
+    } else {
+        format!("take over {} {}? [y/N] ", path.display(), mine.version)
+    };
+    // A running app cannot be replaced: say so before asking.
+    if replace && let Err(e) = apps::check_not_running(path) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    let mut answers = answers;
+    if !talk::ask(&question, false, &mut answers) {
+        let _ = std::fs::remove_file(&part);
+        bail!("{}", not_mine());
+    }
+
+    let pinned = pin.is_some();
+    let done = if replace {
+        place_app(
+            home,
+            def,
+            &version,
+            pinned,
+            &part,
+            &file,
+            Some(path),
+            folder,
+        )
+    } else {
+        let entry = Entry {
+            version: mine.version.clone(),
+            keep: pinned,
+            file: defs::expand(&plat.file, &mine.version),
+            bins: def.commands().cloned().collect(),
+            place: Place::App(path.to_path_buf()),
+        };
+        record_app(home, def, path, None, entry)
+    };
+    let _ = std::fs::remove_file(&part);
+    done?;
+    let pinned = if pinned { " (keep)" } else { "" };
+    if replace {
+        println!("took over {name} {} -> {version}{pinned}", mine.version);
+    } else {
+        println!("took over {name} {}{pinned}", mine.version);
+    }
+    Ok(())
+}
+
+/// Whether taking over replaces the installed app (`mine`) with the release's
+/// (`theirs`, of `version`): only for the same app from the same developer. Without a
+/// pin, an older app is replaced, and the same or a newer one stays; with a pin, any
+/// other version is.
+fn plan_take_over(
+    mine: &apps::Bundle,
+    theirs: &apps::Bundle,
+    version: &str,
+    pinned: bool,
+) -> Result<bool> {
+    if mine.id != theirs.id {
+        bail!(
+            "the installed app is `{}`, the release has `{}`",
+            mine.id,
+            theirs.id
+        );
+    }
+    if mine.team != theirs.team {
+        bail!(
+            "the installed app is signed by team `{}`, the release by `{}`",
+            mine.team,
+            theirs.team
+        );
+    }
+    if pinned {
+        return Ok(mine.version != version);
+    }
+    match defs::compare_versions(version, &mine.version) {
+        Some(order) => Ok(order == std::cmp::Ordering::Greater),
+        None => bail!(
+            "cannot compare the installed version `{}` with the release `{version}`",
+            mine.version
+        ),
+    }
+}
+
 /// Download and verify an app's `.dmg`, copy the app into `folder` and record it.
 /// `old` is the record of the version it replaces.
-pub fn put_app(
+fn put_app(
     home: &Home,
     def: &Def,
     tag: &str,
@@ -344,11 +505,10 @@ pub fn put_app(
     old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
-    let name = def.name.as_str();
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
     let file = defs::expand(&plat.file, version);
-    let old_path = old.and_then(|e| e.path.as_deref()).map(Path::new);
+    let old_path = old.and_then(Entry::app);
     // Fail early, before the download.
     if let Some(path) = old_path
         && apps::check_removable(folder, path)?
@@ -357,6 +517,31 @@ pub fn put_app(
     }
 
     let part = fetch(home, def, source, tag, version, &file)?;
+    let placed = place_app(home, def, version, pinned, &part, &file, old_path, folder);
+    let _ = std::fs::remove_file(&part);
+    placed?;
+    if let Some(old) = old {
+        let commands: Vec<String> = def.commands().cloned().collect();
+        drop_old_links(home, old, &commands);
+    }
+    Ok(())
+}
+
+/// Copy the app out of the downloaded `.dmg` at `part` into `folder`, replacing the
+/// app at `old_path`, and record it.
+#[allow(clippy::too_many_arguments)]
+fn place_app(
+    home: &Home,
+    def: &Def,
+    version: &str,
+    pinned: bool,
+    part: &Path,
+    file: &str,
+    old_path: Option<&Path>,
+    folder: &Path,
+) -> Result<()> {
+    let name = def.name.as_str();
+    let plat = def.current_plat()?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
     // An app has pairs only, so the files do not depend on `path`.
     let files: Vec<String> = def
@@ -365,32 +550,16 @@ pub fn put_app(
         .map(|(_, file)| file.to_string_lossy().into_owned())
         .collect();
     let needs: Vec<&str> = files.iter().map(String::as_str).collect();
-    let placed = apps::place(
-        &part,
-        &plat.path,
-        &mount,
-        folder,
-        old_path,
-        &needs,
-        |path| {
-            let entry = Entry {
-                version: version.to_string(),
-                pinned,
-                file: file.clone(),
-                bins: def.commands().cloned().collect(),
-                kind: Some(Kind::App),
-                path: Some(path.to_string_lossy().into_owned()),
-            };
-            record_app(home, def, path, old_path, entry)
-        },
-    );
-    let _ = std::fs::remove_file(&part);
-    placed?;
-    if let Some(old) = old {
-        let commands: Vec<String> = def.commands().cloned().collect();
-        drop_old_links(home, old, &commands);
-    }
-    Ok(())
+    apps::place(part, &plat.path, &mount, folder, old_path, &needs, |path| {
+        let entry = Entry {
+            version: version.to_string(),
+            keep: pinned,
+            file: file.to_string(),
+            bins: def.commands().cloned().collect(),
+            place: Place::App(path.to_path_buf()),
+        };
+        record_app(home, def, path, old_path, entry)
+    })
 }
 
 /// Point the app's commands at the files inside the app at `path`, and record it.
@@ -406,17 +575,13 @@ fn record_app(
     // Links into the app, the replaced one too, are this program's.
     let ours: Vec<&Path> = [Some(path), old].into_iter().flatten().collect();
     entry.bins.clear();
-    // Each link made, with what was there before.
-    let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut links = Links::default();
     let run = || {
         for (command, file) in def.files(Path::new("")) {
             if !is_ours_to_link(home, &command, &def.name, &ours) {
                 continue;
             }
-            let at = home.bins().join(&command);
-            let before = std::fs::read_link(&at).ok();
-            link(&path.join(file), &at)?;
-            made.push((at, before));
+            links.set(&path.join(file), &home.bins().join(&command))?;
             entry.bins.push(command);
         }
         let mut lock = Lock::load(&home.lock())?;
@@ -425,7 +590,7 @@ fn record_app(
     };
     let result = run();
     if result.is_err() {
-        undo_links(&made);
+        links.undo();
     }
     result
 }
@@ -455,14 +620,8 @@ fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bo
 
 /// Remove the links into the old app that the new one no longer provides.
 fn drop_old_links(home: &Home, old: &Entry, new: &[String]) {
-    let Some(app) = old.path.as_deref() else {
-        return;
-    };
-    for command in old.bins.iter().filter(|c| !new.contains(c)) {
-        let at = home.bins().join(command);
-        if std::fs::read_link(&at).is_ok_and(|t| t.starts_with(app)) {
-            let _ = std::fs::remove_file(&at);
-        }
+    if let Some(app) = old.app() {
+        home.unlink_into(app, new);
     }
 }
 
@@ -484,22 +643,6 @@ fn fetch(
         return Err(e);
     }
     Ok(part)
-}
-
-/// After switching versions: remove the old version's folder and any of its links
-/// the new version no longer provides. The switch is already done, so failures only warn.
-fn drop_old_version(home: &Home, name: &str, old: &Entry, new_bins: &[String]) {
-    let old_dir = Path::new("..").join("pkgs").join(name).join(&old.version);
-    for bin in old.bins.iter().filter(|b| !new_bins.contains(b)) {
-        let link = home.bins().join(bin);
-        if std::fs::read_link(&link).is_ok_and(|t| t.starts_with(&old_dir)) {
-            let _ = std::fs::remove_file(&link);
-        }
-    }
-    let dir = home.pkgs().join(name).join(&old.version);
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        eprintln!("warning: cannot delete {}: {e}", dir.display());
-    }
 }
 
 /// Put the release into `stage` and check every command is where the definition says.
@@ -557,30 +700,21 @@ fn check_sums(
         );
         return Ok(());
     };
-    let (sums_file, per_file) = sums_name(sums, version, file);
+    let sums_file = sums.name(version, file);
     let sums_path = home.temp().join(format!("{}-{version}.sums", def.name));
     http::download(&source.url(def, tag, &sums_file), &sums_path)?;
     let text = std::fs::read_to_string(&sums_path);
     let _ = std::fs::remove_file(&sums_path);
     let text = text.with_context(|| format!("cannot read `{sums_file}`"))?;
-    let algo = sums::Algo::of(&sums_file, per_file);
-    sums::verify(part, &text, file, per_file, algo)
-}
-
-/// The checksum file's name in the release, and whether it belongs to `file` alone.
-fn sums_name(template: &str, version: &str, file: &str) -> (String, bool) {
-    let name = defs::expand(template, version).replace("{file}", file);
-    (name, template.contains("{file}"))
+    sums.verify(part, &text, file)
 }
 
 /// `path` from a definition must stay inside the package folder.
 fn safe_relative(path: &str) -> Result<PathBuf> {
-    let p = PathBuf::from(path);
-    let ok = !path.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)));
-    if !ok {
+    if !defs::is_inside(path) {
         bail!("`path = \"{path}\"` must be a plain relative path");
     }
-    Ok(p)
+    Ok(PathBuf::from(path))
 }
 
 fn make_executable(path: &Path) -> Result<()> {
@@ -601,6 +735,41 @@ fn link(target: &Path, link: &Path) -> Result<()> {
     std::os::unix::fs::symlink(target, &tmp)
         .with_context(|| format!("cannot create {}", tmp.display()))?;
     std::fs::rename(&tmp, link).with_context(|| format!("cannot create {}", link.display()))
+}
+
+/// Links changed so far, each with where it pointed before, so that a failed step
+/// can put them all back.
+#[derive(Default)]
+pub struct Links(Vec<(PathBuf, Option<PathBuf>)>);
+
+impl Links {
+    /// Point `at` to `target`.
+    pub fn set(&mut self, target: &Path, at: &Path) -> Result<()> {
+        let before = std::fs::read_link(at).ok();
+        link(target, at)?;
+        self.0.push((at.to_path_buf(), before));
+        Ok(())
+    }
+
+    /// Remove the link `at`; nothing happens when there is none.
+    pub fn remove(&mut self, at: &Path) -> Result<()> {
+        let Ok(before) = std::fs::read_link(at) else {
+            return Ok(());
+        };
+        std::fs::remove_file(at).with_context(|| format!("cannot remove {}", at.display()))?;
+        self.0.push((at.to_path_buf(), Some(before)));
+        Ok(())
+    }
+
+    /// Put every link back as it was, the last change first.
+    pub fn undo(&self) {
+        for (at, before) in self.0.iter().rev() {
+            let _ = match before {
+                Some(target) => link(target, at),
+                None => std::fs::remove_file(at).map_err(Into::into),
+            };
+        }
+    }
 }
 
 #[cfg(test)]
@@ -658,18 +827,25 @@ mod tests {
             std::fs::create_dir_all(dir.path().join(v)).unwrap();
         }
 
-        assert_eq!(set_home(&at, Some(Path::new("1.0/in"))).unwrap(), None);
+        let mut links = Links::default();
+        links.set(Path::new("1.0/in"), &at).unwrap();
         assert!(at.is_dir());
-        let before = set_home(&at, Some(Path::new("2.0/in"))).unwrap();
-        assert_eq!(before.as_deref(), Some(Path::new("1.0/in")));
+        links.set(Path::new("2.0/in"), &at).unwrap();
         assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("2.0/in"));
-
-        set_home(&at, before.as_deref()).unwrap();
-        assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("1.0/in"));
         // A program that no longer has `[init]` loses it; without one nothing happens.
-        set_home(&at, None).unwrap();
+        links.remove(&at).unwrap();
         assert!(std::fs::symlink_metadata(&at).is_err());
-        set_home(&at, None).unwrap();
+        links.remove(&at).unwrap();
+
+        // An error puts everything back, the last change first: there was nothing.
+        links.undo();
+        assert!(std::fs::symlink_metadata(&at).is_err());
+        let mut links = Links::default();
+        link(Path::new("1.0/in"), &at).unwrap();
+        links.set(Path::new("2.0/in"), &at).unwrap();
+        links.remove(&at).unwrap();
+        links.undo();
+        assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("1.0/in"));
     }
 
     /// Seven things change when a version goes in: if the last one fails, all are as before.
@@ -691,11 +867,10 @@ mod tests {
             "x".into(),
             Entry {
                 version: "0.9".into(),
-                pinned: false,
+                keep: false,
                 file: "x".into(),
                 bins: vec!["x".into()],
-                kind: None,
-                path: None,
+                place: Place::Pkgs,
             },
         );
         lock.save(&home.lock()).unwrap();
@@ -752,7 +927,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = insert_into(&home, "zed", None, &folder)
+        let err = insert_into(&home, "zed", None, &folder, None)
             .unwrap_err()
             .to_string();
 
@@ -760,6 +935,145 @@ mod tests {
         assert!(folder.join("Zed.app").is_dir());
         assert!(!home.lock().exists());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    /// Refusals that come before any network: the repository does not exist.
+    #[test]
+    fn a_link_an_app_store_app_and_no_terminal_are_refused_before_the_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("home"));
+        home.ensure().unwrap();
+        let folder = dir.path().join("Applications");
+        std::fs::create_dir_all(&folder).unwrap();
+        let plat = defs::platform_key();
+        std::fs::write(
+            home.defs().join("zed.toml"),
+            format!(
+                "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"nobody/zed\"\n\
+                 [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
+            ),
+        )
+        .unwrap();
+        let app = folder.join("Zed.app");
+        let refused = |answer: &[u8]| {
+            let mut answer = answer;
+            let err = insert_into(&home, "zed", None, &folder, Some(&mut answer))
+                .unwrap_err()
+                .to_string();
+            assert!(!home.lock().exists());
+            assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+            err
+        };
+
+        // A link to an app elsewhere, as a Homebrew cask may leave.
+        let elsewhere = dir.path().join("Caskroom/zed/1.0/Zed.app");
+        crate::apps::tests::app_with_version(&elsewhere, "1.0");
+        std::os::unix::fs::symlink(&elsewhere, &app).unwrap();
+        assert!(refused(b"y\n").contains("did not put it there"));
+        std::fs::remove_file(&app).unwrap();
+
+        crate::apps::tests::app_with_version(&app, "1.0");
+        std::fs::write(app.join("Contents/_MASReceipt"), "").unwrap();
+        assert!(refused(b"y\n").contains("belongs to the App Store"));
+        std::fs::remove_file(app.join("Contents/_MASReceipt")).unwrap();
+
+        // Unsigned: not an app boy can tell apart from another.
+        assert!(refused(b"y\n").contains("cannot take over"));
+        assert!(app.join("Contents/Info.plist").is_file());
+    }
+
+    #[test]
+    fn takes_over_only_the_same_app_and_replaces_only_an_older_one() {
+        let bundle = |id: &str, version: &str, team: &str| apps::Bundle {
+            id: id.into(),
+            version: version.into(),
+            team: team.into(),
+        };
+        let theirs = bundle("org.m0k.transmission", "4.1.5", "TEAM");
+        let plan = |mine: &apps::Bundle, version: &str, pinned| {
+            plan_take_over(mine, &theirs, version, pinned)
+        };
+        let same = |v| bundle("org.m0k.transmission", v, "TEAM");
+
+        assert!(
+            plan(&same("4.1.4"), "4.1.5", false).unwrap(),
+            "older: replaced"
+        );
+        assert!(!plan(&same("4.1.5"), "4.1.5", false).unwrap(), "same: kept");
+        assert!(
+            !plan(&same("4.2.0"), "4.1.5", false).unwrap(),
+            "newer: kept"
+        );
+        assert!(
+            plan(&same("4.2.0"), "4.1.5", true).unwrap(),
+            "pinned: that version"
+        );
+        assert!(!plan(&same("4.1.5"), "4.1.5", true).unwrap());
+
+        let err = plan(&bundle("org.other", "4.1.5", "TEAM"), "4.1.5", false).unwrap_err();
+        assert!(err.to_string().contains("org.other"), "{err}");
+        let err = plan(
+            &bundle("org.m0k.transmission", "4.1.5", "ELSE"),
+            "4.1.5",
+            false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("team `ELSE`"), "{err}");
+        let err = plan(&same("4.1.5-beta"), "4.1.5", false).unwrap_err();
+        assert!(err.to_string().contains("cannot compare"), "{err}");
+    }
+
+    /// Hits the network; run with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn takes_over_a_transmission_installed_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Applications");
+        std::fs::create_dir(&folder).unwrap();
+        let app = folder.join("Transmission.app");
+        let lock_of = |home: &Home| {
+            Lock::load(&home.lock())
+                .unwrap()
+                .pkgs
+                .get("transmission")
+                .cloned()
+        };
+        // Put there by another boy home: for these homes it is an app put there by hand.
+        let other = Home::at(dir.path().join("other"));
+        insert_into(&other, "transmission", Some("4.1.4"), &folder, None).unwrap();
+        assert_eq!(apps::version_of(&app).unwrap(), "4.1.4");
+
+        let home = Home::at(dir.path().join("home"));
+        // Without a terminal, or without a yes, nothing changes.
+        let err = insert_into(&home, "transmission", None, &folder, None).unwrap_err();
+        assert!(err.to_string().contains("did not put it there"), "{err}");
+        let mut no: &[u8] = b"n\n";
+        assert!(insert_into(&home, "transmission", None, &folder, Some(&mut no)).is_err());
+        assert_eq!(lock_of(&home), None);
+        assert_eq!(apps::version_of(&app).unwrap(), "4.1.4");
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+
+        // Older than the latest release: replaced.
+        let mut yes: &[u8] = b"y\n";
+        insert_into(&home, "transmission", None, &folder, Some(&mut yes)).unwrap();
+        let entry = lock_of(&home).unwrap();
+        assert_ne!(entry.version, "4.1.4");
+        assert_eq!(apps::version_of(&app).unwrap(), entry.version);
+        assert_eq!(entry.app(), Some(app.as_path()));
+        assert!(!entry.keep);
+
+        // The same version: recorded, the app is not touched.
+        let third = Home::at(dir.path().join("third"));
+        let before = std::fs::metadata(&app).unwrap().modified().unwrap();
+        let mut yes: &[u8] = b"y\n";
+        insert_into(&third, "transmission", None, &folder, Some(&mut yes)).unwrap();
+        assert_eq!(lock_of(&third).unwrap().version, entry.version);
+        assert_eq!(std::fs::metadata(&app).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            std::fs::read_link(third.bins().join("transmission")).unwrap(),
+            app.join("Contents/MacOS/Transmission")
+        );
+        assert_eq!(std::fs::read_dir(third.temp()).unwrap().count(), 0);
     }
 
     #[test]
@@ -778,11 +1092,10 @@ mod tests {
         .unwrap();
         let old = Entry {
             version: "1.0".into(),
-            pinned: false,
+            keep: false,
             file: "Zed.dmg".into(),
             bins: Vec::new(),
-            kind: Some(Kind::App),
-            path: Some(app.to_string_lossy().into_owned()),
+            place: Place::App(app.to_path_buf()),
         };
 
         let err = put_app(&home, &def, "v2.0", "2.0", false, Some(&old), &folder)
@@ -811,11 +1124,10 @@ mod tests {
     fn app_entry(app: &Path, commands: &[&str]) -> Entry {
         Entry {
             version: "1.0".into(),
-            pinned: false,
+            keep: false,
             file: "Zed.dmg".into(),
             bins: commands.iter().map(|c| c.to_string()).collect(),
-            kind: Some(Kind::App),
-            path: Some(app.to_string_lossy().into_owned()),
+            place: Place::App(app.to_path_buf()),
         }
     }
 
@@ -944,34 +1256,6 @@ mod tests {
         assert!(!home.lock().exists());
     }
 
-    #[test]
-    fn sums_name_expands_version_and_file() {
-        let file = "rg-1.0.0.tar.gz";
-        assert_eq!(
-            sums_name("tool_{version}_checksums.txt", "1.0.0", file),
-            ("tool_1.0.0_checksums.txt".to_string(), false)
-        );
-        assert_eq!(
-            sums_name("{file}.sha256", "1.0.0", file),
-            ("rg-1.0.0.tar.gz.sha256".to_string(), true)
-        );
-    }
-
-    #[test]
-    fn a_per_file_sha1_template_checks_with_sha1() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "hello\n").unwrap();
-        let (name, per_file) = sums_name("{file}.sha1", "1.0.0", "tool.sh");
-        let algo = sums::Algo::of(&name, per_file);
-        let hash = "f572d396fae9206628714fb2ce00f72e94f2258f";
-        sums::verify(file.path(), hash, "tool.sh", per_file, algo).unwrap();
-
-        // Without `{file}` the same hash is not accepted.
-        let (name, per_file) = sums_name("all.sha1", "1.0.0", "tool.sh");
-        let algo = sums::Algo::of(&name, per_file);
-        assert!(sums::verify(file.path(), hash, "tool.sh", per_file, algo).is_err());
-    }
-
     /// delta ships Apple Silicon only.
     #[test]
     fn delta_definition_is_apple_silicon_only() {
@@ -1033,13 +1317,13 @@ mod tests {
         let home = Home::at(dir.path());
         insert(&home, "jq", Some("1.7.1")).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["jq"].clone();
-        assert_eq!((entry.version.as_str(), entry.pinned), ("1.7.1", true));
+        assert_eq!((entry.version.as_str(), entry.keep), ("1.7.1", true));
         assert!(home.pkgs().join("jq").join("1.7.1").join("jq").exists());
 
         // Another version switches to it and drops the old one.
         insert(&home, "jq", Some("1.8.2")).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["jq"].clone();
-        assert_eq!((entry.version.as_str(), entry.pinned), ("1.8.2", true));
+        assert_eq!((entry.version.as_str(), entry.keep), ("1.8.2", true));
         assert!(!home.pkgs().join("jq").join("1.7.1").exists());
         assert_eq!(
             std::fs::read_link(home.bins().join("jq")).unwrap(),
@@ -1053,36 +1337,6 @@ mod tests {
             Lock::load(&home.lock()).unwrap().pkgs["jq"].version,
             "1.8.2"
         );
-    }
-
-    #[test]
-    fn dropping_the_old_version_keeps_shared_and_foreign_links() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at(dir.path());
-        home.ensure().unwrap();
-        let old_dir = home.pkgs().join("rga").join("1.0");
-        std::fs::create_dir_all(&old_dir).unwrap();
-        let old_link = |bin: &str| PathBuf::from(format!("../pkgs/rga/1.0/{bin}"));
-        // `rga` moved on to the new version already; `rga-old` only the old one had;
-        // `other` belongs to someone else.
-        link(Path::new("../pkgs/rga/2.0/rga"), &home.bins().join("rga")).unwrap();
-        link(&old_link("rga-old"), &home.bins().join("rga-old")).unwrap();
-        link(Path::new("../pkgs/x/1/other"), &home.bins().join("other")).unwrap();
-        let old = Entry {
-            version: "1.0".into(),
-            pinned: false,
-            file: String::new(),
-            bins: vec!["rga".into(), "rga-old".into(), "other".into()],
-            kind: None,
-            path: None,
-        };
-
-        drop_old_version(&home, "rga", &old, &["rga".into()]);
-
-        assert!(!old_dir.exists());
-        assert!(std::fs::symlink_metadata(home.bins().join("rga")).is_ok());
-        assert!(std::fs::symlink_metadata(home.bins().join("rga-old")).is_err());
-        assert!(std::fs::symlink_metadata(home.bins().join("other")).is_ok());
     }
 
     #[test]

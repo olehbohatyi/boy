@@ -23,15 +23,17 @@ pub struct Def {
     /// `{ name = "path inside the package" }` (PRD section 6.2).
     #[serde(default)]
     pub bins: Vec<Bin>,
-    /// `boy u` leaves the program alone, usually because it updates itself.
-    #[allow(dead_code)] // read once `boy u` handles it
+    /// Accepted and ignored: boy reads the installed version of an app instead
+    /// (PRD section 6.5). A later boy rejects it, once the definitions dropped it.
+    #[allow(dead_code)]
     #[serde(default)]
     pub skip: bool,
     /// Shell setup of a `cli` program (`[init]`).
     pub init: Option<Init>,
     /// What the program leaves under the user's home (`[data]`).
     pub data: Option<crate::data::Data>,
-    pub sums: Option<String>,
+    /// The checksum file of a release.
+    pub sums: Option<crate::sums::Sums>,
     /// Where to download release files from instead of the GitHub release.
     pub site: Option<String>,
     pub plat: BTreeMap<String, Plat>,
@@ -65,15 +67,21 @@ pub struct Init {
     pub note: Option<String>,
 }
 
+/// Whether `path` is a plain relative path, which stays inside the folder it is
+/// joined to: not empty, not absolute, no `.` or `..`.
+pub fn is_inside(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+}
+
 impl Init {
     /// Everything here ends up in a shell file, so only plain text gets through.
     fn check(&self, bins: &[String]) -> Result<()> {
         if let Some(home) = &self.home {
             let rest = home.replace("{version}", "0");
-            let inside = Path::new(&rest)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)));
-            if home.is_empty() || !inside || rest.contains(['{', '}']) {
+            if !is_inside(&rest) || rest.contains(['{', '}']) {
                 bail!("`home` must be a folder inside the package, not `{home}` (check `home`)");
             }
         }
@@ -217,10 +225,7 @@ impl Def {
                 );
             }
             for file in pair.values() {
-                let inside = Path::new(file)
-                    .components()
-                    .all(|c| matches!(c, Component::Normal(_)));
-                if file.is_empty() || !inside {
+                if !is_inside(file) {
                     bail!("`{file}` must be a path inside the package (check `bins`)");
                 }
             }
@@ -270,6 +275,15 @@ impl Def {
     /// Load `<defs>/<name>.toml`.
     pub fn load(defs: &Path, name: &str) -> Result<Self> {
         Self::find(defs, name)?.with_context(|| format!("`{name}` is not in the registry"))
+    }
+
+    /// Like `find`, for a step that can do without the definition: a bad one is a
+    /// warning that ends with `skipped`, saying what is left out.
+    pub fn find_or_warn(defs: &Path, name: &str, skipped: &str) -> Option<Self> {
+        Self::find(defs, name).unwrap_or_else(|e| {
+            eprintln!("warning: {e:#}; {skipped}");
+            None
+        })
     }
 
     /// Like `load`, but `None` when the registry has no such program.
@@ -352,6 +366,26 @@ pub fn expand(template: &str, version: &str) -> String {
     template.replace("{version}", version)
 }
 
+/// Compare two versions made of numbers and dots, such as `1.33.0` and `1.4`; a missing
+/// part counts as 0. `None` when either has anything else in it, such as `1.0-pre`:
+/// boy does not guess which of those is newer.
+pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let parts = |v: &str| -> Option<Vec<u64>> {
+        v.split('.')
+            .map(|p| {
+                (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| p.parse().ok())
+                    .flatten()
+            })
+            .collect()
+    };
+    let (mut a, mut b) = (parts(a)?, parts(b)?);
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    Some(a.cmp(&b))
+}
+
 /// A tag pattern such as `v{version}` or `jq-{version}`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TagPattern {
@@ -409,6 +443,19 @@ mod tests {
             Def::find(dir.path(), "jq").unwrap().unwrap().repo,
             "jqlang/jq"
         );
+    }
+
+    #[test]
+    fn compares_versions_of_numbers_and_dots_only() {
+        use std::cmp::Ordering::*;
+        assert_eq!(compare_versions("1.33.0", "1.33.0"), Some(Equal));
+        assert_eq!(compare_versions("1.4", "1.4.0"), Some(Equal));
+        assert_eq!(compare_versions("1.10.0", "1.9.9"), Some(Greater));
+        assert_eq!(compare_versions("4.1.5", "4.2"), Some(Less));
+        for odd in ["1.0-pre", "", "1..2", "v1.0", "1.0 "] {
+            assert_eq!(compare_versions(odd, "1.0"), None, "{odd:?}");
+            assert_eq!(compare_versions("1.0", odd), None, "{odd:?}");
+        }
     }
 
     #[test]
@@ -489,7 +536,7 @@ mod tests {
             "fzf-0.75.0-darwin_arm64.tar.gz"
         );
         assert_eq!(
-            expand(def.sums.as_deref().unwrap(), "0.75.0"),
+            expand(def.sums.as_ref().unwrap().template(), "0.75.0"),
             "fzf_0.75.0_checksums.txt"
         );
     }
@@ -577,6 +624,12 @@ mod tests {
             ("neovim", "0.12.6", "v0.12.6",
              ("nvim-macos-x86_64.tar.gz", "nvim-macos-x86_64/bin/nvim"),
              ("nvim-macos-arm64.tar.gz", "nvim-macos-arm64/bin/nvim")),
+            ("transmission", "4.1.5", "4.1.5",
+             ("Transmission-4.1.5.dmg", "Transmission.app"),
+             ("Transmission-4.1.5.dmg", "Transmission.app")),
+            ("handy", "0.10.3", "v0.10.3",
+             ("Handy_0.10.3_x64.dmg", "Handy.app"),
+             ("Handy_0.10.3_aarch64.dmg", "Handy.app")),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         for (name, version, tag, intel, arm) in cases {
@@ -596,7 +649,10 @@ mod tests {
             ("gh", "gh_2.106.0_checksums.txt"),
         ] {
             let def = Def::load(&dir, name).unwrap();
-            assert_eq!(expand(def.sums.as_deref().unwrap(), "2.106.0"), sums);
+            assert_eq!(
+                expand(def.sums.as_ref().unwrap().template(), "2.106.0"),
+                sums
+            );
         }
     }
 
@@ -632,7 +688,7 @@ mod tests {
         ] {
             let def = Def::load(&dir, name).unwrap();
             assert_eq!(def.tag_pattern().tag(version), tag, "{name}");
-            assert_eq!(def.sums.as_deref(), sums, "{name}");
+            assert_eq!(def.sums.as_ref().map(|s| s.template()), sums, "{name}");
             assert_eq!(def.plat["macos-x86_64"].file, intel);
             assert_eq!(def.plat["macos-aarch64"].file, arm);
         }
@@ -660,7 +716,7 @@ mod tests {
         for (name, version, tag, sums, intel, arm) in cases {
             let def = Def::load(&dir, name).unwrap();
             assert_eq!(def.tag_pattern().tag(version), tag, "{name}");
-            assert_eq!(def.sums.as_deref(), sums, "{name}");
+            assert_eq!(def.sums.as_ref().map(|s| s.template()), sums, "{name}");
             for (key, (file, path)) in [("macos-x86_64", intel), ("macos-aarch64", arm)] {
                 let plat = &def.plat[key];
                 assert_eq!(expand(&plat.file, version), file, "{name} {key}");
@@ -711,7 +767,10 @@ mod tests {
             crate::from::Source::Oracle
         );
         assert_eq!(def.tag_pattern().tag("27.0.1.1"), "27.0.1.1");
-        assert_eq!(def.sums.as_deref(), Some("{file}.sha256"));
+        assert_eq!(
+            def.sums.as_ref().map(|s| s.template()),
+            Some("{file}.sha256")
+        );
         for (key, arch) in [("macos-x86_64", "x64"), ("macos-aarch64", "aarch64")] {
             let plat = &def.plat[key];
             assert_eq!(

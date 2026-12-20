@@ -5,6 +5,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::home;
 use crate::pack;
 
 /// Where apps go. Passed around, so that tests use a folder of their own.
@@ -82,6 +83,119 @@ pub fn check_not_running(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where Homebrew keeps its casks, on Intel and on Apple Silicon.
+pub const CASKROOMS: [&str; 2] = ["/usr/local/Caskroom", "/opt/homebrew/Caskroom"];
+
+/// The package manager that owns the app at `path`, if one does: the App Store, or
+/// Homebrew, whose cask keeps a link `<caskroom>/<cask>/<version>/<App>.app` to it.
+pub fn owner(path: &Path, caskrooms: &[&Path]) -> Option<String> {
+    if path.join("Contents/_MASReceipt").exists() {
+        return Some("the App Store".into());
+    }
+    let name = path.file_name()?;
+    for room in caskrooms {
+        let Ok(casks) = std::fs::read_dir(room) else {
+            continue;
+        };
+        for cask in casks.flatten() {
+            let Ok(versions) = std::fs::read_dir(cask.path()) else {
+                continue;
+            };
+            for version in versions.flatten() {
+                if std::fs::read_link(version.path().join(name)).is_ok_and(|to| to == path) {
+                    let cask = cask.file_name().to_string_lossy().into_owned();
+                    return Some(format!("Homebrew (cask `{cask}`)"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// What boy compares between an installed app and the app in a release.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bundle {
+    /// `CFBundleIdentifier`, such as `dev.zed.Zed`.
+    pub id: String,
+    /// `CFBundleShortVersionString`, such as `1.33.0`.
+    pub version: String,
+    /// The Team ID of a valid signature.
+    pub team: String,
+}
+
+impl Bundle {
+    /// Read the app at `app`; its signature must be valid and carry a Team ID.
+    pub fn read(app: &Path) -> Result<Self> {
+        Ok(Self {
+            id: info(app, "CFBundleIdentifier")?,
+            version: version_of(app)?,
+            team: team_of(app)?,
+        })
+    }
+}
+
+/// The version of the app at `app`, from its `Info.plist`. An app may update itself, so
+/// this, not the lock, is the version that is installed.
+pub fn version_of(app: &Path) -> Result<String> {
+    info(app, "CFBundleShortVersionString")
+}
+
+/// One string from the app's `Contents/Info.plist`, XML or binary.
+fn info(app: &Path, key: &str) -> Result<String> {
+    let plist = app.join("Contents/Info.plist");
+    let out = Command::new("/usr/libexec/PlistBuddy")
+        .arg("-c")
+        .arg(format!("Print :{key}"))
+        .arg(&plist)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("cannot run /usr/libexec/PlistBuddy")?;
+    let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || value.is_empty() {
+        bail!(
+            "cannot read `{key}` of {} (check that it is an app)",
+            app.display()
+        );
+    }
+    Ok(value)
+}
+
+/// The Team ID of the app's signature, after checking that the signature is valid.
+fn team_of(app: &Path) -> Result<String> {
+    let verify = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(app)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("cannot run /usr/bin/codesign")?;
+    if !verify.status.success() {
+        bail!(
+            "the signature of {} is not valid: {}",
+            app.display(),
+            String::from_utf8_lossy(&verify.stderr).trim()
+        );
+    }
+    // `codesign -dv` writes what it found to stderr.
+    let shown = Command::new("/usr/bin/codesign")
+        .arg("-dv")
+        .arg(app)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("cannot run /usr/bin/codesign")?;
+    team_in(&String::from_utf8_lossy(&shown.stderr))
+        .with_context(|| format!("{} is signed without a Team ID", app.display()))
+}
+
+/// The `TeamIdentifier=` line of `codesign -dv`, unless it is `not set`.
+fn team_in(shown: &str) -> Option<String> {
+    shown
+        .lines()
+        .find_map(|line| line.strip_prefix("TeamIdentifier="))
+        .map(str::trim)
+        .filter(|team| !team.is_empty() && *team != "not set")
+        .map(String::from)
+}
+
 /// Copy `app` out of the `.dmg` into `folder`, then call `record` with its full path.
 /// The copy gets a hidden name first and is renamed in one step, so `folder` never
 /// holds a half app. `old` is the app boy put there before, which this one replaces.
@@ -153,16 +267,12 @@ pub fn place(
         return Err(e);
     }
     if let Err(e) = record(&path) {
-        if let Err(left) = std::fs::remove_dir_all(&path) {
-            eprintln!("warning: cannot delete {}: {left}", path.display());
-        }
+        home::discard(&path);
         put_back();
         return Err(e);
     }
-    if let Some((_, aside)) = &aside
-        && let Err(e) = std::fs::remove_dir_all(aside)
-    {
-        eprintln!("warning: cannot delete {}: {e}", aside.display());
+    if let Some((_, aside)) = &aside {
+        home::discard(aside);
     }
     Ok(())
 }
@@ -188,6 +298,105 @@ pub mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn an_app_of_the_app_store_or_homebrew_has_an_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Applications");
+        let room = dir.path().join("Caskroom");
+        let (mine, brewed, store) = (
+            folder.join("Mine.app"),
+            folder.join("Brewed.app"),
+            folder.join("Store.app"),
+        );
+        for app in [&mine, &brewed, &store] {
+            std::fs::create_dir_all(app.join("Contents")).unwrap();
+        }
+        std::fs::write(store.join("Contents/_MASReceipt"), "").unwrap();
+        std::fs::create_dir_all(room.join("brewed/2.0")).unwrap();
+        std::os::unix::fs::symlink(&brewed, room.join("brewed/2.0/Brewed.app")).unwrap();
+        // A cask of another app with the same name somewhere else is not this one.
+        std::fs::create_dir_all(room.join("other/1.0")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("Mine.app"), room.join("other/1.0/Mine.app"))
+            .unwrap();
+        let rooms = [room.as_path(), Path::new("/nowhere/Caskroom")];
+
+        assert_eq!(owner(&mine, &rooms), None);
+        assert_eq!(
+            owner(&brewed, &rooms).as_deref(),
+            Some("Homebrew (cask `brewed`)")
+        );
+        assert_eq!(owner(&store, &rooms).as_deref(), Some("the App Store"));
+    }
+
+    #[test]
+    fn reads_the_version_from_info_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Test.app");
+        std::fs::create_dir_all(app.join("Contents")).unwrap();
+        assert!(
+            version_of(&app)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot read")
+        );
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n\
+             <key>CFBundleShortVersionString</key><string>1.33.0</string>\n</dict></plist>\n",
+        )
+        .unwrap();
+        assert_eq!(version_of(&app).unwrap(), "1.33.0");
+        assert!(info(&app, "CFBundleIdentifier").is_err());
+    }
+
+    #[test]
+    fn the_team_id_is_read_only_when_set() {
+        let shown = "Executable=/A.app/Contents/MacOS/a\nIdentifier=dev.zed.Zed\nTeamIdentifier=MQ55VZLNZQ\n";
+        assert_eq!(team_in(shown).as_deref(), Some("MQ55VZLNZQ"));
+        assert_eq!(team_in("TeamIdentifier=not set\n"), None);
+        assert_eq!(team_in("Identifier=x\n"), None);
+    }
+
+    #[test]
+    fn an_app_signed_without_a_team_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Test.app");
+        app_with_version(&app, "1.0");
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+        let err = Bundle::read(&app).unwrap_err().to_string();
+        assert!(err.contains("without a Team ID"), "{err}");
+        // Changed after it was signed.
+        std::fs::write(app.join("Contents/MacOS/test"), "#!/bin/sh\necho\n").unwrap();
+        let err = Bundle::read(&app).unwrap_err().to_string();
+        assert!(err.contains("is not valid"), "{err}");
+    }
+
+    /// An app at `app` with an executable and the given version.
+    pub fn app_with_version(app: &Path, version: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let macos = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(macos.join("test"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(macos.join("test"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n\
+                 <key>CFBundleExecutable</key><string>test</string>\n\
+                 <key>CFBundleIdentifier</key><string>org.example.test</string>\n\
+                 <key>CFBundleShortVersionString</key><string>{version}</string>\n\
+                 </dict></plist>\n"
+            ),
+        )
+        .unwrap();
     }
 
     #[test]

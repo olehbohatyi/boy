@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::defs::{self, Def, Kind};
+use crate::defs::{self, Def};
 use crate::home::Home;
 use crate::lock::Lock;
 
@@ -35,17 +35,12 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
     let mut envs = String::new();
     let mut evals = String::new();
     for (name, entry) in &lock.pkgs {
-        if entry.kind == Some(Kind::App) {
+        if entry.app().is_some() {
             continue;
         }
-        let def = match Def::find(&home.defs(), name) {
-            Ok(Some(def)) => def,
-            // Gone from the registry: nothing to say about it.
-            Ok(None) => continue,
-            Err(e) => {
-                eprintln!("warning: {e:#}; its shell setup is left out");
-                continue;
-            }
+        // Gone from the registry or unreadable: nothing to say about it.
+        let Some(def) = Def::find_or_warn(&home.defs(), name, "its shell setup is left out") else {
+            continue;
         };
         let Some(init) = &def.init else {
             continue;
@@ -184,16 +179,15 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::lock::Entry;
+    use crate::lock::{Entry, Place};
 
     fn entry(version: &str) -> Entry {
         Entry {
             version: version.into(),
-            pinned: false,
+            keep: false,
             file: String::new(),
             bins: Vec::new(),
-            kind: None,
-            path: None,
+            place: Place::Pkgs,
         }
     }
 
@@ -280,7 +274,7 @@ mod tests {
     fn an_app_a_program_gone_from_the_registry_and_a_missing_link_add_nothing() {
         let (_dir, home, mut lock) = home_with(&[("jdk", SETUP)]);
         let mut zed = entry("1.0");
-        zed.kind = Some(Kind::App);
+        zed.place = Place::App("/Applications/Zed.app".into());
         lock.pkgs.insert("zed".into(), zed);
         lock.pkgs.insert("old".into(), entry("1.0"));
         let with = render(&home, &lock).unwrap();
