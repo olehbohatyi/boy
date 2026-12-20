@@ -4,8 +4,6 @@ from = "github"
 repo = "transmission/transmission"
 tags = "{version}"
 kind = "app"
-# Transmission updates itself.
-skip = true
 bins = [{ transmission = "Contents/MacOS/Transmission" }]
 
 # What Transmission leaves under the home: torrents and resume data, caches,
