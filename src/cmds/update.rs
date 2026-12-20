@@ -100,8 +100,8 @@ struct Upgrades {
     unchecked: Vec<String>,
 }
 
-/// `boy u` skips pinned packages; `boy u <name>` updates and unpins. `skip` in a
-/// definition is ignored: an app that updates itself is handled by `upgrade_app`.
+/// `boy u` leaves kept packages (`keep = true`) alone; `boy u <name>` updates and
+/// clears `keep`. An app that updates itself is handled by `upgrade_app`.
 fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> Upgrades {
     let mut done = Upgrades::default();
     for (name, entry) in &lock.pkgs {
@@ -465,13 +465,13 @@ mod tests {
     }
 
     #[test]
-    fn skip_is_ignored_and_a_gone_app_is_said_before_any_network() {
+    fn a_gone_app_is_said_before_any_network() {
         let (dir, home) = home();
-        // `skip` is still accepted; the repository does not exist, so asking the
-        // network would fail with another error.
+        // The repository does not exist, so asking the network would fail with
+        // another error.
         std::fs::write(
             home.defs().join("zed.toml"),
-            "name = \"zed\"\nkind = \"app\"\nskip = true\nfrom = \"github\"\n\
+            "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\n\
              repo = \"nobody/zed\"\n[plat]\n",
         )
         .unwrap();
