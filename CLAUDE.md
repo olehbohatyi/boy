@@ -42,7 +42,7 @@ cargo test -- --ignored   # tests that hit the network
 - **Never leave half state.** Download into `temp/`, stage the release there, then move it into `pkgs/` in one rename; on any error `temp/`, `pkgs/`, `bins/` and `lock.toml` are left as they were.
 - **One installer, no code per program:** a definition (`kind`, `file`, `path`, `bins`) says everything about a program. `bins` lists the commands: a name (found next to `path`) or a pair `{ name = "path inside the package" }`. Only a source in `src/from/` has code of its own.
 - **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved (only a command inside an app is absolute).
-- **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `name`, `info`, `from`, `repo`, `tags`, `sums`, `plat`, `file`, `path`). Unknown keys in a definition are an error.
+- **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `name`, `info`, `from`, `repo`, `tags`, `sums`, `plat`, `file`, `path`). Unknown keys in a definition: boy warns and leaves them out; a registry test fails on any, so `defs/` has none.
 - **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing.
 - **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, six in `src/from/` and `src/cmds/`.
 - Unit tests live next to the code (`#[cfg(test)]`); tests that need the network are `#[ignore]`. A bug fix comes with a test.

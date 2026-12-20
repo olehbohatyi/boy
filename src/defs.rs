@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Def {
     pub name: String,
     /// One-line description, shown and searched by `boy s`.
@@ -23,11 +23,6 @@ pub struct Def {
     /// `{ name = "path inside the package" }` (PRD section 6.2).
     #[serde(default)]
     pub bins: Vec<Bin>,
-    /// Accepted and ignored: boy reads the installed version of an app instead
-    /// (PRD section 6.5). A later boy rejects it, once the definitions dropped it.
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub skip: bool,
     /// Shell setup of a `cli` program (`[init]`).
     pub init: Option<Init>,
     /// What the program leaves under the user's home (`[data]`).
@@ -53,7 +48,6 @@ pub enum Bin {
 /// The `[init]` table: what a program needs from the shell. It only describes, so
 /// that nothing in a definition runs as a script.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Init {
     /// The folder inside the package that variables point to, like `JAVA_HOME`; may use
     /// `{version}`.
@@ -65,6 +59,25 @@ pub struct Init {
     pub eval: Option<String>,
     /// Printed after insert.
     pub note: Option<String>,
+}
+
+/// Say once per run which keys of `file` boy left out: one command may read a
+/// definition several times.
+fn warn_unknown(file: &Path, unknown: &[String]) {
+    static WARNED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    if unknown.is_empty()
+        || !WARNED
+            .lock()
+            .is_ok_and(|mut w| w.insert(file.to_path_buf()))
+    {
+        return;
+    }
+    for key in unknown {
+        eprintln!(
+            "warning: {}: unknown key `{key}`, ignored (check the spelling, or update boy with `boy u boy`)",
+            file.display()
+        );
+    }
 }
 
 /// Whether `path` is a plain relative path, which stays inside the folder it is
@@ -135,7 +148,6 @@ pub enum Kind {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Plat {
     pub file: String,
     pub path: String,
@@ -146,8 +158,25 @@ fn default_tags() -> String {
 }
 
 impl Def {
+    /// Read a definition; a key boy does not know is an error. The registry's own
+    /// files must pass this, so a typo such as `sum` for `sums` never gets in.
+    #[cfg(test)]
     pub fn parse(text: &str) -> Result<Self> {
-        let def: Def = toml::from_str(text)?;
+        let (def, unknown) = Self::read(text)?;
+        if let Some(key) = unknown.first() {
+            bail!("unknown key `{key}` (check the spelling)");
+        }
+        Ok(def)
+    }
+
+    /// Read a definition, and the keys boy does not know, such as `init.foo`. They are
+    /// left out, so a boy older than the registry still installs the program.
+    pub fn read(text: &str) -> Result<(Self, Vec<String>)> {
+        let mut unknown = Vec::new();
+        let def: Def = serde_ignored::deserialize(toml::Deserializer::parse(text)?, |path| {
+            // `?` marks an optional table such as `[init]`; it is not part of the key.
+            unknown.push(path.to_string().replace(".?", ""))
+        })?;
         def.check_bins()?;
         match def.kind {
             Kind::Cli => def.check_cli()?,
@@ -168,7 +197,7 @@ impl Def {
                 bail!("`site` may use only `{{version}}`: `{site}` (check `site`)");
             }
         }
-        Ok(def)
+        Ok((def, unknown))
     }
 
     fn check_cli(&self) -> Result<()> {
@@ -295,8 +324,9 @@ impl Def {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
         };
-        let def =
-            Self::parse(&text).with_context(|| format!("bad definition {}", file.display()))?;
+        let (def, unknown) =
+            Self::read(&text).with_context(|| format!("bad definition {}", file.display()))?;
+        warn_unknown(&file, &unknown);
         if def.name != name {
             bail!("{} says its name is `{}`", file.display(), def.name);
         }
@@ -497,6 +527,13 @@ mod tests {
     #[test]
     fn rejects_unknown_keys() {
         assert!(Def::parse(&format!("{JQ}\nnope = 1")).is_err());
+        // boy itself leaves unknown keys out and names them, nested ones too.
+        let text = JQ.replace("tags =", "sum = \"SHA256SUMS\"\ntags =")
+            + "\n[init]\nnote = \"hi\"\nnope = 1\n";
+        let (def, unknown) = Def::read(&text).unwrap();
+        assert_eq!(unknown, ["init.nope", "sum"]);
+        assert!(def.sums.is_none());
+        assert_eq!(def.init.unwrap().note.as_deref(), Some("hi"));
     }
 
     #[test]
@@ -819,7 +856,6 @@ mod tests {
         from = "github"
         repo = "zed-industries/zed"
         kind = "app"
-        skip = true
         bins = [{ zed = "Contents/MacOS/cli" }]
 
         [plat]
@@ -831,7 +867,6 @@ mod tests {
     fn parses_an_app() {
         let def = Def::parse(ZED).unwrap();
         assert_eq!(def.kind, Kind::App);
-        assert!(def.skip);
         assert_eq!(def.commands().collect::<Vec<_>>(), ["zed"]);
     }
 
@@ -839,7 +874,6 @@ mod tests {
     fn a_program_is_a_command_line_one_that_boy_updates_unless_it_says_otherwise() {
         let def = Def::parse(JQ).unwrap();
         assert_eq!(def.kind, Kind::Cli);
-        assert!(!def.skip);
         assert_eq!(def.commands().collect::<Vec<_>>(), ["jq"]);
     }
 
@@ -869,9 +903,9 @@ mod tests {
             ("\" }]", "\", x = \"y\" }]", "names one command"),
             ("\" }]", "\" }, { zed = \"b\" }]", "twice"),
             (
-                "skip = true",
-                "link = { zed = \"Contents/MacOS/cli\" }",
-                "link",
+                "kind = \"app\"",
+                "kind = \"app\"\nlink = { zed = \"Contents/MacOS/cli\" }",
+                "unknown key `link`",
             ),
         ] {
             let text = ZED.replacen(from, to, 1);
