@@ -1,0 +1,23 @@
+name = "handy"
+info = "Offline speech-to-text: speak, and the text is typed for you"
+from = "github"
+repo = "cjpais/Handy"
+kind = "app"
+bins = [{ handy = "Contents/MacOS/handy" }]
+
+# What Handy leaves under the home: settings, history and speech models, caches, logs,
+# preferences, web storage and the saved window state.
+[data]
+dirs = [
+  "~/Library/Application Support/com.pais.handy",
+  "~/Library/Caches/com.pais.handy",
+  "~/Library/Logs/com.pais.handy",
+  "~/Library/WebKit/com.pais.handy",
+  "~/Library/Preferences/com.pais.handy.plist",
+  "~/Library/Saved Application State/com.pais.handy.savedState",
+]
+
+# The release has no checksum file; its `.sig` files are for Handy's own updater.
+[plat]
+macos-x86_64  = { file = "Handy_{version}_x64.dmg", path = "Handy.app" }
+macos-aarch64 = { file = "Handy_{version}_aarch64.dmg", path = "Handy.app" }
