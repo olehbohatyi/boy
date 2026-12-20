@@ -182,7 +182,7 @@ mod tests {
             name.into(),
             Entry {
                 version: version.into(),
-                pinned: false,
+                keep: false,
                 file: String::new(),
                 bins: vec![name.into()],
                 place: Place::Pkgs,
@@ -361,7 +361,7 @@ mod tests {
             "zed".into(),
             Entry {
                 version: "1.0".into(),
-                pinned: false,
+                keep: false,
                 file: "Zed.dmg".into(),
                 bins: vec!["zed".into()],
                 place: Place::App(path.to_path_buf()),

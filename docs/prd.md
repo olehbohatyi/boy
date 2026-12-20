@@ -55,7 +55,25 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - Next to the version folders, `pkgs/<name>/home` is a relative symlink into the installed one (section 6.4). `home` is therefore not accepted as a version.
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
-- `lock.toml` records, for each package: name, version, whether it is pinned, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over.
+- `lock.toml` records each package in a table of its own name: version, `keep` (whether boy keeps this version, section 8), the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over:
+
+  ```toml
+  [jq]
+  version = "1.7.1"
+  keep = true
+  file = "jq-macos-amd64"
+  bins = ["jq"]
+
+  [zed]
+  version = "1.33.0"
+  keep = false
+  file = "Zed-x86_64.dmg"
+  bins = ["zed"]
+  kind = "app"
+  path = "/Applications/Zed.app"
+  ```
+
+  boy 0.8.6 and older wrote `[pkgs.<name>]` tables and `pinned` instead of `keep`. boy still reads that form, and the next insert, update or remove writes the file in the form above. A boy older than 0.8.7 does not read the new form: it sees nothing installed.
 - The one place outside the boy folder boy ever writes is `/Applications`, and only for `kind = "app"`. Besides that app, boy removes only the traces a definition lists in `[data]` (section 6.6), only when the user says yes, and moves them to `~/.Trash`, which is the other place outside the boy folder it writes to.
 
 ## 6. Registry
@@ -243,7 +261,7 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
   - boy refuses an app another manager owns: one from the App Store (`Contents/_MASReceipt`) or from Homebrew (a `Caskroom/<name>` folder under the Homebrew prefix, `/usr/local` or `/opt/homebrew`). It says which manager owns it and changes nothing.
   - boy downloads the latest release and checks it as on insert, then compares the installed app with the one in the release: the same bundle identifier (`CFBundleIdentifier`), a valid signature (`codesign --verify`) and the same Team ID in it. If any of these differ, boy stops, names what differs, and changes nothing.
   - boy asks `take over /Applications/<App>.app <version>? [y/N]`. The default is no; without a terminal boy does not ask and stops as before.
-  - With yes: if the installed version is older than the release, boy replaces the app as on update (it asks to quit the app first). If it is the same or newer, boy leaves the app as it is, even while it runs, and records the installed version. With a pin, `boy i <name>@<version>`, boy replaces any other version, a newer one too, since that version was asked for; the question says so. Either way the app's own data under the home is not touched.
+  - With yes: if the installed version is older than the release, boy replaces the app as on update (it asks to quit the app first). If it is the same or newer, boy leaves the app as it is, even while it runs, and records the installed version. With a version asked for by name, `boy i <name>@<version>`, boy replaces any other version, a newer one too, since that version was asked for; the question says so. Either way the app's own data under the home is not touched.
   - Only a real app folder is taken over: a link in `/Applications`, such as one into a Homebrew Caskroom, is refused like an app of another manager.
   - If the replace fails after the yes (download, check, copy or quit), the old app stays at its path untouched and `lock.toml` is left as it was, with no record of the app: taking over is recorded only when it is done. The next `boy i <name>` starts again from the question.
   - Without yes, or when the app cannot be taken over, boy stops and says to remove or move the app. boy never replaces an app it neither put there nor took over.
@@ -256,7 +274,7 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
   - **A newer release** (newer than the installed version, for example after the app was not opened for a while): boy replaces the app in the same way as on insert, but not while it is running: it asks to quit it first.
   - **The same version:** nothing to do.
   - **The app is gone** from its recorded path: boy says so and points to `boy i <name>` or `boy r <name>`; it does not install it again on its own.
-  - A pinned app (`boy i <name>@<version>`) is left alone by `boy u`, as any pinned program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
+  - A kept app (`boy i <name>@<version>`, `keep = true`) is left alone by `boy u`, as any kept program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
 - **No `skip`:** the key `skip` is gone; it was for apps that update themselves, and boy now handles them as above. This section is ahead of the code: everything above comes in boy 0.8.6. Order of the change:
   1. boy 0.8.6: the code for this section; it still accepts `skip` in a definition and ignores it. Released.
   2. The definitions drop `skip` (`zed`, `transmission`).
@@ -316,7 +334,7 @@ Because none of this goes through the API, there is no rate limit to worry about
 For Oracle JDK, which is not published on GitHub. It needs no account and no token. `repo` is a Java major version, and `tags` is `{version}`.
 
 - **Latest version:** `https://java.oraclecloud.com/javaVersions` lists each major version with its latest release. boy takes the entry for `repo`.
-- **Download:** `https://download.oracle.com/java/<repo>/archive/<file>`. A pinned version exists if its file does.
+- **Download:** `https://download.oracle.com/java/<repo>/archive/<file>`. A version asked for by name exists if its file does.
 - **Checksum:** as for `github`; Oracle publishes a bare hash beside each file, so `sums = "{file}.sha256"`.
 
 A new major version is a change to `repo` in the definition.
@@ -327,7 +345,7 @@ For Python from python-build-standalone (`astral-sh/python-build-standalone`), w
 
 - **Version:** boy's version is `<python>+<tag>`, for example `3.15.2+20261201`. It is a valid version for `boy i python@3.15.2+20261201` and appears in `boy l`.
 - **Latest version:** the tag comes from the `releases/latest` redirect, as for `github`. boy then downloads the release's `SHA256SUMS`, which lists every file, and finds the files that match the platform's `file` template (with `{version}` in place of the Python version and the tag). The highest patch of the series wins; pre-releases such as `3.16.0a2` are skipped.
-- **Download:** `https://github.com/astral-sh/python-build-standalone/releases/download/<tag>/<file>`. A pinned version exists if its file does.
+- **Download:** `https://github.com/astral-sh/python-build-standalone/releases/download/<tag>/<file>`. A version asked for by name exists if its file does.
 - **Checksum:** `sums = "SHA256SUMS"`.
 
 Each new date is a new version, even when the Python patch is the same. A virtual environment keeps the path of the interpreter it was made with, so it breaks when `boy u` removes that version; use `python3 -m venv` again, or a tool that manages its own interpreters.
@@ -343,18 +361,18 @@ The help and the README name each command with a six-letter word, on purpose: `i
 | Command | Behavior |
 |---|---|
 | `boy i <name>` | Install the latest version and record it in `lock.toml`. |
-| `boy i <name>@<version>` | Install that exact version and mark it as pinned. If another version is installed, switch to this one and delete the old one (this is the rollback). |
+| `boy i <name>@<version>` | Install that exact version and keep it (`keep = true`). If another version is installed, switch to this one and delete the old one (this is the rollback). |
 | `boy r <name>` | Remove the package folder and its symlinks, and drop it from `lock.toml`. For an app, also delete its `.app` from `/Applications`. If the definition has `[data]`, then ask whether to move its traces to the Trash too (section 6.6). |
-| `boy l` | List installed packages with their versions, marking pinned ones. |
+| `boy l` | List installed packages with their versions, marking kept ones. |
 | `boy s [query]` | Search the local registry copy by name, description and commands, ignoring case; without a query, list every program. No network, except that the very first search fetches the registry. |
-| `boy u` | Refresh the registry, update every package that is not pinned, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
-| `boy u <name>` | Update one package. This also unpins it. |
+| `boy u` | Refresh the registry, update every package that is not kept, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
+| `boy u <name>` | Update one package. This also clears its `keep`. |
 
-`boy l` prints one line per package, sorted by name, in aligned columns; pinned packages are marked. With nothing installed it prints `nothing inserted`.
+`boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`. With nothing installed it prints `nothing inserted`.
 
 ```
 hyperfine  2.0.0
-jq         1.7.1   pinned
+jq         1.7.1   keep
 just       1.59.0
 ```
 

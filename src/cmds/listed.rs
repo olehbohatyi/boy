@@ -15,7 +15,7 @@ pub fn listed(home: &Home) -> Result<()> {
 ///
 /// ```text
 /// hyperfine  2.0.0
-/// jq         1.7.1   pinned
+/// jq         1.7.1   keep
 /// just       1.59.0
 /// ```
 fn render(lock: &Lock) -> String {
@@ -31,8 +31,8 @@ fn render(lock: &Lock) -> String {
         .unwrap_or(0);
     let mut out = String::new();
     for (name, entry) in &lock.pkgs {
-        let line = if entry.pinned {
-            format!("{name:name_w$}  {:ver_w$}  pinned", entry.version)
+        let line = if entry.keep {
+            format!("{name:name_w$}  {:ver_w$}  keep", entry.version)
         } else {
             format!("{name:name_w$}  {}", entry.version)
         };
@@ -47,10 +47,10 @@ mod tests {
     use super::*;
     use crate::lock::{Entry, Place};
 
-    fn entry(version: &str, pinned: bool) -> Entry {
+    fn entry(version: &str, keep: bool) -> Entry {
         Entry {
             version: version.into(),
-            pinned,
+            keep,
             file: String::new(),
             bins: vec![],
             place: Place::Pkgs,
@@ -63,7 +63,7 @@ mod tests {
     }
 
     #[test]
-    fn sorted_aligned_with_pinned_marker() {
+    fn sorted_aligned_with_keep_marker() {
         let mut lock = Lock::default();
         lock.pkgs.insert("just".into(), entry("1.59.0", false));
         lock.pkgs.insert("jq".into(), entry("1.7.1", true));
@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(
             render(&lock),
             "hyperfine  2.0.0\n\
-             jq         1.7.1   pinned\n\
+             jq         1.7.1   keep\n\
              just       1.59.0\n"
         );
     }
