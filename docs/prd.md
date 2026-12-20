@@ -89,6 +89,8 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 
 All keys have four letters.
 
+**Unknown keys:** a key boy does not know, at the top or inside a table such as `[init]`, is left out with a warning that names the file and the key: `warning: defs/jq.toml: unknown key `sum`, ignored (check the spelling, or update boy with `boy u boy`)`. So a boy older than the registry still installs a program whose definition has a newer key, and a typo is still seen. In the registry itself an unknown key is an error: a test reads every file in `defs/` and fails on any, so a typo never reaches the registry. boy 0.8.7 and older reject unknown keys with `bad definition`.
+
 | Key | Required | Meaning |
 |---|---|---|
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
@@ -275,10 +277,10 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
   - **The same version:** nothing to do.
   - **The app is gone** from its recorded path: boy says so and points to `boy i <name>` or `boy r <name>`; it does not install it again on its own.
   - A kept app (`boy i <name>@<version>`, `keep = true`) is left alone by `boy u`, as any kept program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
-- **No `skip`:** the key `skip` is gone; it was for apps that update themselves, and boy now handles them as above. This section is ahead of the code: everything above comes in boy 0.8.6. Order of the change:
+- **No `skip`:** the key `skip` is gone; it was for apps that update themselves, and boy now handles them as above. Order of the change:
   1. boy 0.8.6: the code for this section; it still accepts `skip` in a definition and ignores it. Released.
   2. The definitions drop `skip` (`zed`, `transmission`).
-  3. A later boy rejects `skip` like any unknown key.
+  3. boy 0.8.8 drops `skip` from the code; it is now an unknown key like any other (section 6.2).
 
   boy 0.8.5 and older keep honouring `skip` until `boy u boy` has run.
 - **Not in v1:** `.pkg` installers, the App Store, and apps outside `/Applications`.

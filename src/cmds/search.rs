@@ -194,6 +194,19 @@ mod tests {
         assert_eq!(load_all(&defs).unwrap().len(), files);
     }
 
+    /// boy only warns about a key it does not know; the registry must have none.
+    #[test]
+    fn no_registry_file_has_an_unknown_key() {
+        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
+        for entry in std::fs::read_dir(&defs).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            if let Err(e) = Def::parse(&text) {
+                panic!("{}: {e:#}", path.display());
+            }
+        }
+    }
+
     #[test]
     fn the_registry_definitions_all_have_a_description() {
         let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");

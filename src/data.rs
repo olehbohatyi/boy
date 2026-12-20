@@ -14,7 +14,6 @@ use crate::talk;
 
 /// The `[data]` table.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Data {
     /// Folders or single files, each starting with `~/`.
     pub dirs: Vec<String>,
