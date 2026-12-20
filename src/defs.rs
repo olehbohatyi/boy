@@ -627,6 +627,9 @@ mod tests {
             ("transmission", "4.1.5", "4.1.5",
              ("Transmission-4.1.5.dmg", "Transmission.app"),
              ("Transmission-4.1.5.dmg", "Transmission.app")),
+            ("handy", "0.10.3", "v0.10.3",
+             ("Handy_0.10.3_x64.dmg", "Handy.app"),
+             ("Handy_0.10.3_aarch64.dmg", "Handy.app")),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         for (name, version, tag, intel, arm) in cases {
