@@ -277,12 +277,6 @@ macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
   - **The same version:** nothing to do.
   - **The app is gone** from its recorded path: boy says so and points to `boy i <name>` or `boy r <name>`; it does not install it again on its own.
   - A kept app (`boy i <name>@<version>`, `keep = true`) is left alone by `boy u`, as any kept program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
-- **No `skip`:** the key `skip` is gone; it was for apps that update themselves, and boy now handles them as above. Order of the change:
-  1. boy 0.8.6: the code for this section; it still accepts `skip` in a definition and ignores it. Released.
-  2. The definitions drop `skip` (`zed`, `transmission`).
-  3. boy 0.8.8 drops `skip` from the code; it is now an unknown key like any other (section 6.2).
-
-  boy 0.8.5 and older keep honouring `skip` until `boy u boy` has run.
 - **Not in v1:** `.pkg` installers, the App Store, and apps outside `/Applications`.
 
 ### 6.6 Traces of a program
