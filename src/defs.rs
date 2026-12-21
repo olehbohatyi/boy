@@ -667,6 +667,9 @@ mod tests {
             ("handy", "0.10.3", "v0.10.3",
              ("Handy_0.10.3_x64.dmg", "Handy.app"),
              ("Handy_0.10.3_aarch64.dmg", "Handy.app")),
+            ("telegram", "7.5.3", "v7.5.3",
+             ("td-setup-mac-7.5.3.dmg", "Telegram.app"),
+             ("td-setup-mac-7.5.3.dmg", "Telegram.app")),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         for (name, version, tag, intel, arm) in cases {
