@@ -667,6 +667,9 @@ mod tests {
             ("handy", "0.10.3", "v0.10.3",
              ("Handy_0.10.3_x64.dmg", "Handy.app"),
              ("Handy_0.10.3_aarch64.dmg", "Handy.app")),
+            ("dbx", "0.6.83", "v0.6.83",
+             ("DBX_0.6.83_x64.dmg", "DBX.app"),
+             ("DBX_0.6.83_arm64.dmg", "DBX.app")),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         for (name, version, tag, intel, arm) in cases {
