@@ -259,8 +259,10 @@ impl Image {
     /// with a license agreement, such as Zed's, is refused by the first one.
     fn attach(dmg: &Path, mount: &Path, tool: Tool) -> Result<Self> {
         let image = match tool {
-            Tool::Diskutil => Self::attach_with(dmg, mount, Tool::Diskutil)
-                .or_else(|_| Self::attach_with(dmg, mount, Tool::Hdiutil)),
+            Tool::Diskutil => Self::attach_with(dmg, mount, Tool::Diskutil).or_else(|first| {
+                Self::attach_with(dmg, mount, Tool::Hdiutil)
+                    .map_err(|e| anyhow::anyhow!("{first:#}; {e:#}"))
+            }),
             Tool::Hdiutil => Self::attach_with(dmg, mount, Tool::Hdiutil),
         };
         image.context("cannot open the .dmg; the download may be damaged")
@@ -876,9 +878,14 @@ pub mod tests {
             let out = dir.path().join("Out.app");
             let err = copy_with(tool, &dmg, "Test.app", &mount, &out).unwrap_err();
 
-            assert!(
-                format!("{err:#}").contains("cannot open the .dmg"),
-                "{tool:?}: {err:#}"
+            let err = format!("{err:#}");
+            assert!(err.contains("cannot open the .dmg"), "{tool:?}: {err}");
+            assert!(err.contains("hdiutil failed"), "{tool:?}: {err}");
+            // Both tools say why.
+            assert_eq!(
+                err.contains("diskutil failed"),
+                tool == Tool::Diskutil,
+                "{err}"
             );
             assert!(!out.exists());
             assert_unmounted(&mount, &dmg);
