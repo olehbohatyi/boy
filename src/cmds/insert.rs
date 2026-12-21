@@ -76,7 +76,7 @@ fn insert_into(
     match &previous {
         Some(old) => check_same_kind(name, old, &def)?,
         // An app put there by hand may be taken over (PRD section 6.5).
-        None if def.kind == Kind::App => {
+        None if def.main.kind == Kind::App => {
             let path = folder.join(&plat.path);
             if std::fs::symlink_metadata(&path).is_ok() {
                 return take_over(home, &def, pin, &path, folder, answers);
@@ -105,7 +105,7 @@ fn insert_into(
     match previous {
         Some(old) => {
             // An app was replaced in place; only a program leaves a folder behind.
-            if def.kind == Kind::Cli {
+            if def.main.kind == Kind::Cli {
                 home.drop_version(name, &old.version);
             }
             println!("switched {name} {} -> {version}{pinned}", old.version);
@@ -129,7 +129,7 @@ pub fn put(
     old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
-    match def.kind {
+    match def.main.kind {
         Kind::Cli => put_version(home, def, tag, version, pinned),
         Kind::App => put_app(home, def, tag, version, pinned, old, folder),
     }
@@ -138,7 +138,7 @@ pub fn put(
 /// Download, verify and unpack one version into `pkgs/<name>/<version>/`, point the
 /// links at it and record it in the lock. Other versions in `pkgs/<name>/` stay.
 fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -> Result<()> {
-    let name = def.name.as_str();
+    let name = def.main.name.as_str();
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
     let file = defs::expand(&plat.file, version);
@@ -186,7 +186,7 @@ struct Staged {
 /// `home` go back to where they pointed, `init.sh` to what it held, and a version
 /// folder this call made goes again.
 fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) -> Result<()> {
-    let name = def.name.as_str();
+    let name = def.main.name.as_str();
     let Staged {
         stage,
         file,
@@ -285,7 +285,7 @@ fn home_target(version: &str, inside: &Path) -> PathBuf {
 /// A program whose definition got `[init]` after it was inserted has no `home` link:
 /// make it for the installed version. A folder the version does not have is only said.
 pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
-    let pkg = home.pkgs().join(&def.name);
+    let pkg = home.pkgs().join(&def.main.name);
     let Some(inside) = home_inside(def, version)? else {
         return Ok(());
     };
@@ -296,9 +296,9 @@ pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
     if let Err(e) = check_home(
         &pkg.join(version),
         Some(&inside),
-        &format!("{} {version}", def.name),
+        &format!("{} {version}", def.main.name),
     ) {
-        eprintln!("warning: {e:#}; insert `{}` again", def.name);
+        eprintln!("warning: {e:#}; insert `{}` again", def.main.name);
         return Ok(());
     }
     link(&home_target(version, &inside), &at)
@@ -328,7 +328,7 @@ fn check_home(stage: &Path, inside: Option<&Path>, file: &str) -> Result<()> {
 
 /// A definition that turned from a program into an app, or back, cannot be switched to.
 pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
-    if old.app().is_some() != (def.kind == Kind::App) {
+    if old.app().is_some() != (def.main.kind == Kind::App) {
         bail!("`{name}` changed its `kind`; run `boy r {name}`, then `boy i {name}`");
     }
     Ok(())
@@ -347,7 +347,7 @@ fn take_over(
     folder: &Path,
     answers: Option<&mut dyn BufRead>,
 ) -> Result<()> {
-    let name = def.name.as_str();
+    let name = def.main.name.as_str();
     let not_mine = || {
         format!(
             "{} already exists and boy did not put it there; remove or move it, then run this again",
@@ -540,7 +540,7 @@ fn place_app(
     old_path: Option<&Path>,
     folder: &Path,
 ) -> Result<()> {
-    let name = def.name.as_str();
+    let name = def.main.name.as_str();
     let plat = def.current_plat()?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
     // An app has pairs only, so the files do not depend on `path`.
@@ -578,14 +578,14 @@ fn record_app(
     let mut links = Links::default();
     let run = || {
         for (command, file) in def.files(Path::new("")) {
-            if !is_ours_to_link(home, &command, &def.name, &ours) {
+            if !is_ours_to_link(home, &command, &def.main.name, &ours) {
                 continue;
             }
             links.set(&path.join(file), &home.bins().join(&command))?;
             entry.bins.push(command);
         }
         let mut lock = Lock::load(&home.lock())?;
-        lock.pkgs.insert(def.name.clone(), entry);
+        lock.pkgs.insert(def.main.name.clone(), entry);
         lock.save(&home.lock())
     };
     let result = run();
@@ -635,8 +635,10 @@ fn fetch(
     version: &str,
     file: &str,
 ) -> Result<PathBuf> {
-    let part = home.temp().join(format!("{}-{version}.part", def.name));
-    let fetched = http::download(&source.url(def, tag, file), &part)
+    let part = home
+        .temp()
+        .join(format!("{}-{version}.part", def.main.name));
+    let fetched = http::download(&source.url(def, tag, file)?, &part)
         .and_then(|()| check_sums(home, def, source, tag, version, file, &part));
     if let Err(e) = fetched {
         let _ = std::fs::remove_file(&part);
@@ -693,16 +695,18 @@ fn check_sums(
     file: &str,
     part: &Path,
 ) -> Result<()> {
-    let Some(sums) = &def.sums else {
+    let Some(sums) = &def.main.sums else {
         eprintln!(
             "warning: `{}` has no checksum file; inserting unverified",
-            def.name
+            def.main.name
         );
         return Ok(());
     };
     let sums_file = sums.name(version, file);
-    let sums_path = home.temp().join(format!("{}-{version}.sums", def.name));
-    http::download(&source.url(def, tag, &sums_file), &sums_path)?;
+    let sums_path = home
+        .temp()
+        .join(format!("{}-{version}.sums", def.main.name));
+    http::download(&source.url(def, tag, &sums_file)?, &sums_path)?;
     let text = std::fs::read_to_string(&sums_path);
     let _ = std::fs::remove_file(&sums_path);
     let text = text.with_context(|| format!("cannot read `{sums_file}`"))?;
@@ -1233,10 +1237,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path());
         home.ensure().unwrap();
-        let other = if defs::platform_key() == "macos-aarch64" {
-            "macos-x86_64"
+        let other = if defs::platform_key() == "macos-arm64" {
+            "macos-amd64"
         } else {
-            "macos-aarch64"
+            "macos-arm64"
         };
         let def = format!(
             "name = \"only\"\nfrom = \"github\"\nrepo = \"nobody/only\"\nbins = [\"only\"]\n\
@@ -1261,8 +1265,8 @@ mod tests {
     fn delta_definition_is_apple_silicon_only() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "delta").unwrap();
-        assert_eq!(def.plat.keys().collect::<Vec<_>>(), ["macos-aarch64"]);
-        let arm = &def.plat["macos-aarch64"];
+        assert_eq!(def.plat.keys().collect::<Vec<_>>(), ["macos-arm64"]);
+        let arm = &def.plat["macos-arm64"];
         assert_eq!(
             defs::expand(&arm.file, "0.22.0"),
             "delta-0.22.0-aarch64-apple-darwin.tar.gz"

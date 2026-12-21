@@ -7,15 +7,28 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+/// A definition, table by table as in its file (PRD section 6.2).
 #[derive(Debug, Deserialize)]
 pub struct Def {
+    pub main: Main,
+    /// Shell setup of a `cli` program.
+    pub init: Option<Init>,
+    /// What the program leaves under the user's home.
+    pub data: Option<crate::data::Data>,
+    /// The files, by platform (see `platform_key`).
+    pub plat: BTreeMap<String, Plat>,
+}
+
+/// The `[main]` table: what the program is and where it comes from.
+#[derive(Debug, Deserialize)]
+pub struct Main {
     pub name: String,
     /// One-line description, shown and searched by `boy s`.
-    #[serde(default)]
     pub info: String,
     #[serde(default)]
     pub kind: Kind,
-    pub from: String,
+    /// The source of a program that is not from GitHub.
+    pub from: Option<String>,
     pub repo: String,
     #[serde(default = "default_tags")]
     pub tags: String,
@@ -23,15 +36,11 @@ pub struct Def {
     /// `{ name = "path inside the package" }` (PRD section 6.2).
     #[serde(default)]
     pub bins: Vec<Bin>,
-    /// Shell setup of a `cli` program (`[init]`).
-    pub init: Option<Init>,
-    /// What the program leaves under the user's home (`[data]`).
-    pub data: Option<crate::data::Data>,
     /// The checksum file of a release.
     pub sums: Option<crate::sums::Sums>,
-    /// Where to download release files from instead of the GitHub release.
+    /// The whole download link, with `{version}`, `{part}` and `{file}`, when the files
+    /// are not in the GitHub release.
     pub site: Option<String>,
-    pub plat: BTreeMap<String, Plat>,
 }
 
 /// One entry of `bins`.
@@ -149,8 +158,11 @@ pub enum Kind {
 
 #[derive(Debug, Deserialize)]
 pub struct Plat {
+    /// The real name of the release file.
     pub file: String,
     pub path: String,
+    /// The piece of the link that names the platform, for a `site` with `{part}`.
+    pub part: Option<String>,
 }
 
 fn default_tags() -> String {
@@ -173,35 +185,85 @@ impl Def {
     /// left out, so a boy older than the registry still installs the program.
     pub fn read(text: &str) -> Result<(Self, Vec<String>)> {
         let mut unknown = Vec::new();
-        let def: Def = serde_ignored::deserialize(toml::Deserializer::parse(text)?, |path| {
-            // `?` marks an optional table such as `[init]`; it is not part of the key.
-            unknown.push(path.to_string().replace(".?", ""))
-        })?;
+        // `?` marks an optional table such as `[init]`; it is not part of the key.
+        let mut note = |path: serde_ignored::Path| unknown.push(path.to_string().replace(".?", ""));
+        let table: toml::Table = toml::from_str(text)?;
+        let def: Def = if table.contains_key("main") {
+            // From the text, so that an error names the line.
+            serde_ignored::deserialize(toml::Deserializer::parse(text)?, &mut note)?
+        } else {
+            let def = serde_ignored::deserialize(from_old_form(table)?, &mut note)?;
+            // The old form has no `[main]`: name the key as it is in the file.
+            for key in &mut unknown {
+                *key = key.trim_start_matches("main.").to_string();
+            }
+            def
+        };
         def.check_bins()?;
-        match def.kind {
+        match def.main.kind {
             Kind::Cli => def.check_cli()?,
             Kind::App => def.check_app()?,
         }
         if let Some(data) = &def.data {
             data.check()?;
         }
-        TagPattern::new(&def.tags)?;
-        if let Some(site) = &def.site {
-            if def.from != "github" {
-                bail!("`site` works only with `from = \"github\"` (check `site`)");
-            }
-            if !site.starts_with("https://") {
-                bail!("`site` must start with `https://`, not `{site}` (check `site`)");
-            }
-            if site.replace("{version}", "").contains(['{', '}']) {
-                bail!("`site` may use only `{{version}}`: `{site}` (check `site`)");
-            }
-        }
+        TagPattern::new(&def.main.tags)?;
+        def.check_site()?;
         Ok((def, unknown))
     }
 
+    /// `site` is the whole link: it must lead to the asked version, and every placeholder
+    /// in it must have a value on every platform.
+    fn check_site(&self) -> Result<()> {
+        let site = self.main.site.as_deref().unwrap_or_default();
+        for (key, plat) in &self.plat {
+            match &plat.part {
+                Some(_) if !site.contains("{part}") => {
+                    bail!("`part` of `{key}` is not used: `site` has no `{{part}}` (check `site`)")
+                }
+                Some(part) if part.is_empty() || part.contains(['{', '}']) => {
+                    bail!("`part` must be plain text, not `{part}` (check `part`)")
+                }
+                None if site.contains("{part}") => {
+                    bail!("`site` uses `{{part}}`, but `{key}` has no `part` (check `part`)")
+                }
+                _ => {}
+            }
+        }
+        if self.main.site.is_none() {
+            return Ok(());
+        }
+        if !self.is_github() {
+            bail!("`site` is only for programs from GitHub (check `from`)");
+        }
+        if !site.starts_with("https://") {
+            bail!("`site` must start with `https://`, not `{site}` (check `site`)");
+        }
+        let rest = ["{version}", "{part}", "{file}"]
+            .iter()
+            .fold(site.to_string(), |rest, known| rest.replace(known, ""));
+        if rest.contains(['{', '}']) {
+            bail!(
+                "`site` may use only `{{version}}`, `{{part}}` and `{{file}}`: `{site}` (check `site`)"
+            );
+        }
+        let versioned = |plat: &Plat| site.contains("{file}") && plat.file.contains("{version}");
+        if !site.contains("{version}") && !self.plat.values().all(versioned) {
+            bail!("the link has no version: `{site}` needs `{{version}}` (check `site`)");
+        }
+        if self.main.sums.is_some() && !site.contains("{file}") {
+            bail!("`sums` needs `{{file}}` in `site` to find the checksum file (check `sums`)");
+        }
+        Ok(())
+    }
+
+    /// Whether the version comes from GitHub, which needs no `from`.
+    pub fn is_github(&self) -> bool {
+        matches!(self.main.from.as_deref(), None | Some("github"))
+    }
+
     fn check_cli(&self) -> Result<()> {
-        if self.bins.is_empty() {
+        if self.main.bins.is_empty() {
             bail!("`bins` is empty");
         }
         if let Some(init) = &self.init {
@@ -218,7 +280,7 @@ impl Def {
     }
 
     fn check_app(&self) -> Result<()> {
-        if self.bins.iter().any(|b| matches!(b, Bin::Name(_))) {
+        if self.main.bins.iter().any(|b| matches!(b, Bin::Name(_))) {
             bail!(
                 "an app names its commands as pairs, such as `{{ zed = \"Contents/MacOS/cli\" }}` (check `bins`)"
             );
@@ -244,7 +306,7 @@ impl Def {
     /// Every command has a plain name and appears once; a pair names one command and a
     /// file inside the package.
     fn check_bins(&self) -> Result<()> {
-        for bin in &self.bins {
+        for bin in &self.main.bins {
             let Bin::Pair(pair) = bin else {
                 continue;
             };
@@ -273,7 +335,7 @@ impl Def {
 
     /// The command names the program puts in `bins/`.
     pub fn commands(&self) -> impl Iterator<Item = &String> {
-        self.bins.iter().flat_map(|bin| match bin {
+        self.main.bins.iter().flat_map(|bin| match bin {
             Bin::Name(name) => vec![name],
             Bin::Pair(pair) => pair.keys().collect(),
         })
@@ -284,11 +346,13 @@ impl Def {
     /// name, so a single command may have another file name.
     pub fn files(&self, exe: &Path) -> Vec<(String, PathBuf)> {
         let names = self
+            .main
             .bins
             .iter()
             .filter(|b| matches!(b, Bin::Name(_)))
             .count();
-        self.bins
+        self.main
+            .bins
             .iter()
             .flat_map(|bin| match bin {
                 Bin::Name(name) if names == 1 => vec![(name.clone(), exe.to_path_buf())],
@@ -327,8 +391,8 @@ impl Def {
         let (def, unknown) =
             Self::read(&text).with_context(|| format!("bad definition {}", file.display()))?;
         warn_unknown(&file, &unknown);
-        if def.name != name {
-            bail!("{} says its name is `{}`", file.display(), def.name);
+        if def.main.name != name {
+            bail!("{} says its name is `{}`", file.display(), def.main.name);
         }
         Ok(Some(def))
     }
@@ -340,14 +404,59 @@ impl Def {
             let have: Vec<&str> = self.plat.keys().map(String::as_str).collect();
             format!(
                 "`{}` is not available for this system ({key}); it has releases for {}",
-                self.name,
+                self.main.name,
                 have.join(", ")
             )
         })
     }
 
     pub fn tag_pattern(&self) -> TagPattern {
-        TagPattern::new(&self.tags).expect("validated in parse")
+        TagPattern::new(&self.main.tags).expect("validated in parse")
+    }
+}
+
+/// A definition as boy 0.8.8 and older wrote it, turned into today's form: its `[main]`
+/// keys were outside a table, the platforms had other names, and `site` was a folder.
+/// Goes away with the first boy after the registry has moved (PRD section 6.2).
+fn from_old_form(old: toml::Table) -> Result<toml::Table> {
+    let mut main = toml::Table::new();
+    let mut new = toml::Table::new();
+    for (key, value) in old {
+        match (key.as_str(), value) {
+            ("plat", toml::Value::Table(plats)) => {
+                let plats: toml::Table = plats
+                    .into_iter()
+                    .map(|(key, plat)| (new_platform(&key), plat))
+                    .collect();
+                new.insert(key, plats.into());
+            }
+            ("site", toml::Value::String(site)) => {
+                if site.replace("{version}", "").contains(['{', '}']) {
+                    bail!(
+                        "without `[main]`, `site` may use only `{{version}}`: `{site}` (check `site`)"
+                    );
+                }
+                let site = format!("{}/{{file}}", site.trim_end_matches('/'));
+                main.insert(key, site.into());
+            }
+            (_, value @ toml::Value::Table(_)) => {
+                new.insert(key, value);
+            }
+            (_, value) => {
+                main.insert(key, value);
+            }
+        }
+    }
+    main.entry("info").or_insert_with(|| "".into());
+    new.insert("main".into(), main.into());
+    Ok(new)
+}
+
+fn new_platform(old: &str) -> String {
+    match old {
+        "macos-x86_64" => "macos-amd64".into(),
+        "macos-aarch64" => "macos-arm64".into(),
+        other => other.into(),
     }
 }
 
@@ -380,13 +489,13 @@ pub fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// `macos-x86_64`, `macos-aarch64`, ...
+/// `macos-amd64`, `macos-arm64`, ...
 pub fn platform_key() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "x86_64") => "macos-x86_64",
-        ("macos", "aarch64") => "macos-aarch64",
-        ("linux", "x86_64") => "linux-x86_64",
-        ("linux", "aarch64") => "linux-aarch64",
+        ("macos", "x86_64") => "macos-amd64",
+        ("macos", "aarch64") => "macos-arm64",
+        ("linux", "x86_64") => "linux-amd64",
+        ("linux", "aarch64") => "linux-arm64",
         _ => "unsupported",
     }
 }
@@ -470,7 +579,7 @@ mod tests {
 
         std::fs::write(dir.path().join("jq.toml"), JQ).unwrap();
         assert_eq!(
-            Def::find(dir.path(), "jq").unwrap().unwrap().repo,
+            Def::find(dir.path(), "jq").unwrap().unwrap().main.repo,
             "jqlang/jq"
         );
     }
@@ -513,9 +622,9 @@ mod tests {
     #[test]
     fn parses_a_definition() {
         let def = Def::parse(JQ).unwrap();
-        assert_eq!(def.repo, "jqlang/jq");
-        assert_eq!(def.plat["macos-x86_64"].file, "jq-macos-amd64");
-        assert!(def.sums.is_none());
+        assert_eq!(def.main.repo, "jqlang/jq");
+        assert_eq!(def.plat["macos-amd64"].file, "jq-macos-amd64");
+        assert!(def.main.sums.is_none());
     }
 
     #[test]
@@ -532,7 +641,7 @@ mod tests {
             + "\n[init]\nnote = \"hi\"\nnope = 1\n";
         let (def, unknown) = Def::read(&text).unwrap();
         assert_eq!(unknown, ["init.nope", "sum"]);
-        assert!(def.sums.is_none());
+        assert!(def.main.sums.is_none());
         assert_eq!(def.init.unwrap().note.as_deref(), Some("hi"));
     }
 
@@ -565,15 +674,15 @@ mod tests {
         assert_eq!(def.tag_pattern().tag("0.75.0"), "v0.75.0");
         assert_eq!(def.tag_pattern().version("v0.75.0"), Some("0.75.0"));
         assert_eq!(
-            expand(&def.plat["macos-x86_64"].file, "0.75.0"),
+            expand(&def.plat["macos-amd64"].file, "0.75.0"),
             "fzf-0.75.0-darwin_amd64.tar.gz"
         );
         assert_eq!(
-            expand(&def.plat["macos-aarch64"].file, "0.75.0"),
+            expand(&def.plat["macos-arm64"].file, "0.75.0"),
             "fzf-0.75.0-darwin_arm64.tar.gz"
         );
         assert_eq!(
-            expand(def.sums.as_ref().unwrap().template(), "0.75.0"),
+            expand(def.main.sums.as_ref().unwrap().template(), "0.75.0"),
             "fzf_0.75.0_checksums.txt"
         );
     }
@@ -584,7 +693,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "helix").unwrap();
         assert_eq!(def.tag_pattern().tag("25.07.1"), "25.07.1");
-        let intel = &def.plat["macos-x86_64"];
+        let intel = &def.plat["macos-amd64"];
         assert_eq!(
             expand(&intel.file, "25.07.1"),
             "helix-25.07.1-x86_64-macos.tar.xz"
@@ -593,7 +702,7 @@ mod tests {
             expand(&intel.path, "25.07.1"),
             "helix-25.07.1-x86_64-macos/hx"
         );
-        let arm = &def.plat["macos-aarch64"];
+        let arm = &def.plat["macos-arm64"];
         assert_eq!(
             expand(&arm.file, "25.07.1"),
             "helix-25.07.1-aarch64-macos.tar.xz"
@@ -602,7 +711,7 @@ mod tests {
             expand(&arm.path, "25.07.1"),
             "helix-25.07.1-aarch64-macos/hx"
         );
-        assert!(def.sums.is_none(), "helix publishes no checksum file");
+        assert!(def.main.sums.is_none(), "helix publishes no checksum file");
     }
 
     /// ripgrep-all: several commands from one release folder.
@@ -615,7 +724,7 @@ mod tests {
             ["rga", "rga-preproc", "rga-fzf", "rga-fzf-open"]
         );
         assert_eq!(def.tag_pattern().tag("0.10.10"), "v0.10.10");
-        for (key, arch) in [("macos-x86_64", "x86_64"), ("macos-aarch64", "aarch64")] {
+        for (key, arch) in [("macos-amd64", "x86_64"), ("macos-arm64", "aarch64")] {
             let plat = &def.plat[key];
             assert_eq!(
                 expand(&plat.file, "0.10.10"),
@@ -681,7 +790,7 @@ mod tests {
         for (name, version, tag, intel, arm) in cases {
             let def = Def::load(&dir, name).unwrap();
             assert_eq!(def.tag_pattern().tag(version), tag, "{name}");
-            for (key, (file, path)) in [("macos-x86_64", intel), ("macos-aarch64", arm)] {
+            for (key, (file, path)) in [("macos-amd64", intel), ("macos-arm64", arm)] {
                 let plat = &def.plat[key];
                 assert_eq!(expand(&plat.file, version), file, "{name} {key}");
                 assert_eq!(expand(&plat.path, version), path, "{name} {key}");
@@ -696,7 +805,7 @@ mod tests {
         ] {
             let def = Def::load(&dir, name).unwrap();
             assert_eq!(
-                expand(def.sums.as_ref().unwrap().template(), "2.106.0"),
+                expand(def.main.sums.as_ref().unwrap().template(), "2.106.0"),
                 sums
             );
         }
@@ -734,9 +843,9 @@ mod tests {
         ] {
             let def = Def::load(&dir, name).unwrap();
             assert_eq!(def.tag_pattern().tag(version), tag, "{name}");
-            assert_eq!(def.sums.as_ref().map(|s| s.template()), sums, "{name}");
-            assert_eq!(def.plat["macos-x86_64"].file, intel);
-            assert_eq!(def.plat["macos-aarch64"].file, arm);
+            assert_eq!(def.main.sums.as_ref().map(|s| s.template()), sums, "{name}");
+            assert_eq!(def.plat["macos-amd64"].file, intel);
+            assert_eq!(def.plat["macos-arm64"].file, arm);
         }
     }
 
@@ -762,8 +871,8 @@ mod tests {
         for (name, version, tag, sums, intel, arm) in cases {
             let def = Def::load(&dir, name).unwrap();
             assert_eq!(def.tag_pattern().tag(version), tag, "{name}");
-            assert_eq!(def.sums.as_ref().map(|s| s.template()), sums, "{name}");
-            for (key, (file, path)) in [("macos-x86_64", intel), ("macos-aarch64", arm)] {
+            assert_eq!(def.main.sums.as_ref().map(|s| s.template()), sums, "{name}");
+            for (key, (file, path)) in [("macos-amd64", intel), ("macos-arm64", arm)] {
                 let plat = &def.plat[key];
                 assert_eq!(expand(&plat.file, version), file, "{name} {key}");
                 assert_eq!(expand(&plat.path, version), path, "{name} {key}");
@@ -777,8 +886,11 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "amm").unwrap();
         assert_eq!(def.tag_pattern().tag("3.0.9"), "3.0.9");
-        assert!(def.sums.is_none(), "Ammonite publishes no checksum file");
-        for key in ["macos-x86_64", "macos-aarch64"] {
+        assert!(
+            def.main.sums.is_none(),
+            "Ammonite publishes no checksum file"
+        );
+        for key in ["macos-amd64", "macos-arm64"] {
             let plat = &def.plat[key];
             assert_eq!(expand(&plat.file, "3.0.9"), "3.8-3.0.9", "{key}");
             assert_eq!(plat.path, "amm", "{key}");
@@ -791,8 +903,8 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "sbtn").unwrap();
         assert_eq!(def.tag_pattern().tag("2.1.1"), "v2.1.1");
-        assert!(def.sums.is_none(), "sbtn publishes no checksum file");
-        for key in ["macos-x86_64", "macos-aarch64"] {
+        assert!(def.main.sums.is_none(), "sbtn publishes no checksum file");
+        for key in ["macos-amd64", "macos-arm64"] {
             let plat = &def.plat[key];
             assert_eq!(
                 expand(&plat.file, "2.1.1"),
@@ -814,10 +926,10 @@ mod tests {
         );
         assert_eq!(def.tag_pattern().tag("27.0.1.1"), "27.0.1.1");
         assert_eq!(
-            def.sums.as_ref().map(|s| s.template()),
+            def.main.sums.as_ref().map(|s| s.template()),
             Some("{file}.sha256")
         );
-        for (key, arch) in [("macos-x86_64", "x64"), ("macos-aarch64", "aarch64")] {
+        for (key, arch) in [("macos-amd64", "x64"), ("macos-arm64", "aarch64")] {
             let plat = &def.plat[key];
             assert_eq!(
                 expand(&plat.file, "27.0.1.1"),
@@ -830,26 +942,85 @@ mod tests {
         }
     }
 
+    /// An old `site` is a folder: the file name goes at its end.
     #[test]
-    fn site_is_an_https_address_for_github_programs_only() {
-        let with =
-            |site: &str| Def::parse(&JQ.replace("tags", &format!("site = \"{site}\"\ntags")));
-        assert!(
-            with("https://example.org/{version}")
-                .unwrap()
-                .site
-                .is_some()
+    fn reads_the_old_form() {
+        let old = |text: &str| Def::parse(text).unwrap();
+        let def = old(&JQ.replace("tags", "site = \"https://example.org/{version}/\"\ntags"));
+        assert_eq!(
+            def.main.site.as_deref(),
+            Some("https://example.org/{version}/{file}")
         );
-        let typo = with("https://example.org/{versoin}")
-            .unwrap_err()
-            .to_string();
-        assert!(typo.contains("only `{version}`"), "{typo}");
-        let err = with("http://example.org").unwrap_err().to_string();
-        assert!(err.contains("https://"), "{err}");
-        let oracle = JQ
-            .replace("\"github\"", "\"oracle\"")
-            .replace("tags", "site = \"https://example.org\"\ntags");
-        assert!(Def::parse(&oracle).is_err());
+        assert_eq!(def.main.info, "");
+        assert_eq!(
+            def.plat.keys().collect::<Vec<_>>(),
+            ["macos-amd64", "macos-arm64"]
+        );
+        let err = Def::parse(&JQ.replace("tags", "site = \"https://example.org/{file}\"\ntags"));
+        assert!(err.unwrap_err().to_string().contains("without `[main]`"));
+
+        let def = old(&(JQ.to_string() + "\n[data]\ndirs = [\"~/.config/jq\"]"));
+        assert!(def.data.is_some() && def.init.is_none());
+    }
+
+    const CODE: &str = r#"
+        [main]
+        name = "code"
+        info = "Editor"
+        repo = "a/code"
+        kind = "app"
+        site = "https://example.org/{version}/{part}/stable"
+
+        [plat]
+        macos-amd64 = { part = "x64-dmg", file = "Code-x64.dmg", path = "Code.app" }
+        macos-arm64 = { part = "arm64-dmg", file = "Code-arm64.dmg", path = "Code.app" }
+    "#;
+
+    #[test]
+    fn reads_the_form_with_main() {
+        let def = Def::parse(CODE).unwrap();
+        assert_eq!(def.main.name, "code");
+        assert!(def.is_github());
+        assert_eq!(def.plat["macos-arm64"].part.as_deref(), Some("arm64-dmg"));
+
+        let err = Def::parse(&CODE.replace("info = \"Editor\"", "")).unwrap_err();
+        assert!(err.to_string().contains("missing field `info`"), "{err}");
+
+        // The two forms do not mix: a key outside a table is left out and named.
+        let (_, unknown) = Def::read(&("tags = \"x\"\n".to_string() + CODE)).unwrap();
+        assert_eq!(unknown, ["tags"]);
+        let (_, unknown) = Def::read(&CODE.replace("kind", "sum = \"x\"\nkind")).unwrap();
+        assert_eq!(unknown, ["main.sum"]);
+    }
+
+    #[test]
+    fn a_site_is_checked_against_its_placeholders() {
+        let bad = |from: &str, to: &str, says: &str| {
+            assert!(CODE.contains(from), "{from}");
+            let err = Def::parse(&CODE.replace(from, to)).unwrap_err().to_string();
+            assert!(err.contains(says), "{to}: {err}");
+        };
+        bad("https://", "http://", "must start with `https://`");
+        bad("{version}/", "{versoin}/{version}/", "may use only");
+        bad("{version}/", "", "has no version");
+        bad("part = \"arm64-dmg\", ", "", "`macos-arm64` has no `part`");
+        bad("{part}/", "", "is not used");
+        bad("\"x64-dmg\"", "\"{version}\"", "must be plain text");
+        bad("kind", "sums = \"SUMS\"\nkind", "`sums` needs `{file}`");
+        bad(
+            "kind",
+            "from = \"oracle\"\nkind",
+            "only for programs from GitHub",
+        );
+
+        // The version may come with the file name, but then on every platform.
+        let by_file = CODE
+            .replace("{version}/{part}/stable", "{file}")
+            .replace("part = \"x64-dmg\", ", "")
+            .replace("part = \"arm64-dmg\", ", "")
+            .replace("Code-x64", "Code-{version}-x64");
+        assert!(Def::parse(&by_file).is_err());
+        assert!(Def::parse(&by_file.replace("Code-arm64", "Code-{version}-arm64")).is_ok());
     }
 
     #[test]
@@ -875,14 +1046,14 @@ mod tests {
     #[test]
     fn parses_an_app() {
         let def = Def::parse(ZED).unwrap();
-        assert_eq!(def.kind, Kind::App);
+        assert_eq!(def.main.kind, Kind::App);
         assert_eq!(def.commands().collect::<Vec<_>>(), ["zed"]);
     }
 
     #[test]
     fn a_program_is_a_command_line_one_that_boy_updates_unless_it_says_otherwise() {
         let def = Def::parse(JQ).unwrap();
-        assert_eq!(def.kind, Kind::Cli);
+        assert_eq!(def.main.kind, Kind::Cli);
         assert_eq!(def.commands().collect::<Vec<_>>(), ["jq"]);
     }
 
