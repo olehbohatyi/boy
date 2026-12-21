@@ -230,7 +230,9 @@ impl Tool {
     /// The tool for these paths. `diskutil image` reads them as URLs: on macOS 13 a
     /// space, `%`, `#`, `?`, `[` or a non-ASCII letter makes it fail or read another
     /// path, so for any path with more than letters, digits and `/._-+:` `hdiutil`
-    /// mounts the image.
+    /// mounts the image. So it does for an image with a license agreement, such as
+    /// Zed's: `diskutil image` refuses it (macOS 13) or opens a window with the license
+    /// and waits for a click, without end when there is no one to click (macOS 15).
     fn pick(dmg: &Path, mount: &Path) -> Self {
         let plain = |path: &Path| {
             path.as_os_str()
@@ -238,12 +240,19 @@ impl Tool {
                 .iter()
                 .all(|&b| b.is_ascii_alphanumeric() || b"/._-+:".contains(&b))
         };
-        if plain(dmg) && plain(mount) {
-            Tool::find()
+        if plain(dmg) && plain(mount) && Tool::find() == Tool::Diskutil && !has_license(dmg) {
+            Tool::Diskutil
         } else {
             Tool::Hdiutil
         }
     }
+}
+
+/// Whether the image carries a license agreement. A file `hdiutil` cannot read has
+/// none; mounting it says what is wrong.
+fn has_license(dmg: &Path) -> bool {
+    run(Command::new(HDIUTIL).arg("imageinfo").arg(dmg))
+        .is_ok_and(|info| info.contains("Software License Agreement: true"))
 }
 
 /// A mounted disk image, unmounted when dropped.
@@ -255,20 +264,7 @@ struct Image {
 }
 
 impl Image {
-    /// Mount with `tool`. What `diskutil image` cannot open, `hdiutil` may: an image
-    /// with a license agreement, such as Zed's, is refused by the first one.
     fn attach(dmg: &Path, mount: &Path, tool: Tool) -> Result<Self> {
-        let image = match tool {
-            Tool::Diskutil => Self::attach_with(dmg, mount, Tool::Diskutil).or_else(|first| {
-                Self::attach_with(dmg, mount, Tool::Hdiutil)
-                    .map_err(|e| anyhow::anyhow!("{first:#}; {e:#}"))
-            }),
-            Tool::Hdiutil => Self::attach_with(dmg, mount, Tool::Hdiutil),
-        };
-        image.context("cannot open the .dmg; the download may be damaged")
-    }
-
-    fn attach_with(dmg: &Path, mount: &Path, tool: Tool) -> Result<Self> {
         std::fs::create_dir_all(mount)
             .with_context(|| format!("cannot create {}", mount.display()))?;
         let mut command = match tool {
@@ -299,7 +295,7 @@ impl Image {
                 let _ = std::fs::remove_dir(mount);
                 // `hdiutil` asks to accept a license agreement in plain text, gets no
                 // answer and cancels.
-                Err(e)
+                Err(e).context("cannot open the .dmg; the download may be damaged")
             }
         }
     }
@@ -844,8 +840,9 @@ pub mod tests {
             .arg("")
             .arg(dmg))
         .unwrap();
-        let info = run(Command::new(HDIUTIL).arg("imageinfo").arg(dmg)).unwrap();
-        assert!(info.contains("Software License Agreement: true"), "{info}");
+        // `diskutil image` must not get such an image: on macOS 15 it would never return.
+        assert!(has_license(dmg));
+        assert_eq!(Tool::pick(dmg, dmg), Tool::Hdiutil);
     }
 
     /// Zed's image is like this one: a license in RTF only.
@@ -853,16 +850,15 @@ pub mod tests {
     fn copies_an_app_out_of_an_image_with_a_license() {
         let dir = tempfile::tempdir().unwrap();
         let dmg = image(dir.path(), app);
+        assert!(!has_license(&dmg));
         add_license(&dmg, "RTF ");
         let mount = dir.path().join("mount");
+        let out = dir.path().join("Out.app");
 
-        for tool in tools() {
-            let out = dir.path().join(format!("{tool:?}.app"));
-            copy_with(tool, &dmg, "Test.app", &mount, &out).unwrap();
+        copy_app(&dmg, "Test.app", &mount, &out).unwrap();
 
-            assert!(out.join("Contents/MacOS/test").is_file(), "{tool:?}");
-            assert_unmounted(&mount, &dmg);
-        }
+        assert!(out.join("Contents/MacOS/test").is_file());
+        assert_unmounted(&mount, &dmg);
     }
 
     /// `hdiutil` asks to accept one in plain text: without an answer boy fails and
@@ -873,23 +869,14 @@ pub mod tests {
         let dmg = image(dir.path(), app);
         add_license(&dmg, "TEXT");
         let mount = dir.path().join("mount");
+        let out = dir.path().join("Out.app");
 
-        for tool in tools() {
-            let out = dir.path().join("Out.app");
-            let err = copy_with(tool, &dmg, "Test.app", &mount, &out).unwrap_err();
+        let err = copy_app(&dmg, "Test.app", &mount, &out).unwrap_err();
 
-            let err = format!("{err:#}");
-            assert!(err.contains("cannot open the .dmg"), "{tool:?}: {err}");
-            assert!(err.contains("hdiutil failed"), "{tool:?}: {err}");
-            // Both tools say why.
-            assert_eq!(
-                err.contains("diskutil failed"),
-                tool == Tool::Diskutil,
-                "{err}"
-            );
-            assert!(!out.exists());
-            assert_unmounted(&mount, &dmg);
-        }
+        let err = format!("{err:#}");
+        assert!(err.contains("cannot open the .dmg"), "{err}");
+        assert!(!out.exists());
+        assert_unmounted(&mount, &dmg);
     }
 
     #[test]
