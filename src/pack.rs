@@ -255,7 +255,18 @@ struct Image {
 }
 
 impl Image {
+    /// Mount with `tool`. What `diskutil image` cannot open, `hdiutil` may: an image
+    /// with a license agreement, such as Zed's, is refused by the first one.
     fn attach(dmg: &Path, mount: &Path, tool: Tool) -> Result<Self> {
+        let image = match tool {
+            Tool::Diskutil => Self::attach_with(dmg, mount, Tool::Diskutil)
+                .or_else(|_| Self::attach_with(dmg, mount, Tool::Hdiutil)),
+            Tool::Hdiutil => Self::attach_with(dmg, mount, Tool::Hdiutil),
+        };
+        image.context("cannot open the .dmg; the download may be damaged")
+    }
+
+    fn attach_with(dmg: &Path, mount: &Path, tool: Tool) -> Result<Self> {
         std::fs::create_dir_all(mount)
             .with_context(|| format!("cannot create {}", mount.display()))?;
         let mut command = match tool {
@@ -284,8 +295,9 @@ impl Image {
             }),
             Err(e) => {
                 let _ = std::fs::remove_dir(mount);
-                // An image with a license agreement waits for an answer and gets none.
-                Err(e).context("cannot open the .dmg; the download may be damaged")
+                // `hdiutil` asks to accept a license agreement in plain text, gets no
+                // answer and cancels.
+                Err(e)
             }
         }
     }
@@ -779,6 +791,98 @@ pub mod tests {
         let err = with_app(&dmg, "Test.app", &mount, |_| -> Result<()> { bail!("odd") });
         assert_eq!(err.unwrap_err().to_string(), "odd");
         assert_unmounted(&mount, &dmg);
+    }
+
+    /// Add a license agreement to `dmg`, its text in a resource `kind`.
+    fn add_license(dmg: &Path, kind: &str) {
+        let item = |hex: &str| {
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            // A plist takes a resource as base64 only.
+            let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut data = String::new();
+            for three in bytes.chunks(3) {
+                let n = (0..3).fold(0, |n, i| {
+                    n << 8 | u32::from(three.get(i).copied().unwrap_or(0))
+                });
+                for i in 0..4 {
+                    data.push(if i <= three.len() {
+                        table[(n >> (18 - 6 * i) & 63) as usize] as char
+                    } else {
+                        '='
+                    });
+                }
+            }
+            format!(
+                "<array><dict><key>Attributes</key><string>0x0000</string>\
+                 <key>Data</key><data>{data}</data><key>ID</key><string>5000</string>\
+                 <key>Name</key><string></string></dict></array>"
+            )
+        };
+        let hex = |text: &str| text.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+        let words: String = ["English", "Agree", "Disagree", "Print", "Save", "Agree?"]
+            .iter()
+            .map(|w| format!("{:02x}{}", w.len(), hex(w)))
+            .collect();
+        let plist = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>LPic</key>{}<key>STR#</key>{}<key>{kind}</key>{}</dict></plist>\n",
+            item("00000001000000000000"),
+            item(&format!("0006{words}")),
+            item(&hex("{\\rtf1 The terms.}")),
+        );
+        let file = dmg.with_extension("xml");
+        std::fs::write(&file, plist).unwrap();
+        // The empty argument is needed: `udifrez` takes the image after it.
+        run(Command::new(HDIUTIL)
+            .args(["udifrez", "-xml"])
+            .arg(&file)
+            .arg("")
+            .arg(dmg))
+        .unwrap();
+        let info = run(Command::new(HDIUTIL).arg("imageinfo").arg(dmg)).unwrap();
+        assert!(info.contains("Software License Agreement: true"), "{info}");
+    }
+
+    /// Zed's image is like this one: a license in RTF only.
+    #[test]
+    fn copies_an_app_out_of_an_image_with_a_license() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = image(dir.path(), app);
+        add_license(&dmg, "RTF ");
+        let mount = dir.path().join("mount");
+
+        for tool in tools() {
+            let out = dir.path().join(format!("{tool:?}.app"));
+            copy_with(tool, &dmg, "Test.app", &mount, &out).unwrap();
+
+            assert!(out.join("Contents/MacOS/test").is_file(), "{tool:?}");
+            assert_unmounted(&mount, &dmg);
+        }
+    }
+
+    /// `hdiutil` asks to accept one in plain text: without an answer boy fails and
+    /// does not wait.
+    #[test]
+    fn an_image_that_asks_to_accept_its_license_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = image(dir.path(), app);
+        add_license(&dmg, "TEXT");
+        let mount = dir.path().join("mount");
+
+        for tool in tools() {
+            let out = dir.path().join("Out.app");
+            let err = copy_with(tool, &dmg, "Test.app", &mount, &out).unwrap_err();
+
+            assert!(
+                format!("{err:#}").contains("cannot open the .dmg"),
+                "{tool:?}: {err:#}"
+            );
+            assert!(!out.exists());
+            assert_unmounted(&mount, &dmg);
+        }
     }
 
     #[test]
