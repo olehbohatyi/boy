@@ -1,0 +1,24 @@
+name = "dbx"
+info = "Database client for MySQL, PostgreSQL, SQLite, Redis, MongoDB and many more"
+from = "github"
+repo = "t8y2/dbx"
+kind = "app"
+bins = [{ dbx = "Contents/MacOS/dbx" }]
+
+# What DBX leaves under the home: connections, history and settings, caches, logs,
+# web storage, preferences and the saved window state.
+[data]
+dirs = [
+  "~/Library/Application Support/com.dbx.app",
+  "~/Library/Caches/com.dbx.app",
+  "~/Library/Logs/com.dbx.app",
+  "~/Library/WebKit/com.dbx.app",
+  "~/Library/Preferences/com.dbx.app.plist",
+  "~/Library/Saved Application State/com.dbx.app.savedState",
+]
+
+# The release has no checksum file for the images. It also holds `-beta` images of the
+# same version; the template names the stable one.
+[plat]
+macos-x86_64  = { file = "DBX_{version}_x64.dmg", path = "DBX.app" }
+macos-aarch64 = { file = "DBX_{version}_arm64.dmg", path = "DBX.app" }
