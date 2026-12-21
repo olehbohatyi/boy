@@ -101,9 +101,9 @@ All keys have four letters.
 | `tags` | no | Release tag pattern. Default `v{version}`. |
 | `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
 | `sums` | no | Name of the checksum file in the release, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
-| `site` | no | `github` only. An `https://` address the release files and checksum files are downloaded from instead of the GitHub release; the version still comes from GitHub. May contain `{version}` and no other placeholder. |
+| `site` | no | `github` only. An `https://` address the release files and checksum files are downloaded from instead of the GitHub release; the version still comes from GitHub. May contain `{version}` and no other placeholder. A platform entry may have a `site` of its own (see below). |
 | `[data]` | no | Folders and files the program leaves under the user's home (settings, caches, logs); `boy r` can remove them too (section 6.6). |
-| `[plat]` | yes | One entry per supported platform: `file` is the release file name, `path` is the executable inside the archive (or the name to save a bare binary as); for `app` it is the name of the `.app` inside the file. |
+| `[plat]` | yes | One entry per supported platform: `file` is the release file name, `path` is the executable inside the archive (or the name to save a bare binary as); for `app` it is the name of the `.app` inside the file. `site`, optional, is the full download link of that file (see below). |
 
 `{version}` is the version without the tag's prefix. Platform keys in v1 are `macos-x86_64` and `macos-aarch64`. If the current platform has no entry, boy says the program is not available for this system and stops.
 
@@ -150,6 +150,25 @@ bins = [{ zed = "Contents/MacOS/cli" }]        # an app: pairs only
 A command name is plain (letters, digits, `-`, `_`, `.`) and appears once. A path in a pair stays inside the package: no `/` at the start, no `..`, and a link in it may not lead out. An app may have no commands at all.
 
 boy 0.8.4 and older know only names in `bins`, and `link` instead of pairs for an app: they report `bad definition` for a definition with a pair until `boy u boy` has run.
+
+**Links.** The version of a `github` program always comes from GitHub; `site` says where the file is when it is not in the GitHub release. It has two forms:
+
+- **At the top**, a folder: boy adds `/` and the file name. For a site that keeps its files under their release names, such as `https://get.helm.sh`.
+- **In a platform entry**, the full link of that platform's file: boy adds nothing to it. For a site whose link does not end in the file name.
+
+```toml
+[plat]
+macos-x86_64  = { file = "VSCode-darwin-x64.dmg", path = "Visual Studio Code.app", site = "https://update.code.visualstudio.com/{version}/darwin-x64-dmg/stable" }
+macos-aarch64 = { file = "VSCode-darwin-arm64.dmg", path = "Visual Studio Code.app", site = "https://update.code.visualstudio.com/{version}/darwin-arm64-dmg/stable" }
+```
+
+The rules are the same for both: `github` only, `https://` only, `{version}` and no other placeholder. In a platform entry `{version}` is required: without it the link would give the latest file under any version. `file` is still required there: boy does not take a name from the link or the server, and `file` gives the format to unpack and the name to look for in `sums`.
+
+The link of a platform entry is for the release file only and goes before the `site` at the top. The checksum file is still looked for at the top `site`, or in the GitHub release if there is none.
+
+A program fits only if its GitHub releases are up to date and its tag gives the version in the link. Both are checked in review. Warp, for one, does not fit: its releases on GitHub are months behind its site.
+
+The `site` of a platform entry comes with boy 0.8.9; definitions use it only after that release. boy 0.8.8 leaves the key out with a warning, looks for the file in the GitHub release, does not find it and changes nothing.
 
 Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, `.dmg` (only for `kind = "app"`), and bare binaries.
 
@@ -317,8 +336,8 @@ dirs = [
 boy uses no GitHub API and no tokens. It only follows public links.
 
 - **Latest version:** request `https://github.com/<repo>/releases/latest`. GitHub answers with a redirect to `/releases/tag/<tag>`. boy reads the tag from the redirect and extracts `{version}` using the `tags` pattern.
-- **Download:** `https://github.com/<repo>/releases/download/<tag>/<file>`.
-- **Checksum:** if `sums` is set, boy downloads that file from the same release and checks the SHA-256 of the downloaded file against it. On a mismatch boy refuses to install. If `sums` is not set, boy installs and prints a warning.
+- **Download:** `https://github.com/<repo>/releases/download/<tag>/<file>`, or the link from `site` (section 6.2). A site may get a new version later than GitHub: until then the link answers 404, boy says so and changes nothing.
+- **Checksum:** if `sums` is set, boy downloads that file from the same release (or from the top `site`) and checks the SHA-256 of the downloaded file against it. On a mismatch boy refuses to install. If `sums` is not set, boy installs and prints a warning.
 
 All requests, redirects included, must be `https`.
 
