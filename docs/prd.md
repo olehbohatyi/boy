@@ -87,53 +87,71 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 
 ### 6.2 Definition format
 
-All keys have four letters.
+A definition is a set of tables, and boy reads the whole file into one object of the same shape:
 
-**Unknown keys:** a key boy does not know, at the top or inside a table such as `[init]`, is left out with a warning that names the file and the key: `warning: defs/jq.toml: unknown key `sum`, ignored (check the spelling, or update boy with `boy u boy`)`. So a boy older than the registry still installs a program whose definition has a newer key, and a typo is still seen. In the registry itself an unknown key is an error: a test reads every file in `defs/` and fails on any, so a typo never reaches the registry. boy 0.8.7 and older reject unknown keys with `bad definition`.
+| Table | Required | Meaning |
+|---|---|---|
+| `[main]` | yes | What the program is and where it comes from. |
+| `[init]` | no | What the program needs from the shell; `cli` only (section 6.4). |
+| `[data]` | no | Folders and files the program leaves under the user's home (settings, caches, logs); `boy r` can remove them too (section 6.6). |
+| `[plat]` | yes | The files, one entry per supported platform, at least one. |
+
+There are no keys outside a table. All tables and keys have four letters; only the platform names in `[plat]` are longer.
+
+**Unknown keys:** a key boy does not know, a table or a key inside one, is left out with a warning that names the file and the key: `warning: defs/jq.toml: unknown key `main.sum`, ignored (check the spelling, or update boy with `boy u boy`)`. So a boy older than the registry still installs a program whose definition has a newer key, and a typo is still seen. In the registry itself an unknown key is an error: a test reads every file in `defs/` and fails on any, so a typo never reaches the registry. boy 0.8.7 and older reject unknown keys with `bad definition`.
+
+Keys of `[main]`:
 
 | Key | Required | Meaning |
 |---|---|---|
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
-| `info` | no | One-line description, shown and searched by `boy s`. Every registry definition has one. |
+| `info` | yes | One-line description, shown and searched by `boy s`. |
 | `kind` | no | What the program is: `cli` (default), a command-line program linked in `bins/`, or `app`, a macOS desktop app copied to `/Applications` (section 6.5). |
-| `from` | yes | Source type. Selects the implementation that fetches it: `github`, `oracle` or `python`. |
-| `repo` | yes | Where the program lives in that source: for `github` the repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `python` the Python series, for example `3.15`. |
+| `from` | no | Source type, for a program that is not from GitHub: `oracle` or `python` (section 6.3). Without it the program is from GitHub. |
+| `repo` | yes | Where the version comes from: the GitHub repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `python` the Python series, for example `3.15`. |
 | `tags` | no | Release tag pattern. Default `v{version}`. |
 | `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
-| `sums` | no | Name of the checksum file in the release, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
-| `site` | no | `github` only. The full download link as a template, when the files are not in the GitHub release; the version still comes from GitHub (see Links below). Default: the GitHub release link. |
-| `[data]` | no | Folders and files the program leaves under the user's home (settings, caches, logs); `boy r` can remove them too (section 6.6). |
-| `[plat]` | yes | One entry per supported platform: `file` is the release file name, or the part of the link that names the platform (see Links below), `path` is the executable inside the archive (or the name to save a bare binary as); for `app` it is the name of the `.app` inside the file. |
+| `sums` | no | Name of the checksum file, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
+| `site` | no | The full download link as a template, for a program whose files are not in its GitHub release (see Links below). Not with `from`. |
 
-`{version}` is the version without the tag's prefix. Platform keys in v1 are `macos-x86_64` and `macos-aarch64`. If the current platform has no entry, boy says the program is not available for this system and stops.
+Keys of an entry in `[plat]`:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `file` | yes | The real name of the release file. Its ending says how to unpack it, and `sums` is searched for it. May contain `{version}`. |
+| `path` | yes | The executable inside the archive (or the name to save a bare binary as); for `app` the name of the `.app` inside the file. `bins` starts from it. May contain `{version}`. |
+| `part` | no | The piece of the link that names the platform, for a `site` with `{part}`. Plain text. |
+
+`{version}` is the version without the tag's prefix. The platforms in v1 are `macos-amd64` (Intel) and `macos-arm64` (Apple Silicon). If the current platform has no entry, boy says the program is not available for this system and stops.
 
 Example: a bare binary with a tag prefix and a checksum file.
 
 ```toml
+[main]
 name = "jq"
 info = "Command-line JSON processor"
-from = "github"
 repo = "jqlang/jq"
 tags = "jq-{version}"
 bins = ["jq"]
 sums = "sha256sum.txt"
 
 [plat]
-macos-x86_64  = { file = "jq-macos-amd64", path = "jq" }
-macos-aarch64 = { file = "jq-macos-arm64", path = "jq" }
+macos-amd64 = { file = "jq-macos-amd64", path = "jq" }
+macos-arm64 = { file = "jq-macos-arm64", path = "jq" }
 ```
 
 Example: an archive with the binary in a subfolder and no checksum file.
 
 ```toml
+[main]
 name = "hyperfine"
-from = "github"
+info = "Command-line benchmarking tool"
 repo = "sharkdp/hyperfine"
 bins = ["hyperfine"]
 
 [plat]
-macos-x86_64  = { file = "hyperfine-v{version}-x86_64-apple-darwin.tar.gz", path = "hyperfine-v{version}-x86_64-apple-darwin/hyperfine" }
-macos-aarch64 = { file = "hyperfine-v{version}-aarch64-apple-darwin.tar.gz", path = "hyperfine-v{version}-aarch64-apple-darwin/hyperfine" }
+macos-amd64 = { file = "hyperfine-v{version}-x86_64-apple-darwin.tar.gz", path = "hyperfine-v{version}-x86_64-apple-darwin/hyperfine" }
+macos-arm64 = { file = "hyperfine-v{version}-aarch64-apple-darwin.tar.gz", path = "hyperfine-v{version}-aarch64-apple-darwin/hyperfine" }
 ```
 
 **Commands.** `bins` is the one place a definition names commands, for a command-line program and an app alike. An entry is one of two forms:
@@ -151,51 +169,56 @@ A command name is plain (letters, digits, `-`, `_`, `.`) and appears once. A pat
 
 boy 0.8.4 and older know only names in `bins`, and `link` instead of pairs for an app: they report `bad definition` for a definition with a pair until `boy u boy` has run.
 
-**Links.** Every `github` program, command-line or app, gets its download link in one way: boy takes the version from GitHub and fills in the template `site`. A definition without `site` uses the link of the GitHub release:
+**Links.** For a program from GitHub the version always comes from `repo` (section 7). Where the file comes from depends on `site`:
 
-```
-https://github.com/{repo}/releases/download/{tag}/{file}
-```
+- **Without `site`**, from the GitHub release: `https://github.com/<repo>/releases/download/<tag>/<file>`. This is the usual case.
+- **With `site`**, from that link. `site` is always the whole link; boy fills in the placeholders and adds nothing.
+
+A placeholder has the name of what it stands for:
 
 | Placeholder | Filled with |
 |---|---|
-| `{version}` | the version, without the tag's prefix |
-| `{tag}` | the whole release tag |
-| `{repo}` | `repo` |
-| `{file}` | `file` of the current platform, with its own `{version}` filled in |
+| `{version}` | the version, from GitHub |
+| `{part}` | `part` of the current platform |
+| `{file}` | `file` of the current platform, with its `{version}` filled in |
 
 ```toml
 site = "https://get.helm.sh/{file}"                                               # helm
 site = "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/{version}/{file}"    # mill
-site = "https://update.code.visualstudio.com/{version}/{file}/stable"             # VS Code
+site = "https://update.code.visualstudio.com/{version}/{part}/stable"             # VS Code
 ```
 
-`site` is always the full link: boy adds nothing to it. It starts with `https://`, contains `{file}`, has no other placeholders, and the filled-in link must depend on the version (`{version}` or `{tag}` in `site`, or `{version}` in `file`): a link to "the latest file" could give another version than the one boy records.
-
-**File name.** Some sites do not have the file name in the link. For VS Code `file` is only the part that names the platform, and the site redirects to the file itself:
+Example: an app whose link does not have the file name in it.
 
 ```toml
+[main]
+name = "vscode"
+info = "Code editor"
+repo = "microsoft/vscode"
+tags = "{version}"
+kind = "app"
+bins = [{ code = "Contents/Resources/app/bin/code" }]
+site = "https://update.code.visualstudio.com/{version}/{part}/stable"
+
 [plat]
-macos-x86_64  = { file = "darwin-x64-dmg", path = "Visual Studio Code.app" }
-macos-aarch64 = { file = "darwin-arm64-dmg", path = "Visual Studio Code.app" }
+macos-amd64 = { part = "darwin-x64-dmg", file = "VSCode-darwin-x64.dmg", path = "Visual Studio Code.app" }
+macos-arm64 = { part = "darwin-arm64-dmg", file = "VSCode-darwin-arm64.dmg", path = "Visual Studio Code.app" }
 ```
 
-```
-https://update.code.visualstudio.com/1.151.1/darwin-x64-dmg/stable
-  -> https://vscode.download.prss.microsoft.com/.../VSCode-darwin-x64.dmg
-```
+A `site` that breaks one of these rules makes the definition bad:
 
-boy needs the name only to know the format. It looks at the ending of `file` first; if that is not a known format, at the last part of the link the redirects end at, without anything after `?`. If neither has a known ending, the file is a bare binary. An app must come out as a `.dmg`, or boy stops and changes nothing. The final link is only read, never written into a definition: it may hold parts nobody can predict, such as a commit hash. GitHub's own final link ends in a random id, so for a GitHub release the name always comes from `file`.
-
-**Checksum link.** The checksum file has the same link with its own name, from `sums`, in place of `{file}`.
+- It starts with `https://` and has no other placeholders.
+- The version is in the link: `{version}` in `site`, or `{file}` with `{version}` in every `file`. A link to "the latest file" could give another version than the one boy records.
+- `{part}` in `site` and `part` in the platforms go together: every platform has it, or none.
+- With `sums`, `site` contains `{file}`: the checksum file has the same link, with its own name in place of `{file}`.
 
 A program fits only if its GitHub releases are up to date and their tags give the version used in the link. Both are checked in review. Warp, for one, does not fit: its releases on GitHub are months behind its site.
 
-**Order of the change.** Until boy 0.8.8 `site` was a folder: only `{version}` was allowed, and boy added `/` and the file name.
+**Order of the change.** Until boy 0.8.8 the keys of `[main]` were at the top of the file without a table, `from = "github"` was required, the platforms were `macos-x86_64` and `macos-aarch64`, and `site` was a folder to which boy added `/` and the file name.
 
-1. boy 0.8.9 reads `site` as described here. A `site` without `{file}` is still read as a folder.
-2. After that release the definitions of `helm` and `mill` get the full link, and VS Code is added. boy 0.8.8 and older report `bad definition` for these until `boy u boy` has run; other programs are not affected.
-3. A later boy drops the folder form, and `{file}` becomes required.
+1. boy 0.8.9 reads both forms. A file with `[main]` is in the new form, one without it in the old; the two are not mixed in one file.
+2. After `boy u boy` has run, all definitions move to the new form in one change, and VS Code is added. The order matters: `boy u` refreshes the registry first, and boy 0.8.8 cannot read the new form, not even to update itself.
+3. The next boy reads only the new form.
 
 Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, `.dmg` (only for `kind = "app"`), and bare binaries.
 
@@ -210,13 +233,11 @@ A release with one checksum file per download names it with `{file}`, for exampl
 
 The exception: when `sums` contains `{file}` and ends in `.sha1`, the file holds the bare SHA-1 hash. Maven Central publishes no stronger one.
 
-boy 0.5.0 and older know neither `site` nor SHA-1: a definition with `site` is an unknown key to them.
-
 boy 0.3.0 and older understand neither `{file}`, BSD lines nor a bare hash, and fail to install a program whose definition needs one of them.
 
 ### 6.3 Sources
 
-`from` is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7), `oracle` (section 7.1) and `python` (section 7.2). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program.
+GitHub is the default source; `from` names another one and is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7), `oracle` (section 7.1) and `python` (section 7.2). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program.
 
 ### 6.4 Per-program setup
 
@@ -291,16 +312,16 @@ unset boy_shell boy_home
 `kind = "app"` is for a desktop program that ships as a macOS app, usually a `.dmg` on a GitHub release. The definition names the `.dmg` as `file` and the app inside it as `path`:
 
 ```toml
+[main]
 name = "zed"
 info = "High-performance code editor"
-from = "github"
 repo = "zed-industries/zed"
 kind = "app"
 bins = [{ zed = "Contents/MacOS/cli" }]
 
 [plat]
-macos-x86_64  = { file = "Zed-x86_64.dmg", path = "Zed.app" }
-macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
+macos-amd64 = { file = "Zed-x86_64.dmg", path = "Zed.app" }
+macos-arm64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 ```
 
 - **Insert:** boy downloads the `.dmg` into `temp/` and checks it as for any program. It mounts the image read-only and hidden on a folder inside `temp/`, copies the `.app` to `/Applications` with `ditto`, which keeps the signature, links and attributes, and unmounts the image. The image is unmounted on every path, also after an error. The copy first gets a hidden temporary name in `/Applications` and is renamed in one step, so `/Applications` never holds a half copy.
@@ -363,7 +384,7 @@ dirs = [
 boy uses no GitHub API and no tokens. It only follows public links.
 
 - **Latest version:** request `https://github.com/<repo>/releases/latest`. GitHub answers with a redirect to `/releases/tag/<tag>`. boy reads the tag from the redirect and extracts `{version}` using the `tags` pattern.
-- **Download:** the link from `site`, by default `https://github.com/<repo>/releases/download/<tag>/<file>` (section 6.2). A site may get a new version later than GitHub: until then the link answers 404, boy says so and changes nothing.
+- **Download:** `https://github.com/<repo>/releases/download/<tag>/<file>`, or the link from `site` (section 6.2). A site may get a new version later than GitHub: until then the link answers 404, boy says so and changes nothing.
 - **Checksum:** if `sums` is set, boy downloads that file from the same place (section 6.2) and checks the SHA-256 of the downloaded file against it. On a mismatch boy refuses to install. If `sums` is not set, boy installs and prints a warning.
 
 All requests, redirects included, must be `https`.
