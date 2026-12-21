@@ -193,7 +193,7 @@ fn upgrade_app(
     path: &Path,
     folder: &Path,
 ) -> Result<Option<String>> {
-    let name = def.name.as_str();
+    let name = def.main.name.as_str();
     if std::fs::symlink_metadata(path).is_err() {
         bail!(
             "{} is gone; run `boy i {name}` to put it back, or `boy r {name}` to forget it",
