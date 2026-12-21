@@ -1,0 +1,30 @@
+[main]
+name = "vscode"
+info = "Code editor by Microsoft"
+repo = "microsoft/vscode"
+tags = "{version}"
+kind = "app"
+bins = [{ code = "Contents/Resources/app/bin/code" }]
+# The version comes from the GitHub tags, the file from Microsoft's update server,
+# which answers with a redirect to the .dmg. There is no checksum file.
+site = "https://update.code.visualstudio.com/{version}/{part}/stable"
+
+# What VS Code leaves under the home: extensions, settings and state, caches,
+# preferences and the saved window state.
+[data]
+dirs = [
+  "~/.vscode/agent-plugins",
+  "~/.vscode/argv.json",
+  "~/.vscode/cli",
+  "~/.vscode/extensions",
+  "~/Library/Application Support/Code",
+  "~/Library/Caches/com.microsoft.VSCode",
+  "~/Library/Caches/com.microsoft.VSCode.ShipIt",
+  "~/Library/HTTPStorages/com.microsoft.VSCode",
+  "~/Library/Preferences/com.microsoft.VSCode.plist",
+  "~/Library/Saved Application State/com.microsoft.VSCode.savedState",
+]
+
+[plat]
+macos-amd64 = { part = "darwin-x64-dmg", file = "VSCode-darwin-x64.dmg", path = "Visual Studio Code.app" }
+macos-arm64 = { part = "darwin-arm64-dmg", file = "VSCode-darwin-arm64.dmg", path = "Visual Studio Code.app" }
