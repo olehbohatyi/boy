@@ -1,0 +1,22 @@
+name = "beekeeper"
+info = "Database GUI and SQL client for MySQL, Postgres, SQLite, SQL Server and more"
+from = "github"
+repo = "beekeeper-studio/beekeeper-studio"
+kind = "app"
+bins = [{ beekeeper = "Contents/MacOS/Beekeeper Studio" }]
+
+# What Beekeeper Studio leaves under the home: connections, queries and settings, logs,
+# preferences and the saved window state.
+[data]
+dirs = [
+  "~/Library/Application Support/beekeeper-studio",
+  "~/Library/Logs/beekeeper-studio",
+  "~/Library/Preferences/io.beekeeperstudio.desktop.plist",
+  "~/Library/Saved Application State/io.beekeeperstudio.desktop.savedState",
+]
+
+# Needs macOS 13 or later. The release has no checksum file; `latest-mac.yml` is for
+# the app's own updater.
+[plat]
+macos-x86_64  = { file = "Beekeeper-Studio-{version}.dmg", path = "Beekeeper Studio.app" }
+macos-aarch64 = { file = "Beekeeper-Studio-{version}-arm64.dmg", path = "Beekeeper Studio.app" }
