@@ -86,11 +86,19 @@ pub fn check_not_running(path: &Path) -> Result<()> {
 /// Where Homebrew keeps its casks, on Intel and on Apple Silicon.
 pub const CASKROOMS: [&str; 2] = ["/usr/local/Caskroom", "/opt/homebrew/Caskroom"];
 
+/// Another package manager that owns an app.
+#[derive(Debug, PartialEq)]
+pub enum Owner {
+    AppStore,
+    /// Homebrew, with the name of its cask.
+    Homebrew(String),
+}
+
 /// The package manager that owns the app at `path`, if one does: the App Store, or
 /// Homebrew, whose cask keeps a link `<caskroom>/<cask>/<version>/<App>.app` to it.
-pub fn owner(path: &Path, caskrooms: &[&Path]) -> Option<String> {
+pub fn owner(path: &Path, caskrooms: &[&Path]) -> Option<Owner> {
     if path.join("Contents/_MASReceipt").exists() {
-        return Some("the App Store".into());
+        return Some(Owner::AppStore);
     }
     let name = path.file_name()?;
     for room in caskrooms {
@@ -104,7 +112,7 @@ pub fn owner(path: &Path, caskrooms: &[&Path]) -> Option<String> {
             for version in versions.flatten() {
                 if std::fs::read_link(version.path().join(name)).is_ok_and(|to| to == path) {
                     let cask = cask.file_name().to_string_lossy().into_owned();
-                    return Some(format!("Homebrew (cask `{cask}`)"));
+                    return Some(Owner::Homebrew(cask));
                 }
             }
         }
@@ -124,13 +132,45 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    /// Read the app at `app`; its signature must be valid and carry a Team ID.
-    pub fn read(app: &Path) -> Result<Self> {
+    /// Read an app from a release: nothing may be added to what its developer signed.
+    pub fn released(app: &Path) -> Result<Self> {
+        Self::read(app, &["--verify", "--strict"])
+    }
+
+    /// Read an app that is installed. What the developer signed must be intact, but the
+    /// user may have given the app an icon of their own, which `--strict` refuses.
+    pub fn installed(app: &Path) -> Result<Self> {
+        Self::read(app, &["--verify"])
+    }
+
+    fn read(app: &Path, verify: &[&str]) -> Result<Self> {
         Ok(Self {
             id: info(app, "CFBundleIdentifier")?,
             version: version_of(app)?,
-            team: team_of(app)?,
+            team: team_of(app, verify)?,
         })
+    }
+
+    /// Fail unless this app, from a release, is the same program from the same developer
+    /// as the installed one, with the bundle identifier `id` and the Team ID `team`.
+    pub fn check_same(&self, id: &str, team: &str) -> Result<()> {
+        if self.id != id {
+            bail!("the installed app is `{id}`, the release has `{}`", self.id);
+        }
+        if self.team != team {
+            bail!(
+                "the installed app is signed by team `{team}`, the release by `{}`",
+                self.team
+            );
+        }
+        Ok(())
+    }
+
+    /// `check_same` against the app at `old`, which boy put there and is to replace. Its
+    /// signature is only read, not verified: replacing a damaged app is how to repair it.
+    pub fn check_replaces(&self, old: &Path) -> Result<()> {
+        let team = shown_team(old)?;
+        self.check_same(&info(old, "CFBundleIdentifier")?, &team)
     }
 }
 
@@ -160,54 +200,69 @@ fn info(app: &Path, key: &str) -> Result<String> {
     Ok(value)
 }
 
-/// The Team ID of the app's signature, after checking that the signature is valid.
-fn team_of(app: &Path) -> Result<String> {
-    let verify = Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict"])
-        .arg(app)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .context("cannot run /usr/bin/codesign")?;
-    if !verify.status.success() {
-        bail!(
-            "the signature of {} is not valid: {}",
-            app.display(),
-            String::from_utf8_lossy(&verify.stderr).trim()
-        );
-    }
+/// The Team ID of the app's signature, after checking with `codesign <verify>` that the
+/// signature is valid, and that Apple gave that team its certificate.
+fn team_of(app: &Path, verify: &[&str]) -> Result<String> {
+    let check = |args: &[&str]| -> Result<()> {
+        let out = codesign(args, app)?;
+        if !out.status.success() {
+            bail!(
+                "the signature of {} is not valid: {}",
+                app.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
+    };
+    check(verify)?;
+    let team = shown_team(app)?;
+    // A certificate anyone can make for themselves may name any team. The files were
+    // checked above, so they are not read again.
+    let by_apple = format!("-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
+    check(&["--verify", "--ignore-resources", &by_apple])?;
+    Ok(team)
+}
+
+/// The Team ID the app's signature names, not verified.
+fn shown_team(app: &Path) -> Result<String> {
     // `codesign -dv` writes what it found to stderr.
-    let shown = Command::new("/usr/bin/codesign")
-        .arg("-dv")
-        .arg(app)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .context("cannot run /usr/bin/codesign")?;
+    let shown = codesign(&["-dv"], app)?;
     team_in(&String::from_utf8_lossy(&shown.stderr))
         .with_context(|| format!("{} is signed without a Team ID", app.display()))
 }
 
-/// The `TeamIdentifier=` line of `codesign -dv`, unless it is `not set`.
+fn codesign(args: &[&str], app: &Path) -> Result<std::process::Output> {
+    Command::new("/usr/bin/codesign")
+        .args(args)
+        .arg(app)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("cannot run /usr/bin/codesign")
+}
+
+/// The `TeamIdentifier=` line of `codesign -dv`, unless it is `not set`: a Team ID is
+/// letters and digits only.
 fn team_in(shown: &str) -> Option<String> {
     shown
         .lines()
         .find_map(|line| line.strip_prefix("TeamIdentifier="))
         .map(str::trim)
-        .filter(|team| !team.is_empty() && *team != "not set")
+        .filter(|team| !team.is_empty() && team.bytes().all(|b| b.is_ascii_alphanumeric()))
         .map(String::from)
 }
 
 /// Copy `app` out of the `.dmg` into `folder`, then call `record` with its full path.
 /// The copy gets a hidden name first and is renamed in one step, so `folder` never
 /// holds a half app. `old` is the app boy put there before, which this one replaces.
-/// `needs` are files that must be in the new app. On any error, `record` failing too,
-/// `folder` is left as it was.
+/// `check` looks at the copy before anything is replaced. On any error, `check` and
+/// `record` failing too, `folder` is left as it was.
 pub fn place(
     dmg: &Path,
     app: &str,
     mount: &Path,
     folder: &Path,
     old: Option<&Path>,
-    needs: &[&str],
+    check: impl FnOnce(&Path) -> Result<()>,
     record: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let path = folder.join(app);
@@ -224,9 +279,9 @@ pub fn place(
             .with_context(|| format!("cannot delete {}", staged.display()))?;
     }
     pack::copy_app(dmg, app, mount, &staged)?;
-    if let Some(missing) = needs.iter().find(|file| !staged.join(file).is_file()) {
+    if let Err(e) = check(&staged) {
         let _ = std::fs::remove_dir_all(&staged);
-        bail!("`{missing}` is not in `{app}` (check `bins`)");
+        return Err(e);
     }
 
     // Move the old app out of the way only now, when the new one is ready.
@@ -324,10 +379,10 @@ pub mod tests {
 
         assert_eq!(owner(&mine, &rooms), None);
         assert_eq!(
-            owner(&brewed, &rooms).as_deref(),
-            Some("Homebrew (cask `brewed`)")
+            owner(&brewed, &rooms),
+            Some(Owner::Homebrew("brewed".into()))
         );
-        assert_eq!(owner(&store, &rooms).as_deref(), Some("the App Store"));
+        assert_eq!(owner(&store, &rooms), Some(Owner::AppStore));
     }
 
     #[test]
@@ -357,6 +412,7 @@ pub mod tests {
         assert_eq!(team_in(shown).as_deref(), Some("MQ55VZLNZQ"));
         assert_eq!(team_in("TeamIdentifier=not set\n"), None);
         assert_eq!(team_in("Identifier=x\n"), None);
+        assert_eq!(team_in("TeamIdentifier=A\" or true\n"), None);
     }
 
     #[test]
@@ -370,11 +426,23 @@ pub mod tests {
             .output()
             .unwrap();
         assert!(signed.status.success(), "{signed:?}");
-        let err = Bundle::read(&app).unwrap_err().to_string();
+        let err = Bundle::released(&app).unwrap_err().to_string();
+        assert!(err.contains("without a Team ID"), "{err}");
+        // An icon of the user's own is fine on an installed app, not in a release.
+        let icon = Command::new("/usr/bin/xattr")
+            .args(["-wx", "com.apple.FinderInfo"])
+            .arg(format!("{}0400{}", "00".repeat(8), "00".repeat(22)))
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(icon.status.success(), "{icon:?}");
+        let err = Bundle::released(&app).unwrap_err().to_string();
+        assert!(err.contains("is not valid"), "{err}");
+        let err = Bundle::installed(&app).unwrap_err().to_string();
         assert!(err.contains("without a Team ID"), "{err}");
         // Changed after it was signed.
         std::fs::write(app.join("Contents/MacOS/test"), "#!/bin/sh\necho\n").unwrap();
-        let err = Bundle::read(&app).unwrap_err().to_string();
+        let err = Bundle::installed(&app).unwrap_err().to_string();
         assert!(err.contains("is not valid"), "{err}");
     }
 
@@ -441,7 +509,7 @@ pub mod tests {
             &dir.path().join("mount"),
             &folder,
             None,
-            &[],
+            |_| Ok(()),
             |p| {
                 recorded = Some(p.to_path_buf());
                 Ok(())
@@ -466,7 +534,7 @@ pub mod tests {
             &dir.path().join("mount"),
             &folder,
             None,
-            &[],
+            |_| Ok(()),
             |_| panic!("must not be recorded"),
         )
         .unwrap_err()
@@ -487,7 +555,7 @@ pub mod tests {
             &dir.path().join("mount"),
             &folder,
             None,
-            &[],
+            |_| Ok(()),
             |_| bail!("disk full"),
         )
         .unwrap_err();
@@ -501,7 +569,18 @@ pub mod tests {
         let (dir, dmg, folder) = setup();
         let mount = dir.path().join("mount");
 
-        assert!(place(&dmg, "Other.app", &mount, &folder, None, &[], |_| Ok(())).is_err());
+        assert!(
+            place(
+                &dmg,
+                "Other.app",
+                &mount,
+                &folder,
+                None,
+                |_| Ok(()),
+                |_| Ok(())
+            )
+            .is_err()
+        );
 
         assert!(names(&folder).is_empty());
         assert!(!mount.exists());
@@ -522,9 +601,15 @@ pub mod tests {
             let old = old_app(&folder, name);
             let mount = dir.path().join("mount");
 
-            place(&dmg, "Test.app", &mount, &folder, Some(&old), &[], |_| {
-                Ok(())
-            })
+            place(
+                &dmg,
+                "Test.app",
+                &mount,
+                &folder,
+                Some(&old),
+                |_| Ok(()),
+                |_| Ok(()),
+            )
             .unwrap();
 
             assert_eq!(names(&folder), ["Test.app"], "{name}");
@@ -538,9 +623,15 @@ pub mod tests {
         let old = old_app(&folder, "Test.app");
         let mount = dir.path().join("mount");
 
-        let err = place(&dmg, "Test.app", &mount, &folder, Some(&old), &[], |_| {
-            bail!("disk full")
-        })
+        let err = place(
+            &dmg,
+            "Test.app",
+            &mount,
+            &folder,
+            Some(&old),
+            |_| Ok(()),
+            |_| bail!("disk full"),
+        )
         .unwrap_err();
 
         assert_eq!(err.to_string(), "disk full");
@@ -556,9 +647,15 @@ pub mod tests {
         let mount = dir.path().join("mount");
 
         assert!(
-            place(&dmg, "Test.app", &mount, &folder, Some(&old), &[], |_| Ok(
-                ()
-            ))
+            place(
+                &dmg,
+                "Test.app",
+                &mount,
+                &folder,
+                Some(&old),
+                |_| Ok(()),
+                |_| Ok(())
+            )
             .is_err()
         );
 
@@ -566,11 +663,10 @@ pub mod tests {
     }
 
     #[test]
-    fn a_missing_file_for_a_link_leaves_the_folder_as_it_was() {
+    fn a_refused_copy_leaves_the_folder_as_it_was() {
         let (dir, dmg, folder) = setup();
         let old = old_app(&folder, "Test.app");
         let mount = dir.path().join("mount");
-        let needs = ["Contents/MacOS/test", "Contents/MacOS/nope"];
 
         let err = place(
             &dmg,
@@ -578,13 +674,16 @@ pub mod tests {
             &mount,
             &folder,
             Some(&old),
-            &needs,
+            |copy| {
+                assert!(copy.join("Contents").is_dir());
+                bail!("not this one")
+            },
             |_| panic!("must not be recorded"),
         )
         .unwrap_err()
         .to_string();
 
-        assert!(err.contains("`Contents/MacOS/nope` is not in"), "{err}");
+        assert_eq!(err, "not this one");
         assert_eq!(names(&folder), ["Test.app"]);
         assert_eq!(names(&old), ["old"]);
     }
@@ -629,9 +728,15 @@ pub mod tests {
         let _running = Running::in_app(&old);
         let mount = dir.path().join("mount");
 
-        let err = place(&dmg, "Test.app", &mount, &folder, Some(&old), &[], |_| {
-            panic!("must not be recorded")
-        })
+        let err = place(
+            &dmg,
+            "Test.app",
+            &mount,
+            &folder,
+            Some(&old),
+            |_| Ok(()),
+            |_| panic!("must not be recorded"),
+        )
         .unwrap_err()
         .to_string();
 
