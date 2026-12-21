@@ -670,6 +670,9 @@ mod tests {
             ("beekeeper", "6.3.5", "v6.3.5",
              ("Beekeeper-Studio-6.3.5.dmg", "Beekeeper Studio.app"),
              ("Beekeeper-Studio-6.3.5-arm64.dmg", "Beekeeper Studio.app")),
+            ("telegram", "7.5.3", "v7.5.3",
+             ("td-setup-mac-7.5.3.dmg", "Telegram.app"),
+             ("td-setup-mac-7.5.3.dmg", "Telegram.app")),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         for (name, version, tag, intel, arm) in cases {

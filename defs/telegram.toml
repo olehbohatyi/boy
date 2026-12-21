@@ -1,0 +1,23 @@
+name = "telegram"
+info = "Telegram Desktop messaging app"
+from = "github"
+repo = "telegramdesktop/tdesktop"
+kind = "app"
+bins = [{ telegram = "Contents/MacOS/Telegram" }]
+
+# What Telegram leaves under the home: chats, media and settings (`tdata`), caches,
+# preferences, web storage and the saved window state.
+[data]
+dirs = [
+  "~/Library/Application Support/Telegram Desktop",
+  "~/Library/Caches/com.tdesktop.Telegram",
+  "~/Library/HTTPStorages/com.tdesktop.Telegram.binarycookies",
+  "~/Library/WebKit/com.tdesktop.Telegram",
+  "~/Library/Preferences/com.tdesktop.Telegram.plist",
+  "~/Library/Saved Application State/com.tdesktop.Telegram.savedState",
+]
+
+# One universal image for both platforms; the release has no checksum file.
+[plat]
+macos-x86_64  = { file = "td-setup-mac-{version}.dmg", path = "Telegram.app" }
+macos-aarch64 = { file = "td-setup-mac-{version}.dmg", path = "Telegram.app" }
