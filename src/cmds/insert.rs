@@ -360,18 +360,23 @@ fn take_over(
         bail!("{}", not_mine());
     }
     let rooms: Vec<&Path> = apps::CASKROOMS.iter().map(Path::new).collect();
-    if let Some(owner) = apps::owner(path, &rooms) {
-        bail!(
-            "{} belongs to {owner}; boy leaves it there (remove it with {owner} first to insert it with boy)",
+    match apps::owner(path, &rooms) {
+        Some(apps::Owner::Homebrew(cask)) => bail!(
+            "{} was installed by Homebrew, so boy leaves it alone; to have it from boy, run `brew uninstall --cask {cask}`, then `boy i {name}`",
             path.display()
-        );
+        ),
+        Some(apps::Owner::AppStore) => bail!(
+            "{} is from the App Store, so boy leaves it alone; to have it from boy, move it to the Trash, then run `boy i {name}`",
+            path.display()
+        ),
+        None => {}
     }
     // Without a terminal there is no one to say yes: stop before any network.
     let Some(answers) = answers else {
         bail!("{}", not_mine());
     };
-    let mine =
-        apps::Bundle::read(path).with_context(|| format!("cannot take over; {}", not_mine()))?;
+    let mine = apps::Bundle::installed(path)
+        .with_context(|| format!("cannot take over; {}", not_mine()))?;
     let plat = def.current_plat()?;
     let files: Vec<PathBuf> = def
         .files(Path::new(""))
@@ -395,7 +400,7 @@ fn take_over(
     let file = defs::expand(&plat.file, &version);
     let part = fetch(home, def, source, &tag, &version, &file)?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
-    let decided = pack::with_app(&part, &plat.path, &mount, apps::Bundle::read)
+    let decided = pack::with_app(&part, &plat.path, &mount, apps::Bundle::released)
         .and_then(|theirs| plan_take_over(&mine, &theirs, &version, pin.is_some()));
     let replace = match decided {
         Ok(replace) => replace,
@@ -468,20 +473,7 @@ fn plan_take_over(
     version: &str,
     pinned: bool,
 ) -> Result<bool> {
-    if mine.id != theirs.id {
-        bail!(
-            "the installed app is `{}`, the release has `{}`",
-            mine.id,
-            theirs.id
-        );
-    }
-    if mine.team != theirs.team {
-        bail!(
-            "the installed app is signed by team `{}`, the release by `{}`",
-            mine.team,
-            theirs.team
-        );
-    }
+    theirs.check_same(&mine.id, &mine.team)?;
     if pinned {
         return Ok(mine.version != version);
     }
@@ -528,7 +520,8 @@ fn put_app(
 }
 
 /// Copy the app out of the downloaded `.dmg` at `part` into `folder`, replacing the
-/// app at `old_path`, and record it.
+/// app at `old_path`, and record it. The copy must be validly signed, and by the same
+/// developer as the app it replaces.
 #[allow(clippy::too_many_arguments)]
 fn place_app(
     home: &Home,
@@ -549,8 +542,22 @@ fn place_app(
         .into_iter()
         .map(|(_, file)| file.to_string_lossy().into_owned())
         .collect();
-    let needs: Vec<&str> = files.iter().map(String::as_str).collect();
-    apps::place(part, &plat.path, &mount, folder, old_path, &needs, |path| {
+    let check = |app: &Path| {
+        if let Some(missing) = files.iter().find(|file| !app.join(file).is_file()) {
+            bail!("`{missing}` is not in `{}` (check `bins`)", plat.path);
+        }
+        let new = apps::Bundle::released(app)?;
+        match old_path {
+            Some(old) if old.exists() => new.check_replaces(old).with_context(|| {
+                format!(
+                    "{} stays as it is; if the change of developer is expected, run `boy r {name}`, then `boy i {name}`",
+                    old.display()
+                )
+            }),
+            _ => Ok(()),
+        }
+    };
+    apps::place(part, &plat.path, &mount, folder, old_path, check, |path| {
         let entry = Entry {
             version: version.to_string(),
             keep: pinned,
@@ -696,10 +703,14 @@ fn check_sums(
     part: &Path,
 ) -> Result<()> {
     let Some(sums) = &def.main.sums else {
-        eprintln!(
-            "warning: `{}` has no checksum file; inserting unverified",
-            def.main.name
-        );
+        let name = &def.main.name;
+        match def.main.kind {
+            Kind::Cli => {
+                eprintln!("warning: `{name}` has no checksum file; inserting unverified")
+            }
+            // `place_app` checks it.
+            Kind::App => eprintln!("`{name}` has no checksum file; checking its signature"),
+        }
         return Ok(());
     };
     let sums_file = sums.name(version, file);
@@ -978,12 +989,42 @@ mod tests {
 
         crate::apps::tests::app_with_version(&app, "1.0");
         std::fs::write(app.join("Contents/_MASReceipt"), "").unwrap();
-        assert!(refused(b"y\n").contains("belongs to the App Store"));
+        assert!(refused(b"y\n").contains("is from the App Store"));
         std::fs::remove_file(app.join("Contents/_MASReceipt")).unwrap();
 
         // Unsigned: not an app boy can tell apart from another.
         assert!(refused(b"y\n").contains("cannot take over"));
         assert!(app.join("Contents/Info.plist").is_file());
+    }
+
+    /// The app in the `.dmg` is not signed at all.
+    #[test]
+    fn an_app_without_its_files_or_a_signature_is_not_put_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Applications");
+        std::fs::create_dir(&folder).unwrap();
+        let home = Home::at(dir.path().join("home"));
+        home.ensure().unwrap();
+        let dmg = crate::pack::tests::image(dir.path(), |root| {
+            crate::apps::tests::app_with_version(&root.join("Test.app"), "2.0")
+        });
+        let put = |bin: &str| {
+            let def = Def::parse(&format!(
+                "[main]\nname = \"test\"\ninfo = \"x\"\nkind = \"app\"\nrepo = \"a/b\"\n\
+                 bins = [{{ test = \"Contents/MacOS/{bin}\" }}]\n\
+                 [plat]\n{} = {{ file = \"T.dmg\", path = \"Test.app\" }}\n",
+                defs::platform_key()
+            ))
+            .unwrap();
+            let err = place_app(&home, &def, "2.0", false, &dmg, "T.dmg", None, &folder);
+            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+            assert!(!home.lock().exists());
+            err.unwrap_err().to_string()
+        };
+        let err = put("nope");
+        assert!(err.contains("`Contents/MacOS/nope` is not in"), "{err}");
+        let err = put("test");
+        assert!(err.contains("the signature of"), "{err}");
     }
 
     #[test]
