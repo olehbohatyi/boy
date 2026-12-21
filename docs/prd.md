@@ -119,7 +119,7 @@ Keys of an entry in `[plat]`:
 | Key | Required | Meaning |
 |---|---|---|
 | `file` | yes | The real name of the release file. Its ending says how to unpack it, and `sums` is searched for it. May contain `{version}`. |
-| `path` | yes | The executable inside the archive (or the name to save a bare binary as); for `app` the name of the `.app` inside the file. `bins` starts from it. May contain `{version}`. |
+| `path` | yes | The executable inside the archive (or the name to save a bare binary as); for `app` the name of the `.app` inside the file. A name in `bins` is found next to it; the pairs of an app are inside it. May contain `{version}`. |
 | `part` | no | The piece of the link that names the platform, for a `site` with `{part}`. Plain text. |
 
 `{version}` is the version without the tag's prefix. The platforms in v1 are `macos-amd64` (Intel) and `macos-arm64` (Apple Silicon). If the current platform has no entry, boy says the program is not available for this system and stops.
