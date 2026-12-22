@@ -108,6 +108,7 @@ Keys of `[main]`:
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
 | `info` | yes | One-line description, shown and searched by `boy s`. |
 | `kind` | no | What the program is: `cli` (default), a command-line program linked in `bins/`, or `app`, a macOS desktop app copied to `/Applications` (section 6.5). |
+| `from` | no | Old form only: `oracle` or `python` (sections 7.1, 7.2, and Order of the change below). The new form has no `from`: the version comes from GitHub, or from `[vers]`. |
 | `repo` | yes, unless `[vers]` | The GitHub repository the version comes from, for example `jqlang/jq`. With `[vers]` it is not used. |
 | `tags` | no | Release tag pattern. Default `v{version}`. Only for a version from GitHub. |
 | `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
@@ -210,7 +211,7 @@ macos-arm64 = { part = "darwin-arm64-dmg", file = "VSCode-darwin-arm64.dmg", pat
 A `site` that breaks one of these rules makes the definition bad:
 
 - It starts with `https://` and has no other placeholders.
-- The version is in the link: `{version}` in `site`, every part of `form` in `site`, or `{file}` with `{version}` in every `file`. A link to "the latest file" could give another version than the one boy records.
+- The version is in the link, in one of three ways, any one is enough: `{version}` in `site`; every part of `form` in `site`; or `{file}` in `site` with `{version}` in every `file`. With the third, `site` may use some parts of `form` and leave others out, as Python's has `{build}` but not `{python}`. A link to "the latest file" could give another version than the one boy records.
 - `{part}` in `site` and `part` in the platforms go together: every platform has it, or none.
 - With `sums`, `site` contains `{file}`: the checksum file has the same link, with its own name in place of `{file}`.
 
