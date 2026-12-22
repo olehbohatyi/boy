@@ -18,7 +18,7 @@ The user types `boy i jq` and never needs to know where the program comes from o
 - boy answers for the whole program: it puts the program on the machine and, when asked, takes it off again, with everything the program wrote on its own (settings, caches, logs). It is not the program's fault that it keeps files elsewhere, and not the user's job to hunt for them: the definition lists them (section 6.6), and boy asks before it removes them.
 - Prebuilt binaries only: no compilation on the user's machine, no Xcode, no Command Line Tools.
 - Curated, not guessed: every supported program has a hand-written definition that has been tested. No heuristics for picking files.
-- One installer, no code per program: a definition says where to download from, which file format it is, how to unpack it, what to run or place, what to link and where it goes. Adding a program is writing a definition, never writing code. Only a source (section 6.3) has code of its own, and only to find the latest version and the download links.
+- One installer, no code per program: a definition says where to download from, which file format it is, how to unpack it, what to run or place, what to link and where it goes. Adding a program is writing a definition, never writing code. Where the version comes from is part of the definition too: a GitHub tag, or a link and a jq query (section 6.2, Version from a site).
 - Short commands: a single letter, no dashes and no flags wherever possible.
 - Four-letter names: folders, files and definition keys use four-letter names (`bins`, `pkgs`, `defs`, `repo`, `tags`...), so everything looks the same.
 - Portable: the whole boy folder can be moved and keeps working.
@@ -94,6 +94,7 @@ A definition is a set of tables, and boy reads the whole file into one object of
 | `[main]` | yes | What the program is and where it comes from. |
 | `[init]` | no | What the program needs from the shell; `cli` only (section 6.4). |
 | `[data]` | no | Folders and files the program leaves under the user's home (settings, caches, logs); `boy r` can remove them too (section 6.6). |
+| `[vers]` | no | Where the version comes from when it is not a GitHub tag: a link and a jq query (see Version from a site below). |
 | `[plat]` | yes | The files, one entry per supported platform, at least one. |
 
 There are no keys outside a table. All tables and keys have four letters; only the platform names in `[plat]` are longer.
@@ -107,12 +108,12 @@ Keys of `[main]`:
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
 | `info` | yes | One-line description, shown and searched by `boy s`. |
 | `kind` | no | What the program is: `cli` (default), a command-line program linked in `bins/`, or `app`, a macOS desktop app copied to `/Applications` (section 6.5). |
-| `from` | no | Source type, for a program that is not from GitHub: `oracle` or `python` (section 6.3). Without it the program is from GitHub. |
-| `repo` | yes | Where the version comes from: the GitHub repository, for example `jqlang/jq`; for `oracle` the Java major version, for example `27`; for `python` the Python series, for example `3.15`. |
-| `tags` | no | Release tag pattern. Default `v{version}`. |
+| `repo` | yes, unless `[vers]` | The GitHub repository the version comes from, for example `jqlang/jq`. With `[vers]` it is not used. |
+| `tags` | no | Release tag pattern. Default `v{version}`. Only for a version from GitHub. |
 | `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
-| `sums` | no | Name of the checksum file, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. |
-| `site` | no | The full download link as a template, for a program whose files are not in its GitHub release (see Links below). Not with `from`. |
+| `sums` | no | Name of the checksum file, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. Or a table `{ site, pick }` for a checksum read out of a JSON file (see Checksums below). |
+| `site` | no | The full download link as a template, for a program whose files are not in its GitHub release (see Links below). Required with `[vers]`. |
+| `plst` | no | For `app`: the `Info.plist` field that holds the version in the same form as boy's (section 6.5). Default `CFBundleShortVersionString`. |
 
 Keys of an entry in `[plat]`:
 
@@ -122,7 +123,7 @@ Keys of an entry in `[plat]`:
 | `path` | yes | The executable inside the archive (or the name to save a bare binary as); for `app` the name of the `.app` inside the file. A name in `bins` is found next to it; the pairs of an app are inside it. May contain `{version}`. |
 | `part` | no | The piece of the link that names the platform, for a `site` with `{part}`. Plain text. |
 
-`{version}` is the version without the tag's prefix. The platforms in v1 are `macos-amd64` (Intel) and `macos-arm64` (Apple Silicon). If the current platform has no entry, boy says the program is not available for this system and stops.
+`{version}` is the version without the tag's prefix, or the version that `[vers]` gives. The platforms in v1 are `macos-amd64` (Intel) and `macos-arm64` (Apple Silicon). If the current platform has no entry, boy says the program is not available for this system and stops.
 
 Example: a bare binary with a tag prefix and a checksum file.
 
@@ -169,7 +170,7 @@ A command name is plain (letters, digits, `-`, `_`, `.`) and appears once. A pat
 
 boy 0.8.4 and older know only names in `bins`, and `link` instead of pairs for an app: they report `bad definition` for a definition with a pair until `boy u boy` has run.
 
-**Links.** For a program from GitHub the version always comes from `repo` (section 7). Where the file comes from depends on `site`:
+**Links.** Without `[vers]` the version comes from the GitHub tags of `repo` (section 7). Where the file comes from depends on `site`:
 
 - **Without `site`**, from the GitHub release: `https://github.com/<repo>/releases/download/<tag>/<file>`. This is the usual case.
 - **With `site`**, from that link. `site` is always the whole link; boy fills in the placeholders and adds nothing.
@@ -178,9 +179,10 @@ A placeholder has the name of what it stands for:
 
 | Placeholder | Filled with |
 |---|---|
-| `{version}` | the version, from GitHub |
+| `{version}` | the version, from GitHub or from `[vers]` |
 | `{part}` | `part` of the current platform |
 | `{file}` | `file` of the current platform, with its `{version}` filled in |
+| a part of `form` | that part of the version (see Version from a site below), such as `{build}` |
 
 ```toml
 site = "https://get.helm.sh/{file}"                                               # helm
@@ -208,11 +210,124 @@ macos-arm64 = { part = "darwin-arm64-dmg", file = "VSCode-darwin-arm64.dmg", pat
 A `site` that breaks one of these rules makes the definition bad:
 
 - It starts with `https://` and has no other placeholders.
-- The version is in the link: `{version}` in `site`, or `{file}` with `{version}` in every `file`. A link to "the latest file" could give another version than the one boy records.
+- The version is in the link: `{version}` in `site`, every part of `form` in `site`, or `{file}` with `{version}` in every `file`. A link to "the latest file" could give another version than the one boy records.
 - `{part}` in `site` and `part` in the platforms go together: every platform has it, or none.
 - With `sums`, `site` contains `{file}`: the checksum file has the same link, with its own name in place of `{file}`.
 
-A program fits only if its GitHub releases are up to date and their tags give the version used in the link. Both are checked in review. Warp, for one, does not fit: its releases on GitHub are months behind its site.
+A program fits only if its version source is up to date and gives the version used in the link: its GitHub tags, or the page that `[vers]` reads. Both are checked in review. Warp's releases on GitHub, for one, are months behind its site, so Warp takes its version from its site with `[vers]`.
+
+**Version from a site.** A program whose version is not a GitHub tag says where it is in `[vers]`. boy reads a page and runs a jq query on it; no source has code for one program.
+
+| Key of `[vers]` | Required | Meaning |
+|---|---|---|
+| `site` | yes | The link to read, `https://` only. Plain text: no placeholders. |
+| `pick` | no | A jq query that gives the version. Without it the version is the whole page. |
+| `form` | no | The parts of the version, with names, for a link that needs a part and not the whole version, for example `{python}+{build}`. |
+
+- **The page:** if the whole page is JSON, the query gets it as JSON; otherwise it gets the text as one string, as `jq -Rs` does. A query can be tried in a terminal before it goes into a definition: `curl -s <site> | jq '<pick>'`, with `-Rs` for a text page.
+- **The query** is jq, run by boy itself with jaq (a jq in Rust); the few differences from jq do not matter for picking a version. It must give exactly one value, a string or a number; a number is taken as written (Sublime Text's `4215`). No value, more than one, or another type is an error: `` `sublime`: `.latest_version` on https://www.sublimetext.com/updates/4/stable_update_check gave no value (check `[vers] pick`) ``. Spaces and line ends around the value are dropped, and the result must be a valid version, since it becomes part of a link and a folder name.
+- **The version** is what the query gives, and nothing else turns it around: there is no `tags` with `[vers]`. A query that has to change the site's form into the version does it with jq (`ltrimstr`, `split`, `capture`...).
+- **Parts:** `form` cuts the version into named parts, and each part can be used in `site`, `file`, `path` and `sums` as a placeholder. The text between parts must be in the version; an earlier part takes as much as it can, as `.*` in a regular expression (`{base}.{n}` on `0.2026.12.16.08.18.00` gives `base` = `0.2026.12.16.08.18` and `n` = `00`). A version that does not fit `form` is an error. The parts come from the version alone, so a version asked for by name gets its link without reading the page.
+- **A version asked for by name** (`boy i <name>@<version>`) exists if its file does: boy asks for the download link and needs an answer other than 404.
+- `[vers]` needs `site` in `[main]`: the files are wherever the link says. `repo` and `tags` are not used.
+
+Inside a jq query, the values boy knows are jq variables, not placeholders, since jq uses `{` and `}` for its own objects:
+
+| Variable | Value |
+|---|---|
+| `$version` | the version (only in a checksum query, see Checksums below) |
+| `$part` | `part` of the current platform, or `""` |
+| `$file` | `file` of the current platform; in `[vers]` with `{version}` still in it |
+
+Example: Oracle JDK. The list holds every major version, so the query picks the one in the link.
+
+```toml
+[main]
+name = "jdk"
+info = "Oracle Java Development Kit"
+bins = ["java", "javac", "jar"]
+site = "https://download.oracle.com/java/27/archive/{file}"
+sums = "{file}.sha256"
+
+[vers]
+site = "https://java.oraclecloud.com/javaVersions"
+pick = '.items[] | select(.jdkVersion == "27") | .latestReleaseVersion'
+
+[plat]
+macos-amd64 = { file = "jdk-{version}_macos-x64_bin.tar.gz", path = "jdk-{version}.jdk/Contents/Home/bin/java" }
+```
+
+A new major version is a change to the definition: the number is in the link and in the query.
+
+Example: Python from python-build-standalone. Its releases are tagged by date and hold every Python series; the Python version is only in the file names. The query reads the release's `SHA256SUMS` as text and takes the highest 3.15 for this platform; the version is `<python>+<date>`, and the date, the release tag, is a part of it.
+
+```toml
+[main]
+name = "python"
+info = "Python interpreter and pip (python-build-standalone)"
+bins = ["python3", "python", "pip3", "pip"]
+site = "https://github.com/astral-sh/python-build-standalone/releases/download/{build}/{file}"
+sums = "SHA256SUMS"
+
+[vers]
+site = "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS"
+pick = '''
+[split("\n")[] | split(" ") | last | select(. != null)
+ | select(startswith("cpython-3.15.") and endswith("-x86_64-apple-darwin-install_only.tar.gz"))
+ | ltrimstr("cpython-") | rtrimstr("-x86_64-apple-darwin-install_only.tar.gz")]
+| max_by(split("+")[0] | split(".") | map(tonumber? // -1))
+'''
+form = "{python}+{build}"
+
+[plat]
+macos-amd64 = { file = "cpython-{version}-x86_64-apple-darwin-install_only.tar.gz", path = "python/bin/python3" }
+```
+
+Each new date is a new version, even when the Python patch is the same. A virtual environment keeps the path of the interpreter it was made with, so it breaks when `boy u` removes that version; use `python3 -m venv` again, or a tool that manages its own interpreters. A new series (`3.16`) is a change to the query.
+
+Example: a command whose version is a plain text page, with its checksum in a JSON file.
+
+```toml
+[main]
+name = "claude"
+info = "Claude Code, an agentic coding tool"
+bins = ["claude"]
+site = "https://downloads.claude.ai/claude-code-releases/{version}/{part}/claude"
+sums = { site = "https://downloads.claude.ai/claude-code-releases/{version}/manifest.json", pick = '.platforms[$part].checksum' }
+
+[vers]
+site = "https://downloads.claude.ai/claude-code-releases/stable"
+
+[plat]
+macos-amd64 = { part = "darwin-x64", file = "claude", path = "claude" }
+```
+
+Example: an app whose site writes the version in another form than the app does. The site says `v0.2026.12.16.08.18.stable_00`, the app `0.2026.12.16.08.18.00`; the query turns the one into the other, and `form` gives back the pieces for the link.
+
+```toml
+[main]
+name = "warp"
+info = "Terminal"
+kind = "app"
+site = "https://releases.warp.dev/stable/v{base}.stable_{n}/Warp.dmg"
+
+[vers]
+site = "https://releases.warp.dev/channel_versions.json"
+pick = '.stable.version | capture("^v(?<a>.*)\\.stable_(?<b>.*)$") | "\(.a).\(.b)"'
+form = "{base}.{n}"
+
+[plat]
+macos-amd64 = { file = "Warp.dmg", path = "Warp.app" }
+```
+
+**Checksums.** `sums` is a file name, as in the examples above, or a table for a hash that sits inside a JSON file:
+
+| Key | Meaning |
+|---|---|
+| `site` | The whole link of the JSON file, with the placeholders of `site` in `[main]`. |
+| `pick` | A jq query that gives the SHA-256 of the current platform's file, as 64 hex digits. `$version`, `$part` and `$file` are set. |
+
+The query must give exactly one string; anything else stops the install as a mismatch would.
 
 **Order of the change.** Until boy 0.8.8 the keys of `[main]` were at the top of the file without a table, `from = "github"` was required, the platforms were `macos-x86_64` and `macos-aarch64`, and `site` was a folder to which boy added `/` and the file name.
 
@@ -221,7 +336,9 @@ A program fits only if its GitHub releases are up to date and their tags give th
 3. After `boy u boy` has run, the definitions that were there before move to the new form in one change. The order matters: `boy u` refreshes the registry first, and boy 0.8.8 cannot read the new form, not even to update itself.
 4. The next boy reads only the new form.
 
-Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, `.dmg` (only for `kind = "app"`), and bare binaries.
+`from = "oracle"` and `from = "python"` exist only in the old form, and boy reads them with code of their own (sections 7.1 and 7.2) as long as it reads the old form. `jdk.toml` and `python.toml` move to `[vers]` once a boy that knows `[vers]` is installed, and that code goes in the same release as the old form.
+
+Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip` (for `kind = "app"` too), `.dmg` (only for `kind = "app"`), and bare binaries.
 
 A symbolic link inside a `.zip` is unpacked as a link, as in a `.tar`; a link whose target leaves the package folder is refused. A macOS app in a `.zip` needs its links to keep its signature valid.
 
@@ -238,7 +355,12 @@ boy 0.3.0 and older understand neither `{file}`, BSD lines nor a bare hash, and 
 
 ### 6.3 Sources
 
-GitHub is the default source; `from` names another one and is the extension point. Each source is a separate implementation behind one interface: find the latest version, build the download URL, download. v1 implements `github` (section 7), `oracle` (section 7.1) and `python` (section 7.2). Later sources (for example my own server) are added as new implementations without changing definitions that use the existing ones. boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program.
+A version comes from one of two places, and both are general:
+
+- **GitHub** (section 7), the default: the `releases/latest` redirect of `repo` and the `tags` pattern.
+- **A site**, with `[vers]` (section 6.2, Version from a site): a page and a jq query.
+
+Neither has code for one program. A program whose version neither gives is not added until one does. The old form also has `from = "oracle"` (section 7.1) and `from = "python"` (section 7.2), each with code of its own; they go with the old form (section 6.2, Order of the change). boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program. A boy without `[vers]` warns that the table is unknown and fails to install the program, since its definition then has no `repo`.
 
 ### 6.4 Per-program setup
 
@@ -310,7 +432,7 @@ unset boy_shell boy_home
 
 ### 6.5 Applications
 
-`kind = "app"` is for a desktop program that ships as a macOS app, usually a `.dmg` on a GitHub release. The definition names the `.dmg` as `file` and the app inside it as `path`:
+`kind = "app"` is for a desktop program that ships as a macOS app, usually a `.dmg` on a GitHub release, or a `.zip` with the app in it. The definition names the file as `file` and the app inside it as `path`:
 
 ```toml
 [main]
@@ -326,9 +448,10 @@ macos-arm64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 ```
 
 - **Insert:** boy downloads the `.dmg` into `temp/` and checks it as for any program. It mounts the image read-only and hidden on a folder inside `temp/`, copies the `.app` to `/Applications` with `ditto`, which keeps the signature, links and attributes, and unmounts the image. The image is unmounted on every path, also after an error. The copy first gets a hidden temporary name in `/Applications` and is renamed in one step, so `/Applications` never holds a half copy.
+- **From a `.zip`:** boy unpacks the archive into `temp/` with `ditto -x -k`, which keeps the signature, links and attributes (unpacking it any other way may break the signature, as with Sublime Text's), and then goes on as for a `.dmg`: it copies the `.app` to `/Applications` with `ditto`. The app must be at `path` inside the archive.
 - **Mount tool:** macOS 27 deprecates `hdiutil` in favour of `diskutil image`. boy mounts with `diskutil image attach -readOnly -nobrowse -mountPoint` and ejects the whole image with `diskutil eject` (if that fails, `diskutil unmountDisk force`, then `eject`). A macOS that does not know `diskutil image` (boy's Intel build runs from 10.12) gets the old way: `hdiutil attach -nobrowse -readonly -noautoopen -mountpoint`, `hdiutil detach` (then `-force`). boy asks `diskutil image attach -help` once to choose. `diskutil image` reads paths as URLs: on macOS 13 a space, `%`, `#`, `?`, `[` or a non-ASCII letter in the path of the image or the mount folder makes it fail or open another path, so for such a boy home boy mounts with `hdiutil` too. An image with a license agreement (`hdiutil imageinfo` tells; Zed has one) is mounted with `hdiutil` too: `diskutil image` refuses it on macOS 13, and on macOS 15 opens a window with the license and waits for a click, without end when no one is there. Neither tool may wait for an answer: `hdiutil` opens an image whose license is in RTF only, as Zed's, without asking, and asks to accept one in plain text; boy gives no answer, so such an image fails, it does not hang (seen on macOS 13.7.8 and 15.8.3). boy does not show the license. Tried on macOS 13.7.8 with four more official images, none with a license agreement: Signal, VS Code (UDBZ), Warp (APFS, which adds a second disk) and WhatsApp. Both tools mount each one and leave nothing attached, except that `hdiutil` asks whether to open WhatsApp while the file has the quarantine flag and, with no terminal, cancels at once; without the flag, as boy downloads, it opens. `diskutil image` does not ask.
 - **Signature:** most apps come without a checksum file, so boy checks the signature of every app, on insert and on update, before anything in `/Applications` changes. The signature must be valid (`codesign --verify --strict`) and made with a certificate Apple gave to the Team ID in it; an app without one is refused. When boy replaces an app, the new one must have the same bundle identifier and Team ID as the old one. If not, boy names what differs and the old app stays; when a change of developer is expected, `boy r <name>` and `boy i <name>` do it on purpose. This does not check that Apple notarized the app.
-- **Installed version:** an app may update itself, so `lock.toml` is not the last word on its version. boy reads the version of the installed app from its `Contents/Info.plist` (`CFBundleShortVersionString`) and compares it with the release versions it takes from the tags (for example Zed `1.33.0` and tag `v1.33.0`). Whether the two have the same form is checked in review, like the rest of the definition. If the installed version cannot be read or compared, boy says so and changes nothing; it does not guess.
+- **Installed version:** an app may update itself, so `lock.toml` is not the last word on its version. boy reads the version of the installed app from its `Contents/Info.plist` (`CFBundleShortVersionString`, or the field `plst` names) and compares it with the release versions it takes from the tags or from `[vers]` (for example Zed `1.33.0` and tag `v1.33.0`). An app whose short version is not in boy's form names another field: Sublime Text says `Build 4215` there and `4215` in `CFBundleVersion`, so its definition has `plst = "CFBundleVersion"`. Whether the two have the same form is checked in review, like the rest of the definition. If the installed version cannot be read or compared, boy says so and changes nothing; it does not guess.
 - **Taking over:** if `/Applications/<App>.app` already exists and `lock.toml` has no record of it, `boy i <name>` may take it over instead of stopping:
   - boy refuses an app another manager owns: one from the App Store (`Contents/_MASReceipt`) or from Homebrew (a `Caskroom/<name>` folder under the Homebrew prefix, `/usr/local` or `/opt/homebrew`). It says which manager owns it and how to move to boy (`brew uninstall --cask <cask>`, then `boy i <name>`), and changes nothing.
   - boy downloads the latest release and checks it as on insert, then compares the installed app with the one in the release: the same bundle identifier (`CFBundleIdentifier`), a valid signature and the same Team ID in it (see Signature above; an icon the user gave the installed app in Finder is fine). If any of these differ, boy stops, names what differs, and changes nothing.
@@ -347,7 +470,7 @@ macos-arm64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
   - **The same version:** nothing to do.
   - **The app is gone** from its recorded path: boy says so and points to `boy i <name>` or `boy r <name>`; it does not install it again on its own.
   - A kept app (`boy i <name>@<version>`, `keep = true`) is left alone by `boy u`, as any kept program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
-- **Not in v1:** `.pkg` installers, the App Store, and apps outside `/Applications`.
+- **Not in v1:** `.tar.gz` and other archives for an app, `.pkg` installers, the App Store, and apps outside `/Applications`.
 
 ### 6.6 Traces of a program
 
@@ -397,6 +520,8 @@ Because none of this goes through the API, there is no rate limit to worry about
 
 ### 7.1 The oracle Source
 
+Old form only; it goes with the old form (section 6.2, Order of the change), and in the new form Oracle JDK uses `[vers]` (section 6.2, the first example under Version from a site).
+
 For Oracle JDK, which is not published on GitHub. It needs no account and no token. `repo` is a Java major version, and `tags` is `{version}`.
 
 - **Latest version:** `https://java.oraclecloud.com/javaVersions` lists each major version with its latest release. boy takes the entry for `repo`.
@@ -406,6 +531,8 @@ For Oracle JDK, which is not published on GitHub. It needs no account and no tok
 A new major version is a change to `repo` in the definition.
 
 ### 7.2 The python Source
+
+Old form only; it goes with the old form (section 6.2, Order of the change), and in the new form Python uses `[vers]` (section 6.2, the second example under Version from a site).
 
 For Python from python-build-standalone (`astral-sh/python-build-standalone`), whose releases are tagged by date, such as `20261201`, and hold every Python series. The Python version is only in the file names: `cpython-3.15.2+20261201-x86_64-apple-darwin-install_only.tar.gz`. `repo` is the Python series, for example `3.15`. `tags` is not used.
 
@@ -473,6 +600,7 @@ Rust, written from scratch. gpm contributes lessons only (configurable install l
 - HTTP: a blocking client with `rustls` and bundled root certificates (`webpki-roots`). No OpenSSL, no dependency on the system root certificates. Redirects must be readable, not only followed.
 - Archives: `flate2` + `tar`, `lzma-rs` (pure Rust, for `.tar.xz`), `zip`.
 - Definitions and state: `serde` + `toml`. Oracle's version list: `serde_json`.
+- Queries in `[vers]` and `sums`: jaq (`jaq-core`, `jaq-std`, `jaq-json`), a jq in pure Rust. It adds about 1.9 MB to the release binary (3.12 MB to 4.98 MB, measured on 2026-12-22); a smaller build of it is not possible, since its standard library needs all its parts.
 - Checksums: `sha2`, `sha1`.
 
 ## 11. Utility Family
@@ -490,8 +618,8 @@ The utilities themselves are not part of boy version 1.
 - Linux (v1.1) and Windows (later).
 - Building packages from source.
 - Dependency management between packages.
-- Moving `oracle` and `python` (and a `rustup` source) onto the definition-driven installer: they keep their own source code for now.
-- Sources other than `github`, `oracle` and `python`.
+- A `rustup` source.
+- Version sources other than GitHub tags and `[vers]` (and, in the old form, `oracle` and `python`).
 - GitHub API access and tokens.
 - Guessing release files without a definition.
 - Checking whether a downloaded binary supports the running macOS version. Testing each program before adding it to the registry covers this for now.
