@@ -1,0 +1,16 @@
+[main]
+name = "fluxdown-cli"
+info = "Command line for the FluxDown download manager (fluxdown)"
+repo = "zerx-lab/FluxDown"
+tags = "v{version}"
+bins = ["fluxdown"]
+
+# Its own settings only. Its logs go to the data folder of the FluxDown app, which
+# the fluxdown definition lists.
+[data]
+dirs = ["~/Library/Application Support/dev.zerx.fluxdown"]
+
+# The release has no checksum file.
+[plat]
+macos-amd64 = { file = "FluxDown-CLI-{version}-macos-x64.tar.gz", path = "fluxdown-cli-{version}-macos-x64/fluxdown" }
+macos-arm64 = { file = "FluxDown-CLI-{version}-macos-arm64.tar.gz", path = "fluxdown-cli-{version}-macos-arm64/fluxdown" }
