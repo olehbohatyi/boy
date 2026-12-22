@@ -217,8 +217,9 @@ A program fits only if its GitHub releases are up to date and their tags give th
 **Order of the change.** Until boy 0.8.8 the keys of `[main]` were at the top of the file without a table, `from = "github"` was required, the platforms were `macos-x86_64` and `macos-aarch64`, and `site` was a folder to which boy added `/` and the file name.
 
 1. boy 0.8.9 reads both forms. A file with `[main]` is in the new form, one without it in the old; the two are not mixed in one file.
-2. After `boy u boy` has run, all definitions move to the new form in one change, and VS Code is added. The order matters: `boy u` refreshes the registry first, and boy 0.8.8 cannot read the new form, not even to update itself.
-3. The next boy reads only the new form.
+2. New programs, VS Code first, go into the registry in the new form already before 0.8.9 is out. boy 0.8.8 cannot read them: `boy s` skips them with a warning and `boy i` fails for them. It reads only the files of the programs it updates, so nothing else changes for it.
+3. After `boy u boy` has run, the definitions that were there before move to the new form in one change. The order matters: `boy u` refreshes the registry first, and boy 0.8.8 cannot read the new form, not even to update itself.
+4. The next boy reads only the new form.
 
 Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, `.dmg` (only for `kind = "app"`), and bare binaries.
 
