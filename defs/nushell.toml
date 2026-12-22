@@ -1,0 +1,19 @@
+[main]
+name = "nushell"
+info = "Shell that works with structured data (nu)"
+repo = "nushell/nushell"
+tags = "{version}"
+bins = ["nu"]
+sums = "SHA256SUMS"
+
+# What nu leaves under the home: settings, history and plugin list, and its cache.
+[data]
+dirs = [
+  "~/Library/Application Support/nushell",
+  "~/Library/Caches/nushell",
+]
+
+# The release also has nu_plugin_* commands; only nu is linked.
+[plat]
+macos-amd64 = { file = "nu-{version}-x86_64-apple-darwin.tar.gz", path = "nu-{version}-x86_64-apple-darwin/nu" }
+macos-arm64 = { file = "nu-{version}-aarch64-apple-darwin.tar.gz", path = "nu-{version}-aarch64-apple-darwin/nu" }
