@@ -8,6 +8,9 @@ publish = false
 [dependencies]
 anyhow = "1.0.105"
 flate2 = "1.1.11"
+jaq-core = "3.1.2"
+jaq-json = "2.0.3"
+jaq-std = "3.0.4"
 lzma-rs = "0.3.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_ignored = "0.1.14"

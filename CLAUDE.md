@@ -22,10 +22,11 @@ cargo test -- --ignored   # tests that hit the network
 - `src/lock.rs`: `lock.toml`.
 - `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
 - `src/init.rs`: writing `<home>/init.sh` from the `[init]` tables of the installed programs (PRD §6.4).
-- `src/from.rs`: dispatch on a definition's `from`; `src/from/`: one module per source.
+- `src/from.rs`: where the version comes from: a GitHub tag, `[vers]`, or in the old form a source named by `from`; `src/from/`: one module per old source.
   - `github.rs`: public release links only.
-  - `oracle.rs`: Oracle JDK.
-  - `python.rs`: python-build-standalone; the version is `<python>+<date tag>`.
+  - `oracle.rs`, `python.rs`: Oracle JDK and python-build-standalone, old form only; they go together with `from_old_form`.
+- `src/vers.rs`: the `[vers]` table (PRD §6.2, Version from a site): a page, a jq query and `form`, the named parts of a version for the links.
+- `src/pick.rs`: jq queries, run by jaq (`jaq-core`, `jaq-std`, `jaq-json`).
 - `src/http.rs`: shared HTTP.
 - `src/sums.rs`: checks against a release's checksum file (SHA-256; SHA-1 for per-file `.sha1`).
 - `src/pack.rs`: unpacking `.tar.gz`, `.tar.xz` and `.zip`, and copying an app out of a `.dmg`.
@@ -40,10 +41,10 @@ cargo test -- --ignored   # tests that hit the network
 - **Nothing outside the boy home.** Archive entries, `path` values and symlinked commands must stay inside the package folder; boy never edits shell files or anything else on the system. The one exception is `kind = "app"`: the `.app` goes to `/Applications`, boy deletes only an app it recorded in `lock.toml`, and never replaces one it neither put there nor took over (a hand-installed app, same bundle id and Team ID as the release, after the user says yes; never one from Homebrew or the App Store).
 - **boy answers for the whole program, traces included.** A program writes settings, caches and logs of its own under the user's home. The definition lists them in `[data]` (PRD §6.6) and `boy r` asks `remove these too? [y/N]` (default no, never without a terminal); with yes they go to `~/.Trash`, not deleted for good. That is the second exception to the rule above: only listed paths, only `~/...` with at least two components, no `..`, variables or `*`, symlinks never followed, and never without that yes.
 - **Never leave half state.** Download into `temp/`, stage the release there, then move it into `pkgs/` in one rename; on any error `temp/`, `pkgs/`, `bins/` and `lock.toml` are left as they were.
-- **One installer, no code per program:** a definition (tables `[main]`, `[init]`, `[data]`, `[plat]`, read into one `Def` of the same shape) says everything about a program. `bins` lists the commands: a name (found next to `path`) or a pair `{ name = "path inside the package" }`. Only a source in `src/from/` has code of its own.
+- **One installer, no code per program:** a definition (tables `[main]`, `[init]`, `[data]`, `[vers]`, `[plat]`, read into one `Def` of the same shape) says everything about a program. `bins` lists the commands: a name (found next to `path`) or a pair `{ name = "path inside the package" }`. A version that is not a GitHub tag comes from `[vers]` (`site`, `pick` in jq, `form`), never from code for one program.
 - **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved (only a command inside an app is absolute).
-- **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `main`, `name`, `info`, `from`, `repo`, `tags`, `sums`, `site`, `plat`, `file`, `path`, `part`). Unknown keys in a definition: boy warns and leaves them out; a registry test fails on any, so `defs/` has none.
-- **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing. No `from` means GitHub; `site` is the whole download link (`{version}`, `{part}`, `{file}`) when the files are not in the GitHub release.
+- **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `main`, `name`, `info`, `from`, `repo`, `tags`, `sums`, `site`, `vers`, `pick`, `form`, `plat`, `file`, `path`, `part`). Unknown keys in a definition: boy warns and leaves them out; a registry test fails on any, so `defs/` has none.
+- **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing. Without `[vers]` the version is a GitHub tag; `site` is the whole download link (`{version}`, `{part}`, `{file}`, the parts of `form`) when the files are not in the GitHub release, and required with `[vers]`.
 - **Old definition form** (no `[main]`): `from_old_form` in `src/defs.rs` turns it into the new one. A new program goes into the registry in the new form at once: boy 0.8.8 only skips it in `boy s` with a warning and cannot insert it. The files that were there before stay in the old form until boy 0.8.9 is installed, `boy.toml` above all, since boy 0.8.8 updates itself and the other installed programs from them. `from_old_form` goes in the release after that.
 - **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, six in `src/from/` and `src/cmds/`.
 - Unit tests live next to the code (`#[cfg(test)]`); tests that need the network are `#[ignore]`. A bug fix comes with a test.

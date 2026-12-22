@@ -208,7 +208,7 @@ fn upgrade_app(
     let mut said = None;
     if plan.correct {
         entry.version = installed.clone();
-        entry.file = crate::defs::expand(&def.current_plat()?.file, &installed);
+        entry.file = def.expand(&def.current_plat()?.file, &installed);
         let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(name.to_string(), entry.clone());
         lock.save(&home.lock())?;

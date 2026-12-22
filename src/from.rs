@@ -1,9 +1,11 @@
-//! Where a program comes from (the `from` key). Each source finds the latest
-//! release, checks that a pinned one exists and builds download links.
+//! Where a program's version comes from: a GitHub tag, a page read with `[vers]`, or in
+//! the old form a source named by `from`. Each source finds the latest release, checks
+//! that a pinned one exists and builds download links.
 
 use anyhow::{Context, Result, bail};
 
 use crate::defs::{self, Def};
+use crate::http;
 mod github;
 mod oracle;
 mod python;
@@ -11,6 +13,8 @@ mod python;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Source {
     Github,
+    /// `[vers]`: the version from a page, the files from `site`.
+    Site,
     Oracle,
     Python,
 }
@@ -18,6 +22,9 @@ pub enum Source {
 impl Source {
     /// The source a definition names, or an error when this boy does not know it.
     pub fn of(def: &Def) -> Result<Self> {
+        if def.vers.is_some() {
+            return Ok(Self::Site);
+        }
         match def.main.from.as_deref().unwrap_or("github") {
             "github" => Ok(Self::Github),
             "oracle" => {
@@ -45,6 +52,14 @@ impl Source {
             }
             // The version is not in the tag: it comes from the release's file names.
             Self::Python => return python::latest(&def.main.repo, &def.current_plat()?.file),
+            Self::Site => {
+                let plat = def.current_plat()?;
+                let vers = def.vers.as_ref().expect("a site source has `[vers]`");
+                let part = plat.part.as_deref().unwrap_or_default();
+                let version = vers.latest(&def.main.name, part, &plat.file)?;
+                // No tag: links are built from the version.
+                return Ok((version.clone(), version));
+            }
         };
         let version = def
             .tag_pattern()
@@ -52,7 +67,7 @@ impl Source {
             .with_context(|| {
                 format!(
                     "latest tag `{tag}` does not match `tags = \"{}\"`",
-                    def.main.tags
+                    def.tags()
                 )
             })?
             .to_string();
@@ -64,6 +79,20 @@ impl Source {
     pub fn pinned(self, def: &Def, version: &str, file: &str) -> Result<(String, String)> {
         let tag = match self {
             Self::Python => python::tag_of(version, &def.main.repo)?,
+            Self::Site => {
+                let vers = def.vers.as_ref().expect("a site source has `[vers]`");
+                if let Some(form) = &vers.form
+                    && form.split(version).is_none()
+                {
+                    bail!(
+                        "`{}` has no release {version}: its versions look like `{}`",
+                        def.main.name,
+                        form.text()
+                    );
+                }
+                defs::check_version(version)?;
+                version.to_string()
+            }
             _ => def.tag_pattern().tag(version),
         };
         let (found, place) = match self {
@@ -74,6 +103,10 @@ impl Source {
             Self::Oracle => {
                 let url = self.url(def, &tag, file)?;
                 (oracle::exists(&url)?, format!("not found: {url}"))
+            }
+            Self::Site => {
+                let url = self.url(def, &tag, file)?;
+                (http::exists(&url)?, format!("not found: {url}"))
             }
             Self::Python => {
                 let url = self.url(def, &tag, file)?;
@@ -89,16 +122,20 @@ impl Source {
     /// The download link for one file of a release.
     pub fn url(self, def: &Def, tag: &str, file: &str) -> Result<String> {
         Ok(match self {
-            Self::Github => match &def.main.site {
+            Self::Github | Self::Site => match &def.main.site {
                 Some(site) => {
-                    // `tag` came from this pattern, so the version is always found.
-                    let pattern = def.tag_pattern();
-                    let version = pattern.version(tag).unwrap_or(tag);
+                    // `tag` came from this pattern, so the version is always found; a
+                    // site source has no tag, and `tag` is the version.
+                    let version = match self {
+                        Self::Github => def.tag_pattern().version(tag).unwrap_or(tag),
+                        _ => tag,
+                    };
                     let part = def.current_plat()?.part.as_deref().unwrap_or_default();
-                    defs::expand(site, version)
+                    def.expand(site, version)
                         .replace("{part}", part)
                         .replace("{file}", file)
                 }
+                None if self == Self::Site => bail!("`[vers]` needs `site` (check `site`)"),
                 None => github::download_url(&def.main.repo, tag, file),
             },
             Self::Oracle => oracle::download_url(&def.main.repo, file),
@@ -132,15 +169,27 @@ mod tests {
 
     #[test]
     fn an_oracle_repo_must_be_a_java_major_version() {
-        for bad in ["", "oracle/jdk", "27.0.1", "../27"] {
+        for bad in ["oracle/jdk", "27.0.1", "../27"] {
             assert!(Source::of(&def("oracle", bad)).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn a_python_repo_must_be_a_python_series() {
-        for bad in ["", "3", "3.15.2", "astral-sh/python-build-standalone"] {
+        for bad in ["3", "3.15.2", "astral-sh/python-build-standalone"] {
             assert!(Source::of(&def("python", bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_empty_repo_is_a_missing_one() {
+        for from in ["github", "oracle", "python"] {
+            let text = format!(
+                "[main]\nname = \"x\"\ninfo = \"x\"\nfrom = \"{from}\"\nrepo = \"\"\nbins = [\"x\"]\n\
+                 [plat]\nmacos-amd64 = {{ file = \"x\", path = \"x\" }}\n"
+            );
+            let err = Def::parse(&text).unwrap_err().to_string();
+            assert!(err.contains("`repo` is missing"), "{from}: {err}");
         }
     }
 
@@ -154,7 +203,7 @@ mod tests {
     #[test]
     fn a_site_is_the_whole_link() {
         let mut def = def("github", "a/b");
-        def.main.tags = "v{version}".into();
+        def.main.tags = Some("v{version}".into());
         for plat in def.plat.values_mut() {
             plat.part = Some("mac-dmg".into());
         }

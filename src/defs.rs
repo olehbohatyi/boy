@@ -17,6 +17,8 @@ pub struct Def {
     pub data: Option<crate::data::Data>,
     /// The files, by platform (see `platform_key`).
     pub plat: BTreeMap<String, Plat>,
+    /// Where the version comes from when it is not a GitHub tag.
+    pub vers: Option<crate::vers::Vers>,
 }
 
 /// The `[main]` table: what the program is and where it comes from.
@@ -27,11 +29,13 @@ pub struct Main {
     pub info: String,
     #[serde(default)]
     pub kind: Kind,
-    /// The source of a program that is not from GitHub.
+    /// The source of a program in the old form that is not from GitHub.
     pub from: Option<String>,
+    /// The GitHub repository; none with `[vers]`.
+    #[serde(default)]
     pub repo: String,
-    #[serde(default = "default_tags")]
-    pub tags: String,
+    /// The tag pattern, `v{version}` when not given; none with `[vers]`.
+    pub tags: Option<String>,
     /// Commands to link in `bins/`: each entry is a name, found next to `path`, or a pair
     /// `{ name = "path inside the package" }` (PRD section 6.2).
     #[serde(default)]
@@ -165,9 +169,8 @@ pub struct Plat {
     pub part: Option<String>,
 }
 
-fn default_tags() -> String {
-    "v{version}".into()
-}
+/// The tag pattern of a definition without `tags`.
+const DEFAULT_TAGS: &str = "v{version}";
 
 impl Def {
     /// Read a definition; a key boy does not know is an error. The registry's own
@@ -207,9 +210,59 @@ impl Def {
         if let Some(data) = &def.data {
             data.check()?;
         }
-        TagPattern::new(&def.main.tags)?;
+        TagPattern::new(def.tags())?;
+        def.check_vers()?;
         def.check_site()?;
         Ok((def, unknown))
+    }
+
+    /// The version comes from GitHub (`repo`) or from `[vers]`, not both.
+    fn check_vers(&self) -> Result<()> {
+        let Some(vers) = &self.vers else {
+            if self.main.repo.is_empty() {
+                bail!(
+                    "`repo` is missing: the version comes from `repo`, or from `[vers]` (check `repo`)"
+                );
+            }
+            return Ok(());
+        };
+        vers.check()?;
+        if self.main.from.is_some() {
+            bail!("`[vers]` is not used with `from` (check `from`)");
+        }
+        if !self.main.repo.is_empty() {
+            bail!(
+                "`repo` is not used with `[vers]`: the version comes from `[vers]` (check `repo`)"
+            );
+        }
+        if self.main.tags.is_some() {
+            bail!("`tags` is not used with `[vers]`: its query gives the version (check `tags`)");
+        }
+        if self.main.site.is_none() {
+            bail!("`[vers]` needs `site` in `[main]`, the download link (check `site`)");
+        }
+        Ok(())
+    }
+
+    /// The names of the parts of `form`, which links may use as placeholders.
+    fn parts(&self) -> Vec<&str> {
+        match self.vers.as_ref().and_then(|v| v.form.as_ref()) {
+            Some(form) => form.names().collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Fill `{version}` and each part of `form` into a definition string.
+    pub fn expand(&self, template: &str, version: &str) -> String {
+        let mut text = expand(template, version);
+        if let Some(form) = self.vers.as_ref().and_then(|v| v.form.as_ref())
+            && let Some(parts) = form.split(version)
+        {
+            for (name, value) in parts {
+                text = text.replace(&format!("{{{name}}}"), value);
+            }
+        }
+        text
     }
 
     /// `site` is the whole link: it must lead to the asked version, and every placeholder
@@ -239,16 +292,24 @@ impl Def {
         if !site.starts_with("https://") {
             bail!("`site` must start with `https://`, not `{site}` (check `site`)");
         }
-        let rest = ["{version}", "{part}", "{file}"]
-            .iter()
-            .fold(site.to_string(), |rest, known| rest.replace(known, ""));
+        let parts = self.parts();
+        let known = ["version", "part", "file"].iter().chain(&parts);
+        let rest = known.clone().fold(site.to_string(), |rest, name| {
+            rest.replace(&format!("{{{name}}}"), "")
+        });
         if rest.contains(['{', '}']) {
+            let known: Vec<String> = known.map(|name| format!("`{{{name}}}`")).collect();
             bail!(
-                "`site` may use only `{{version}}`, `{{part}}` and `{{file}}`: `{site}` (check `site`)"
+                "`site` may use only {}: `{site}` (check `site`)",
+                known.join(", ")
             );
         }
         let versioned = |plat: &Plat| site.contains("{file}") && plat.file.contains("{version}");
-        if !site.contains("{version}") && !self.plat.values().all(versioned) {
+        let all_parts = !parts.is_empty()
+            && parts
+                .iter()
+                .all(|name| site.contains(&format!("{{{name}}}")));
+        if !site.contains("{version}") && !all_parts && !self.plat.values().all(versioned) {
             bail!("the link has no version: `{site}` needs `{{version}}` (check `site`)");
         }
         if self.main.sums.is_some() && !site.contains("{file}") {
@@ -410,8 +471,13 @@ impl Def {
         })
     }
 
+    /// `tags`, or `v{version}` when the definition does not say.
+    pub fn tags(&self) -> &str {
+        self.main.tags.as_deref().unwrap_or(DEFAULT_TAGS)
+    }
+
     pub fn tag_pattern(&self) -> TagPattern {
-        TagPattern::new(&self.main.tags).expect("validated in parse")
+        TagPattern::new(self.tags()).expect("validated in parse")
     }
 }
 
@@ -940,6 +1006,146 @@ mod tests {
                 "jdk-27.0.1.1.jdk/Contents/Home/bin/java"
             );
         }
+    }
+
+    const JDK_NEW: &str = r#"
+        [main]
+        name = "jdk"
+        info = "Oracle Java Development Kit"
+        bins = ["java"]
+        site = "https://download.oracle.com/java/27/archive/{file}"
+        sums = "{file}.sha256"
+
+        [vers]
+        site = "https://java.oraclecloud.com/javaVersions"
+        pick = '.items[] | select(.jdkVersion == "27") | .latestReleaseVersion'
+
+        [plat]
+        macos-amd64 = { file = "jdk-{version}_macos-x64_bin.tar.gz", path = "jdk-{version}.jdk/Contents/Home/bin/java" }
+    "#;
+
+    const PYTHON_NEW: &str = r#"
+        [main]
+        name = "python"
+        info = "Python"
+        bins = ["python3"]
+        site = "https://github.com/astral-sh/python-build-standalone/releases/download/{build}/{file}"
+        sums = "SHA256SUMS"
+
+        [vers]
+        site = "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS"
+        pick = 'split("\n")[0]'
+        form = "{python}+{build}"
+
+        [plat]
+        macos-amd64 = { file = "cpython-{version}-x86_64-apple-darwin-install_only.tar.gz", path = "python/bin/python3" }
+    "#;
+
+    #[test]
+    fn reads_a_version_from_a_site() {
+        let jdk = Def::parse(JDK_NEW).unwrap();
+        assert_eq!(
+            crate::from::Source::of(&jdk).unwrap(),
+            crate::from::Source::Site
+        );
+        assert_eq!(jdk.main.repo, "");
+        let file = jdk.expand(&jdk.plat["macos-amd64"].file, "27.0.1.1");
+        assert_eq!(
+            crate::from::Source::Site
+                .url(&jdk, "27.0.1.1", &file)
+                .unwrap(),
+            "https://download.oracle.com/java/27/archive/jdk-27.0.1.1_macos-x64_bin.tar.gz"
+        );
+
+        let python = Def::parse(PYTHON_NEW).unwrap();
+        let version = "3.15.3+20261215";
+        let file = python.expand(&python.plat["macos-amd64"].file, version);
+        assert_eq!(
+            file,
+            "cpython-3.15.3+20261215-x86_64-apple-darwin-install_only.tar.gz"
+        );
+        assert_eq!(
+            crate::from::Source::Site
+                .url(&python, version, &file)
+                .unwrap(),
+            format!(
+                "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/{file}"
+            )
+        );
+        assert_eq!(
+            python.expand("{python} {build} {other}", version),
+            "3.15.3 20261215 {other}"
+        );
+        // A version that does not fit `form` is left alone; `pinned` refuses it first.
+        assert_eq!(python.expand("{build}", "3.15.3"), "{build}");
+    }
+
+    #[test]
+    fn refuses_a_vers_table_that_breaks_a_rule() {
+        for (from, to, says) in [
+            (
+                "bins = [",
+                "repo = \"a/b\"\nbins = [",
+                "`repo` is not used with `[vers]`",
+            ),
+            (
+                "bins = [",
+                "tags = \"{version}\"\nbins = [",
+                "`tags` is not used with `[vers]`",
+            ),
+            (
+                "bins = [",
+                "from = \"oracle\"\nbins = [",
+                "not used with `from`",
+            ),
+            (
+                "site = \"https://download",
+                "#site = \"https://download",
+                "needs `site` in `[main]`",
+            ),
+            ("pick = '", "pick = '[ ", "check `[vers] pick`"),
+            (
+                "site = \"https://java",
+                "site = \"http://java",
+                "check `[vers] site`",
+            ),
+            ("[vers]", "[vers]\nform = \"{a}{b}\"", "check `[vers] form`"),
+            ("[vers]", "[vers]\nfoo = 1", "unknown key `vers.foo`"),
+        ] {
+            let text = JDK_NEW.replacen(from, to, 1);
+            assert_ne!(text, JDK_NEW, "{from}");
+            let err = format!("{:#}", Def::parse(&text).unwrap_err());
+            assert!(err.contains(says), "{to}: {err}");
+        }
+        let err = Def::parse(&JDK_NEW.replace("[vers]", "[other]"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`repo` is missing"), "{err}");
+    }
+
+    #[test]
+    fn a_site_may_use_the_parts_of_form() {
+        // Without `sums`, which needs `{file}` in the link.
+        let with = |site: &str| {
+            Def::parse(
+                &PYTHON_NEW.replace("sums = \"SHA256SUMS\"", "").replace(
+                    "https://github.com/astral-sh/python-build-standalone/releases/download/{build}/{file}",
+                    site,
+                ),
+            )
+        };
+        // Every part of `form` is the version too.
+        assert!(with("https://example.org/{python}/{build}.tar.gz").is_ok());
+        // `{file}` holds the version, so one part may be left out.
+        assert!(with("https://example.org/{build}/{file}").is_ok());
+        let err = with("https://example.org/{build}/x.tar.gz")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("the link has no version"), "{err}");
+        let err = with("https://example.org/{tag}/{file}")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`{python}`, `{build}`"), "{err}");
     }
 
     /// An old `site` is a folder: the file name goes at its end.

@@ -86,7 +86,7 @@ fn insert_into(
     }
 
     let (tag, version) = match pin {
-        Some(version) => source.pinned(&def, version, &defs::expand(&plat.file, version))?,
+        Some(version) => source.pinned(&def, version, &def.expand(&plat.file, version))?,
         None => source.latest(&def)?,
     };
 
@@ -141,8 +141,8 @@ fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -
     let name = def.main.name.as_str();
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
-    let file = defs::expand(&plat.file, version);
-    let exe = safe_relative(&defs::expand(&plat.path, version))?;
+    let file = def.expand(&plat.file, version);
+    let exe = safe_relative(&def.expand(&plat.path, version))?;
     let form = Form::of(&file);
     if version == defs::HOME {
         bail!("`{version}` is not a valid version");
@@ -268,7 +268,7 @@ fn home_inside(def: &Def, version: &str) -> Result<Option<PathBuf>> {
         return Ok(None);
     };
     match &init.home {
-        Some(home) => safe_relative(&defs::expand(home, version)).map(Some),
+        Some(home) => safe_relative(&def.expand(home, version)).map(Some),
         None => Ok(Some(PathBuf::new())),
     }
 }
@@ -394,10 +394,10 @@ fn take_over(
 
     let source = Source::of(def)?;
     let (tag, version) = match pin {
-        Some(version) => source.pinned(def, version, &defs::expand(&plat.file, version))?,
+        Some(version) => source.pinned(def, version, &def.expand(&plat.file, version))?,
         None => source.latest(def)?,
     };
-    let file = defs::expand(&plat.file, &version);
+    let file = def.expand(&plat.file, &version);
     let part = fetch(home, def, source, &tag, &version, &file)?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
     let decided = pack::with_app(&part, &plat.path, &mount, apps::Bundle::released)
@@ -446,7 +446,7 @@ fn take_over(
         let entry = Entry {
             version: mine.version.clone(),
             keep: pinned,
-            file: defs::expand(&plat.file, &mine.version),
+            file: def.expand(&plat.file, &mine.version),
             bins: def.commands().cloned().collect(),
             place: Place::App(path.to_path_buf()),
         };
@@ -499,7 +499,7 @@ fn put_app(
 ) -> Result<()> {
     let source = Source::of(def)?;
     let plat = def.current_plat()?;
-    let file = defs::expand(&plat.file, version);
+    let file = def.expand(&plat.file, version);
     let old_path = old.and_then(Entry::app);
     // Fail early, before the download.
     if let Some(path) = old_path
@@ -713,7 +713,7 @@ fn check_sums(
         }
         return Ok(());
     };
-    let sums_file = sums.name(version, file);
+    let sums_file = def.expand(&sums.name(version, file), version);
     let sums_path = home
         .temp()
         .join(format!("{}-{version}.sums", def.main.name));
