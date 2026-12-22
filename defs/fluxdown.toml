@@ -1,0 +1,22 @@
+[main]
+name = "fluxdown"
+info = "Download manager"
+repo = "zerx-lab/FluxDown"
+tags = "v{version}"
+kind = "app"
+
+# What FluxDown leaves under the home: its data (database, tasks, logs), shared with
+# the `fluxdown` command of fluxdown-cli, and the usual places of a macOS app.
+[data]
+dirs = [
+  "~/Library/Application Support/fluxdown",
+  "~/Library/Caches/com.fluxdown.app",
+  "~/Library/HTTPStorages/com.fluxdown.app",
+  "~/Library/Preferences/com.fluxdown.app.plist",
+  "~/Library/Saved Application State/com.fluxdown.app.savedState",
+]
+
+# The release has no checksum file; boy checks the signature.
+[plat]
+macos-amd64 = { file = "FluxDown-{version}-macos-x64.dmg", path = "FluxDown.app" }
+macos-arm64 = { file = "FluxDown-{version}-macos-arm64.dmg", path = "FluxDown.app" }
