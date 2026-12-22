@@ -8,9 +8,11 @@ mod http;
 mod init;
 mod lock;
 mod pack;
+mod pick;
 mod sums;
 mod sync;
 mod talk;
+mod vers;
 
 use std::process::ExitCode;
 
