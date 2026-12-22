@@ -1,0 +1,12 @@
+[main]
+name = "moli"
+info = "Headless browser for AI agents"
+repo = "lexmount/moli"
+tags = "v{version}"
+bins = ["moli"]
+
+# The release has no checksum file. The binary needs macOS 13 or later. Moli keeps
+# nothing under the home unless told to (`--profile-dir`, `--http-cache-dir`).
+[plat]
+macos-amd64 = { file = "moli-x86_64-apple-darwin.tar.gz", path = "moli-v{version}-x86_64-apple-darwin/moli" }
+macos-arm64 = { file = "moli-aarch64-apple-darwin.tar.gz", path = "moli-v{version}-aarch64-apple-darwin/moli" }
