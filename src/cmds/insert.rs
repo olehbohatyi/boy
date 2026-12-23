@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use crate::apps;
 use crate::defs::{self, Def, Kind};
 use crate::from::Source;
-use crate::home::Home;
+use crate::home::{self, Home};
 use crate::http;
 use crate::init;
 use crate::lock::{Entry, Lock, Place};
@@ -184,8 +184,8 @@ struct Staged {
 
 /// Move a staged release into `pkgs/<name>/<version>/` and make it the installed one:
 /// links, `home`, `init.sh` and the lock change together. On an error the links and
-/// `home` go back to where they pointed, `init.sh` to what it held, and a version
-/// folder this call made goes again.
+/// `home` go back to where they pointed, `init.sh` to what it held, a version folder
+/// that was there before comes back, and nothing of the release is left.
 fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) -> Result<()> {
     let name = def.main.name.as_str();
     let Staged {
@@ -194,23 +194,36 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
         exe,
         inside,
     } = staged;
-    let pkg_dir = home.pkgs().join(name).join(version);
-    // The folder of a failed insert goes again; one that was there before stays.
-    let replaced = pkg_dir.exists();
-    if replaced {
-        std::fs::remove_dir_all(&pkg_dir)?;
-    }
-    std::fs::create_dir_all(home.pkgs().join(name))?;
-    std::fs::rename(&stage, &pkg_dir)
-        .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
+    let pkg = home.pkgs().join(name);
+    let pkg_dir = pkg.join(version);
+    // Where a folder of this version that is already there waits until all is done.
+    let aside = home.temp().join(format!("{name}-{version}.old"));
 
     let ours = Path::new("..").join("pkgs").join(name);
     let link_to = inside.map(|inside| home_target(version, &inside));
-    let home_link = home.pkgs().join(name).join(defs::HOME);
+    let home_link = pkg.join(defs::HOME);
 
     let mut links = Links::default();
     let mut init_was: Option<init::Pending> = None;
+    let mut replaced = false;
+    let mut moved = false;
     let run = || -> Result<()> {
+        // Only boy uses this name: it is left over from a run that was killed.
+        if aside.exists() {
+            std::fs::remove_dir_all(&aside)
+                .with_context(|| format!("cannot delete {}", aside.display()))?;
+        }
+        std::fs::create_dir_all(&pkg)
+            .with_context(|| format!("cannot create {}", pkg.display()))?;
+        if pkg_dir.exists() {
+            std::fs::rename(&pkg_dir, &aside)
+                .with_context(|| format!("cannot replace {}", pkg_dir.display()))?;
+            replaced = true;
+        }
+        std::fs::rename(&stage, &pkg_dir)
+            .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
+        moved = true;
+
         let mut linked = Vec::new();
         for (bin, rel) in def.files(&exe) {
             if !is_ours_to_link(home, &bin, name, &[&ours]) {
@@ -248,15 +261,25 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
             if let Some(pending) = &init_was {
                 pending.announce(home);
             }
+            if replaced {
+                home::discard(&aside);
+            }
         }
         Err(_) => {
             if let Some(pending) = &init_was {
                 pending.restore();
             }
             links.undo();
-            if !replaced {
-                let _ = std::fs::remove_dir_all(&pkg_dir);
+            let _ = std::fs::remove_dir_all(if moved { &pkg_dir } else { &stage });
+            if replaced && let Err(e) = std::fs::rename(&aside, &pkg_dir) {
+                eprintln!(
+                    "warning: cannot put {} back ({e}); it is in {}",
+                    pkg_dir.display(),
+                    aside.display()
+                );
             }
+            // Goes only when it is empty, after a first insert.
+            let _ = std::fs::remove_dir(&pkg);
         }
     }
     result
@@ -942,6 +965,80 @@ mod tests {
         assert!(pkg.join("0.9").join("x").exists());
         assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["x"].version, "0.9");
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    /// A home where `place` can put version 1.0 of `x`, unpacked in `temp/`.
+    fn ready_to_place() -> (tempfile::TempDir, Home, Staged) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        let stage = home.temp().join("x-1.0.d");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("x"), "new").unwrap();
+        let staged = Staged {
+            stage,
+            file: "x".into(),
+            exe: PathBuf::from("x"),
+            inside: None,
+        };
+        (dir, home, staged)
+    }
+
+    fn count(dir: PathBuf) -> usize {
+        std::fs::read_dir(dir).unwrap().count()
+    }
+
+    /// Version 1.0 was kept by an answer `n` in `boy u`, and is inserted again.
+    #[test]
+    fn a_version_folder_that_was_there_is_replaced_or_comes_back() {
+        let old_folder = |home: &Home| {
+            let old = home.pkgs().join("x").join("1.0");
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::write(old.join("x"), "old").unwrap();
+            old.join("x")
+        };
+        let def = with_init("");
+
+        // All goes well: the new files are there, and nothing else is left.
+        let (_dir, home, staged) = ready_to_place();
+        let file = old_folder(&home);
+        place(&home, &def, "1.0", false, staged).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(count(home.temp()), 0);
+
+        // The last step fails: saving the lock.
+        let (_dir, home, staged) = ready_to_place();
+        let file = old_folder(&home);
+        std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
+        assert!(place(&home, &def, "1.0", false, staged).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        assert_eq!((count(home.temp()), count(home.bins())), (0, 0));
+
+        // The move into `pkgs/` fails: there is nothing to move.
+        let (_dir, home, staged) = ready_to_place();
+        let file = old_folder(&home);
+        std::fs::remove_dir_all(&staged.stage).unwrap();
+        assert!(place(&home, &def, "1.0", false, staged).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        assert_eq!((count(home.temp()), count(home.bins())), (0, 0));
+    }
+
+    #[test]
+    fn a_failed_first_insert_leaves_nothing_in_pkgs_or_temp() {
+        let def = with_init("");
+
+        // `pkgs/x` cannot be made: a file has its name.
+        let (_dir, home, staged) = ready_to_place();
+        std::fs::write(home.pkgs().join("x"), "a file").unwrap();
+        assert!(place(&home, &def, "1.0", false, staged).is_err());
+        assert_eq!(count(home.temp()), 0);
+        assert!(home.pkgs().join("x").is_file());
+
+        // The lock cannot be saved: the folder of the program goes too.
+        let (_dir, home, staged) = ready_to_place();
+        std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
+        assert!(place(&home, &def, "1.0", false, staged).is_err());
+        assert_eq!((count(home.temp()), count(home.pkgs())), (0, 0));
     }
 
     #[test]
