@@ -1,6 +1,6 @@
+[main]
 name = "handy"
 info = "Offline speech-to-text: speak, and the text is typed for you"
-from = "github"
 repo = "cjpais/Handy"
 kind = "app"
 bins = [{ handy = "Contents/MacOS/handy" }]
@@ -19,5 +19,5 @@ dirs = [
 
 # The release has no checksum file; its `.sig` files are for Handy's own updater.
 [plat]
-macos-x86_64  = { file = "Handy_{version}_x64.dmg", path = "Handy.app" }
-macos-aarch64 = { file = "Handy_{version}_aarch64.dmg", path = "Handy.app" }
+macos-amd64 = { file = "Handy_{version}_x64.dmg", path = "Handy.app" }
+macos-arm64 = { file = "Handy_{version}_aarch64.dmg", path = "Handy.app" }

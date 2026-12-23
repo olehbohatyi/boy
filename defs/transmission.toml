@@ -1,6 +1,6 @@
+[main]
 name = "transmission"
 info = "Fast, easy and free BitTorrent client"
-from = "github"
 repo = "transmission/transmission"
 tags = "{version}"
 kind = "app"
@@ -22,5 +22,5 @@ dirs = [
 
 # One universal image for both platforms; the release has no checksum file.
 [plat]
-macos-x86_64  = { file = "Transmission-{version}.dmg", path = "Transmission.app" }
-macos-aarch64 = { file = "Transmission-{version}.dmg", path = "Transmission.app" }
+macos-amd64 = { file = "Transmission-{version}.dmg", path = "Transmission.app" }
+macos-arm64 = { file = "Transmission-{version}.dmg", path = "Transmission.app" }

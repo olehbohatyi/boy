@@ -1,15 +1,19 @@
+[main]
 name = "jdk"
 info = "Oracle Java Development Kit"
-from = "oracle"
-repo = "27"
-tags = "{version}"
 bins = ["java", "javac", "jar", "javadoc", "jshell", "jlink", "jpackage", "jcmd", "jps", "jstack", "jmap", "keytool"]
+site = "https://download.oracle.com/java/27/archive/{file}"
 sums = "{file}.sha256"
+
+# A new major version is a change here: the number is in `site` and in `pick`.
+[vers]
+site = "https://java.oraclecloud.com/javaVersions"
+pick = '.items[] | select(.jdkVersion == "27") | .latestReleaseVersion'
 
 [init]
 home = "jdk-{version}.jdk/Contents/Home"
 envs = { JAVA_HOME = "{home}" }
 
 [plat]
-macos-x86_64  = { file = "jdk-{version}_macos-x64_bin.tar.gz", path = "jdk-{version}.jdk/Contents/Home/bin/java" }
-macos-aarch64 = { file = "jdk-{version}_macos-aarch64_bin.tar.gz", path = "jdk-{version}.jdk/Contents/Home/bin/java" }
+macos-amd64 = { file = "jdk-{version}_macos-x64_bin.tar.gz", path = "jdk-{version}.jdk/Contents/Home/bin/java" }
+macos-arm64 = { file = "jdk-{version}_macos-aarch64_bin.tar.gz", path = "jdk-{version}.jdk/Contents/Home/bin/java" }

@@ -1,6 +1,6 @@
+[main]
 name = "telegram"
 info = "Telegram Desktop messaging app"
-from = "github"
 repo = "telegramdesktop/tdesktop"
 kind = "app"
 bins = [{ telegram = "Contents/MacOS/Telegram" }]
@@ -19,5 +19,5 @@ dirs = [
 
 # One universal image for both platforms; the release has no checksum file.
 [plat]
-macos-x86_64  = { file = "td-setup-mac-{version}.dmg", path = "Telegram.app" }
-macos-aarch64 = { file = "td-setup-mac-{version}.dmg", path = "Telegram.app" }
+macos-amd64 = { file = "td-setup-mac-{version}.dmg", path = "Telegram.app" }
+macos-arm64 = { file = "td-setup-mac-{version}.dmg", path = "Telegram.app" }

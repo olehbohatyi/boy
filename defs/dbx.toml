@@ -1,6 +1,6 @@
+[main]
 name = "dbx"
 info = "Database client for MySQL, PostgreSQL, SQLite, Redis, MongoDB and many more"
-from = "github"
 repo = "t8y2/dbx"
 kind = "app"
 bins = [{ dbx = "Contents/MacOS/dbx" }]
@@ -20,5 +20,5 @@ dirs = [
 # The release has no checksum file for the images. It also holds `-beta` images of the
 # same version; the template names the stable one.
 [plat]
-macos-x86_64  = { file = "DBX_{version}_x64.dmg", path = "DBX.app" }
-macos-aarch64 = { file = "DBX_{version}_arm64.dmg", path = "DBX.app" }
+macos-amd64 = { file = "DBX_{version}_x64.dmg", path = "DBX.app" }
+macos-arm64 = { file = "DBX_{version}_arm64.dmg", path = "DBX.app" }

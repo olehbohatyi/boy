@@ -1038,16 +1038,15 @@ mod tests {
         }
     }
 
-    /// Oracle JDK: a Java major as `repo`, the version in the file and folder names.
+    /// Oracle JDK: `[vers]` gives the version, which is in the file and folder names.
     #[test]
     fn jdk_definition_expands_to_the_oracle_names() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "jdk").unwrap();
         assert_eq!(
             crate::from::Source::of(&def).unwrap(),
-            crate::from::Source::Oracle
+            crate::from::Source::Site
         );
-        assert_eq!(def.tag_pattern().tag("27.0.1.1"), "27.0.1.1");
         assert_eq!(
             def.main.sums.as_ref().map(|s| s.template()),
             Some("{file}.sha256")
@@ -1063,6 +1062,41 @@ mod tests {
                 "jdk-27.0.1.1.jdk/Contents/Home/bin/java"
             );
         }
+    }
+
+    /// python-build-standalone: the query of the registry's own file finds the highest
+    /// 3.15 of each platform, and skips pre-releases and other series and files.
+    #[test]
+    fn python_definition_finds_the_version_of_each_platform() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
+        let def = Def::load(&dir, "python").unwrap();
+        let pick = def.vers.as_ref().unwrap().pick.as_deref().unwrap();
+        let list = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| format!("aa  cpython-{name}.tar.gz\n"))
+                .collect::<String>()
+        };
+        let page = list(&[
+            "3.14.11+20261215-x86_64-apple-darwin-install_only",
+            "3.15.9+20261215-x86_64-apple-darwin-install_only",
+            "3.15.10+20261215-x86_64-apple-darwin-install_only",
+            "3.15.11+20261215-x86_64-apple-darwin-install_only_stripped",
+            "3.15.12rc1+20261215-x86_64-apple-darwin-install_only",
+            "3.15.8+20261215-aarch64-apple-darwin-install_only",
+            "3.16.0a3+20261215-x86_64-apple-darwin-install_only",
+        ]);
+        for (key, version) in [
+            ("macos-amd64", "3.15.10+20261215"),
+            ("macos-arm64", "3.15.8+20261215"),
+        ] {
+            let file = &def.plat[key].file;
+            let run = |page: &str| crate::pick::run(pick, page, &[("$part", ""), ("$file", file)]);
+            assert_eq!(run(&page).unwrap(), version, "{key}");
+            assert!(run(&list(&["3.16.0+20261215-x"])).is_err(), "{key}");
+        }
+        let link = def.expand(def.main.site.as_ref().unwrap(), "3.15.10+20261215");
+        assert!(link.ends_with("/download/20261215/{file}"), "{link}");
     }
 
     const JDK_NEW: &str = r#"
