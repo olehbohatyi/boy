@@ -13,20 +13,18 @@ from, where the download is and what is inside; boy does the rest:
 
 ```toml
 [main]
-name = "claude"
-info = "Claude Code, an agentic coding tool"
-bins = ["claude"]
-site = "https://downloads.claude.ai/claude-code-releases/{version}/{part}/claude"
-sums = { site = "https://downloads.claude.ai/claude-code-releases/{version}/manifest.json", pick = '.platforms[$part].checksum' }
-
-[vers]
-site = "https://downloads.claude.ai/claude-code-releases/stable"
+name = "boy"
+info = "Package manager for prebuilt binaries"
+repo = "olehbohatyi/boy"
+bins = ["boy"]
+sums = "SHA256SUMS"
 
 [plat]
-macos-amd64 = { part = "darwin-x64", file = "claude", path = "claude" }
+macos-amd64 = { file = "boy-{version}-x86_64-apple-darwin.tar.gz", path = "boy" }
 ```
 
-(Shortened; the whole file is [defs/claude.toml](defs/claude.toml).)
+This one is boy itself: it installs and updates itself from its own definition, like any
+other program (`boy u boy`).
 
 boy does not care where a program lives. The parts fit together like building blocks:
 
@@ -35,8 +33,8 @@ boy does not care where a program lives. The parts fit together like building bl
 - **Format:** `.tar.gz`, `.tar.xz`, `.zip`, `.dmg` or a bare binary.
 - **Check:** a checksum when there is one, the developer's signature for apps.
 
-There is no code for any particular program: Claude Code, the JDK, Python and VS Code
-all go through the same installer. The definitions are in [defs/](defs).
+There is no code for any particular program: ripgrep, Neovim, Python and Zed all go
+through the same installer. The definitions are in [defs/](defs).
 
 ## Install
 
