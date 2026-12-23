@@ -47,7 +47,7 @@ fn insert_into(
             Def::load(&home.defs(), name)?
         }
     };
-    let source = Source::of(&def)?;
+    let source = Source::of(&def);
     // Fail early, before any network, when this system has no release file.
     let plat = def.current_plat()?;
 
@@ -140,7 +140,7 @@ pub fn put(
 /// links at it and record it in the lock. Other versions in `pkgs/<name>/` stay.
 fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -> Result<()> {
     let name = def.main.name.as_str();
-    let source = Source::of(def)?;
+    let source = Source::of(def);
     let plat = def.current_plat()?;
     let file = def.expand(&plat.file, version);
     let exe = safe_relative(&def.expand(&plat.path, version))?;
@@ -393,7 +393,7 @@ fn take_over(
         );
     }
 
-    let source = Source::of(def)?;
+    let source = Source::of(def);
     let (tag, version) = match pin {
         Some(version) => source.pinned(def, version, &def.expand(&plat.file, version))?,
         None => source.latest(def)?,
@@ -504,7 +504,7 @@ fn put_app(
     old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
-    let source = Source::of(def)?;
+    let source = Source::of(def);
     let plat = def.current_plat()?;
     let file = def.expand(&plat.file, version);
     let old_path = old.and_then(Entry::app);
@@ -820,7 +820,7 @@ mod tests {
     /// A definition with the `[init]` table `init`, for `home_inside`.
     fn with_init(init: &str) -> Def {
         Def::parse(&format!(
-            "name = \"x\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"x\"]\n{init}\n[plat]\n"
+            "[main]\nname = \"x\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"x\"]\n{init}\n[plat]\n"
         ))
         .unwrap()
     }
@@ -962,7 +962,7 @@ mod tests {
         std::fs::write(
             home.defs().join("zed.toml"),
             format!(
-                "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"nobody/zed\"\n\
+                "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\nrepo = \"nobody/zed\"\n\
                  [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
             ),
         )
@@ -990,7 +990,7 @@ mod tests {
         std::fs::write(
             home.defs().join("zed.toml"),
             format!(
-                "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"nobody/zed\"\n\
+                "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\nrepo = \"nobody/zed\"\n\
                  [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
             ),
         )
@@ -1157,7 +1157,7 @@ mod tests {
         let _running = crate::apps::tests::Running::in_app(&app);
         let plat = defs::platform_key();
         let def = Def::parse(&format!(
-            "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"nobody/zed\"\n\
+            "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\nrepo = \"nobody/zed\"\n\
              [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
         ))
         .unwrap();
@@ -1185,7 +1185,7 @@ mod tests {
             .map(|p| format!("{{ {p} }}"))
             .collect();
         Def::parse(&format!(
-            "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\nrepo = \"a/zed\"\n\
+            "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\nrepo = \"a/zed\"\n\
              bins = [{}]\n[plat]\n",
             pairs.join(", ")
         ))
@@ -1310,7 +1310,7 @@ mod tests {
             "macos-arm64"
         };
         let def = format!(
-            "name = \"only\"\nfrom = \"github\"\nrepo = \"nobody/only\"\nbins = [\"only\"]\n\
+            "[main]\nname = \"only\"\ninfo = \"x\"\nrepo = \"nobody/only\"\nbins = [\"only\"]\n\
              [plat]\n{other} = {{ file = \"only\", path = \"only\" }}\n"
         );
         std::fs::write(home.defs().join("only.toml"), def).unwrap();

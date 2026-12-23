@@ -237,7 +237,7 @@ mod tests {
         std::os::unix::fs::symlink("25", home.pkgs().join("jdk").join("home")).unwrap();
         std::fs::write(
             home.defs().join("jdk.toml"),
-            "name = \"jdk\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jdk\"]\n\
+            "[main]\nname = \"jdk\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"jdk\"]\n\
              [init]\nenvs = { JAVA_HOME = \"{home}\" }\n[plat]\n",
         )
         .unwrap();
@@ -447,7 +447,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             home.defs().join("zed.toml"),
-            "name = \"zed\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"zed\"]\n\
+            "[main]\nname = \"zed\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"zed\"]\n\
              [data]\ndirs = [\"~/.config/zed\", \"~/Library/Logs/Zed\"]\n[plat]\n",
         )
         .unwrap();
@@ -507,7 +507,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             home.defs().join("jq.toml"),
-            "name = \"jq\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jq\"]\n[plat]\n",
+            "[main]\nname = \"jq\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"jq\"]\n[plat]\n",
         )
         .unwrap();
         traces(
@@ -526,7 +526,7 @@ mod tests {
         let (_dir, home, _user) = with_traces();
         std::fs::write(
             home.defs().join("jq.toml"),
-            "name = \"jq\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jq\"]\n[plat]\n",
+            "[main]\nname = \"jq\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"jq\"]\n[plat]\n",
         )
         .unwrap();
         let no_home = || -> Result<PathBuf> { bail!("HOME is not set") };

@@ -31,8 +31,6 @@ pub struct Main {
     pub info: String,
     #[serde(default)]
     pub kind: Kind,
-    /// The source of a program in the old form that is not from GitHub.
-    pub from: Option<String>,
     /// The GitHub repository; none with `[vers]`.
     #[serde(default)]
     pub repo: String,
@@ -194,18 +192,8 @@ impl Def {
         let mut unknown = Vec::new();
         // `?` marks an optional table such as `[init]`; it is not part of the key.
         let mut note = |path: serde_ignored::Path| unknown.push(path.to_string().replace(".?", ""));
-        let table: toml::Table = toml::from_str(text)?;
-        let def: Def = if table.contains_key("main") {
-            // From the text, so that an error names the line.
-            serde_ignored::deserialize(toml::Deserializer::parse(text)?, &mut note)?
-        } else {
-            let def = serde_ignored::deserialize(from_old_form(table)?, &mut note)?;
-            // The old form has no `[main]`: name the key as it is in the file.
-            for key in &mut unknown {
-                *key = key.trim_start_matches("main.").to_string();
-            }
-            def
-        };
+        // From the text, so that an error names the line.
+        let def: Def = serde_ignored::deserialize(toml::Deserializer::parse(text)?, &mut note)?;
         def.check_bins()?;
         match def.main.kind {
             Kind::Cli => def.check_cli()?,
@@ -232,9 +220,6 @@ impl Def {
             return Ok(());
         };
         vers.check()?;
-        if self.main.from.is_some() {
-            bail!("`[vers]` is not used with `from` (check `from`)");
-        }
         if !self.main.repo.is_empty() {
             bail!(
                 "`repo` is not used with `[vers]`: the version comes from `[vers]` (check `repo`)"
@@ -291,9 +276,6 @@ impl Def {
         }
         if self.main.site.is_none() {
             return Ok(());
-        }
-        if !self.is_github() {
-            bail!("`site` is only for programs from GitHub (check `from`)");
         }
         if !site.starts_with("https://") {
             bail!("`site` must start with `https://`, not `{site}` (check `site`)");
@@ -354,11 +336,6 @@ impl Def {
         }
         crate::pick::check(&json.pick, &crate::sums::VARS).context("check `sums` pick")?;
         Ok(())
-    }
-
-    /// Whether the version comes from GitHub, which needs no `from`.
-    pub fn is_github(&self) -> bool {
-        matches!(self.main.from.as_deref(), None | Some("github"))
     }
 
     fn check_cli(&self) -> Result<()> {
@@ -538,51 +515,6 @@ impl Def {
     }
 }
 
-/// A definition as boy 0.8.8 and older wrote it, turned into today's form: its `[main]`
-/// keys were outside a table, the platforms had other names, and `site` was a folder.
-/// Goes away with the first boy after the registry has moved (PRD section 6.2).
-fn from_old_form(old: toml::Table) -> Result<toml::Table> {
-    let mut main = toml::Table::new();
-    let mut new = toml::Table::new();
-    for (key, value) in old {
-        match (key.as_str(), value) {
-            ("plat", toml::Value::Table(plats)) => {
-                let plats: toml::Table = plats
-                    .into_iter()
-                    .map(|(key, plat)| (new_platform(&key), plat))
-                    .collect();
-                new.insert(key, plats.into());
-            }
-            ("site", toml::Value::String(site)) => {
-                if site.replace("{version}", "").contains(['{', '}']) {
-                    bail!(
-                        "without `[main]`, `site` may use only `{{version}}`: `{site}` (check `site`)"
-                    );
-                }
-                let site = format!("{}/{{file}}", site.trim_end_matches('/'));
-                main.insert(key, site.into());
-            }
-            (_, value @ toml::Value::Table(_)) => {
-                new.insert(key, value);
-            }
-            (_, value) => {
-                main.insert(key, value);
-            }
-        }
-    }
-    main.entry("info").or_insert_with(|| "".into());
-    new.insert("main".into(), main.into());
-    Ok(new)
-}
-
-fn new_platform(old: &str) -> String {
-    match old {
-        "macos-x86_64" => "macos-amd64".into(),
-        "macos-aarch64" => "macos-arm64".into(),
-        other => other.into(),
-    }
-}
-
 /// The link in `pkgs/<name>/` into the installed version; a version cannot have this name.
 pub const HOME: &str = "home";
 
@@ -682,15 +614,16 @@ mod tests {
     use super::*;
 
     const JQ: &str = r#"
+        [main]
         name = "jq"
-        from = "github"
+        info = "JSON"
         repo = "jqlang/jq"
         tags = "jq-{version}"
         bins = ["jq"]
 
         [plat]
-        macos-x86_64  = { file = "jq-macos-amd64", path = "jq" }
-        macos-aarch64 = { file = "jq-macos-arm64", path = "jq" }
+        macos-amd64 = { file = "jq-macos-amd64", path = "jq" }
+        macos-arm64 = { file = "jq-macos-arm64", path = "jq" }
     "#;
 
     #[test]
@@ -763,7 +696,7 @@ mod tests {
         let text = JQ.replace("tags =", "sum = \"SHA256SUMS\"\ntags =")
             + "\n[init]\nnote = \"hi\"\nnope = 1\n";
         let (def, unknown) = Def::read(&text).unwrap();
-        assert_eq!(unknown, ["init.nope", "sum"]);
+        assert_eq!(unknown, ["init.nope", "main.sum"]);
         assert!(def.main.sums.is_none());
         assert_eq!(def.init.unwrap().note.as_deref(), Some("hi"));
     }
@@ -1043,10 +976,7 @@ mod tests {
     fn jdk_definition_expands_to_the_oracle_names() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "jdk").unwrap();
-        assert_eq!(
-            crate::from::Source::of(&def).unwrap(),
-            crate::from::Source::Site
-        );
+        assert_eq!(crate::from::Source::of(&def), crate::from::Source::Site);
         assert_eq!(
             def.main.sums.as_ref().map(|s| s.template()),
             Some("{file}.sha256")
@@ -1135,10 +1065,7 @@ mod tests {
     #[test]
     fn reads_a_version_from_a_site() {
         let jdk = Def::parse(JDK_NEW).unwrap();
-        assert_eq!(
-            crate::from::Source::of(&jdk).unwrap(),
-            crate::from::Source::Site
-        );
+        assert_eq!(crate::from::Source::of(&jdk), crate::from::Source::Site);
         assert_eq!(jdk.main.repo, "");
         let file = jdk.expand(&jdk.plat["macos-amd64"].file, "27.0.1.1");
         assert_eq!(
@@ -1254,11 +1181,6 @@ mod tests {
                 "`tags` is not used with `[vers]`",
             ),
             (
-                "bins = [",
-                "from = \"oracle\"\nbins = [",
-                "not used with `from`",
-            ),
-            (
                 "site = \"https://download",
                 "#site = \"https://download",
                 "needs `site` in `[main]`",
@@ -1308,27 +1230,6 @@ mod tests {
         assert!(err.contains("`{python}`, `{build}`"), "{err}");
     }
 
-    /// An old `site` is a folder: the file name goes at its end.
-    #[test]
-    fn reads_the_old_form() {
-        let old = |text: &str| Def::parse(text).unwrap();
-        let def = old(&JQ.replace("tags", "site = \"https://example.org/{version}/\"\ntags"));
-        assert_eq!(
-            def.main.site.as_deref(),
-            Some("https://example.org/{version}/{file}")
-        );
-        assert_eq!(def.main.info, "");
-        assert_eq!(
-            def.plat.keys().collect::<Vec<_>>(),
-            ["macos-amd64", "macos-arm64"]
-        );
-        let err = Def::parse(&JQ.replace("tags", "site = \"https://example.org/{file}\"\ntags"));
-        assert!(err.unwrap_err().to_string().contains("without `[main]`"));
-
-        let def = old(&(JQ.to_string() + "\n[data]\ndirs = [\"~/.config/jq\"]"));
-        assert!(def.data.is_some() && def.init.is_none());
-    }
-
     const CODE: &str = r#"
         [main]
         name = "code"
@@ -1346,17 +1247,21 @@ mod tests {
     fn reads_the_form_with_main() {
         let def = Def::parse(CODE).unwrap();
         assert_eq!(def.main.name, "code");
-        assert!(def.is_github());
+        assert_eq!(crate::from::Source::of(&def), crate::from::Source::Github);
         assert_eq!(def.plat["macos-arm64"].part.as_deref(), Some("arm64-dmg"));
 
         let err = Def::parse(&CODE.replace("info = \"Editor\"", "")).unwrap_err();
         assert!(err.to_string().contains("missing field `info`"), "{err}");
 
-        // The two forms do not mix: a key outside a table is left out and named.
+        // Every key is in a table: one outside is left out and named.
         let (_, unknown) = Def::read(&("tags = \"x\"\n".to_string() + CODE)).unwrap();
         assert_eq!(unknown, ["tags"]);
         let (_, unknown) = Def::read(&CODE.replace("kind", "sum = \"x\"\nkind")).unwrap();
         assert_eq!(unknown, ["main.sum"]);
+
+        // As boy 0.8.8 and older wrote it.
+        let err = Def::parse(&CODE.replace("[main]", "")).unwrap_err();
+        assert!(err.to_string().contains("missing field `main`"), "{err}");
     }
 
     #[test]
@@ -1373,11 +1278,6 @@ mod tests {
         bad("{part}/", "", "is not used");
         bad("\"x64-dmg\"", "\"{version}\"", "must be plain text");
         bad("kind", "sums = \"SUMS\"\nkind", "`sums` needs `{file}`");
-        bad(
-            "kind",
-            "from = \"oracle\"\nkind",
-            "only for programs from GitHub",
-        );
 
         // The version may come with the file name, but then on every platform.
         let by_file = CODE
@@ -1398,15 +1298,16 @@ mod tests {
     }
 
     const ZED: &str = r#"
+        [main]
         name = "zed"
-        from = "github"
+        info = "Editor"
         repo = "zed-industries/zed"
         kind = "app"
         bins = [{ zed = "Contents/MacOS/cli" }]
 
         [plat]
-        macos-x86_64  = { file = "Zed-x86_64.dmg", path = "Zed.app" }
-        macos-aarch64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
+        macos-amd64 = { file = "Zed-x86_64.dmg", path = "Zed.app" }
+        macos-arm64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
     "#;
 
     #[test]
@@ -1465,7 +1366,7 @@ mod tests {
             (
                 "kind = \"app\"",
                 "kind = \"app\"\nlink = { zed = \"Contents/MacOS/cli\" }",
-                "unknown key `link`",
+                "unknown key `main.link`",
             ),
         ] {
             let text = ZED.replacen(from, to, 1);
@@ -1542,7 +1443,7 @@ mod tests {
     /// A definition with two commands and the `[init]` table `init`.
     fn with_init(init: &str) -> Result<Def> {
         Def::parse(&format!(
-            "name = \"x\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"x\", \"xx\"]\n\
+            "[main]\nname = \"x\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"x\", \"xx\"]\n\
              [init]\n{init}\n[plat]\n"
         ))
     }
@@ -1627,7 +1528,7 @@ mod tests {
     fn refuses_app_keys_on_a_command_line_program() {
         let linked = JQ.replacen("bins", "link = { jq = \"x\" }\nbins", 1);
         let err = Def::parse(&linked).unwrap_err().to_string();
-        assert!(err.contains("`link`"), "{err}");
+        assert!(err.contains("`main.link`"), "{err}");
 
         let dmg = JQ.replacen("jq-macos-amd64", "jq.dmg", 1);
         let err = Def::parse(&dmg).unwrap_err().to_string();

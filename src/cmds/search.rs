@@ -97,7 +97,7 @@ mod tests {
 
     fn def(name: &str, info: &str, bins: &[&str]) -> Def {
         Def::parse(&format!(
-            "name = \"{name}\"\ninfo = \"{info}\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = {bins:?}\n\n[plat]\nmacos-amd64 = {{ file = \"f\", path = \"p\" }}\n"
+            "[main]\nname = \"{name}\"\ninfo = \"{info}\"\nrepo = \"a/b\"\nbins = {bins:?}\n\n[plat]\nmacos-amd64 = {{ file = \"f\", path = \"p\" }}\n"
         ))
         .unwrap()
     }
@@ -143,7 +143,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for (name, info) in [("just", "Command runner"), ("jq", "JSON processor")] {
             let text = format!(
-                "name = \"{name}\"\ninfo = \"{info}\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"{name}\"]\n\n[plat]\nmacos-amd64 = {{ file = \"f\", path = \"p\" }}\n"
+                "[main]\nname = \"{name}\"\ninfo = \"{info}\"\nrepo = \"a/b\"\nbins = [\"{name}\"]\n\n[plat]\nmacos-amd64 = {{ file = \"f\", path = \"p\" }}\n"
             );
             std::fs::write(dir.path().join(format!("{name}.toml")), text).unwrap();
         }
