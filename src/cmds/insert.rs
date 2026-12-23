@@ -16,6 +16,7 @@ use crate::pack::{self, Form};
 use crate::sums::Sums;
 use crate::sync;
 use crate::talk;
+use crate::undo::{Undo, link};
 
 /// Install the latest release of `name`, or with `pin` that exact version, pinned.
 pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
@@ -203,86 +204,67 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
     let link_to = inside.map(|inside| home_target(version, &inside));
     let home_link = pkg.join(defs::HOME);
 
-    let mut links = Links::default();
-    let mut init_was: Option<init::Pending> = None;
-    let mut replaced = false;
-    let mut moved = false;
-    let run = || -> Result<()> {
-        // Only boy uses this name: it is left over from a run that was killed.
-        if aside.exists() {
-            std::fs::remove_dir_all(&aside)
-                .with_context(|| format!("cannot delete {}", aside.display()))?;
+    let mut undo = Undo::default();
+    undo.add({
+        let stage = stage.clone();
+        move || {
+            let _ = std::fs::remove_dir_all(stage);
         }
-        std::fs::create_dir_all(&pkg)
-            .with_context(|| format!("cannot create {}", pkg.display()))?;
-        if pkg_dir.exists() {
-            std::fs::rename(&pkg_dir, &aside)
-                .with_context(|| format!("cannot replace {}", pkg_dir.display()))?;
-            replaced = true;
-        }
-        std::fs::rename(&stage, &pkg_dir)
-            .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
-        moved = true;
-
-        let mut linked = Vec::new();
-        for (bin, rel) in def.files(&exe) {
-            if !is_ours_to_link(home, &bin, name, &[&ours]) {
-                continue;
-            }
-            let target = ours.join(version).join(rel);
-            links.set(&target, &home.bins().join(&bin))?;
-            linked.push(bin);
-        }
-        match &link_to {
-            Some(target) => links.set(target, &home_link)?,
-            // A program that no longer has `[init]` loses the link.
-            None => links.remove(&home_link)?,
-        }
-
-        let mut lock = Lock::load(&home.lock())?;
-        lock.pkgs.insert(
-            name.to_string(),
-            Entry {
-                version: version.to_string(),
-                keep: pinned,
-                file,
-                bins: linked,
-                place: Place::Pkgs,
-            },
-        );
-        let pending = init::prepare(home, &lock)?;
-        pending.commit()?;
-        init_was = Some(pending);
-        lock.save(&home.lock())
-    };
-    let result = run();
-    match &result {
-        Ok(()) => {
-            if let Some(pending) = &init_was {
-                pending.announce(home);
-            }
-            if replaced {
-                home::discard(&aside);
-            }
-        }
-        Err(_) => {
-            if let Some(pending) = &init_was {
-                pending.restore();
-            }
-            links.undo();
-            let _ = std::fs::remove_dir_all(if moved { &pkg_dir } else { &stage });
-            if replaced && let Err(e) = std::fs::rename(&aside, &pkg_dir) {
-                eprintln!(
-                    "warning: cannot put {} back ({e}); it is in {}",
-                    pkg_dir.display(),
-                    aside.display()
-                );
-            }
-            // Goes only when it is empty, after a first insert.
-            let _ = std::fs::remove_dir(&pkg);
-        }
+    });
+    // Only boy uses this name: it is left over from a run that was killed.
+    if aside.exists() {
+        std::fs::remove_dir_all(&aside)
+            .with_context(|| format!("cannot delete {}", aside.display()))?;
     }
-    result
+    std::fs::create_dir_all(&pkg).with_context(|| format!("cannot create {}", pkg.display()))?;
+    undo.add(move || {
+        // Goes only when it is empty, after a first insert.
+        let _ = std::fs::remove_dir(pkg);
+    });
+    let replaced = pkg_dir.exists();
+    if replaced {
+        undo.rename(&pkg_dir, &aside)
+            .with_context(|| format!("cannot replace {}", pkg_dir.display()))?;
+    }
+    undo.rename(&stage, &pkg_dir)
+        .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
+
+    let mut linked = Vec::new();
+    for (bin, rel) in def.files(&exe) {
+        if !is_ours_to_link(home, &bin, name, &[&ours]) {
+            continue;
+        }
+        let target = ours.join(version).join(rel);
+        undo.link(&target, &home.bins().join(&bin))?;
+        linked.push(bin);
+    }
+    match &link_to {
+        Some(target) => undo.link(target, &home_link)?,
+        // A program that no longer has `[init]` loses the link.
+        None => undo.unlink(&home_link)?,
+    }
+
+    let mut lock = Lock::load(&home.lock())?;
+    lock.pkgs.insert(
+        name.to_string(),
+        Entry {
+            version: version.to_string(),
+            keep: pinned,
+            file,
+            bins: linked,
+            place: Place::Pkgs,
+        },
+    );
+    let pending = init::prepare(home, &lock)?;
+    pending.commit_with(&mut undo)?;
+    lock.save(&home.lock())?;
+    undo.keep();
+
+    pending.announce(home);
+    if replaced {
+        home::discard(&aside);
+    }
+    Ok(())
 }
 
 /// Where `pkgs/<name>/home` points inside the version folder: the `home` of `[init]`
@@ -621,24 +603,19 @@ fn record_app(
     // Links into the app, the replaced one too, are this program's.
     let ours: Vec<&Path> = [Some(path), old].into_iter().flatten().collect();
     entry.bins.clear();
-    let mut links = Links::default();
-    let run = || {
-        for (command, file) in def.files(Path::new("")) {
-            if !is_ours_to_link(home, &command, &def.main.name, &ours) {
-                continue;
-            }
-            links.set(&path.join(file), &home.bins().join(&command))?;
-            entry.bins.push(command);
+    let mut undo = Undo::default();
+    for (command, file) in def.files(Path::new("")) {
+        if !is_ours_to_link(home, &command, &def.main.name, &ours) {
+            continue;
         }
-        let mut lock = Lock::load(&home.lock())?;
-        lock.pkgs.insert(def.main.name.clone(), entry);
-        lock.save(&home.lock())
-    };
-    let result = run();
-    if result.is_err() {
-        links.undo();
+        undo.link(&path.join(file), &home.bins().join(&command))?;
+        entry.bins.push(command);
     }
-    result
+    let mut lock = Lock::load(&home.lock())?;
+    lock.pkgs.insert(def.main.name.clone(), entry);
+    lock.save(&home.lock())?;
+    undo.keep();
+    Ok(())
 }
 
 /// Whether `name` may make `bins/<command>`: nothing is there, or a link of its own,
@@ -787,55 +764,6 @@ fn make_executable(path: &Path) -> Result<()> {
         .with_context(|| format!("cannot make {} executable", path.display()))
 }
 
-/// Point `link` at `target`, replacing an old symlink atomically.
-fn link(target: &Path, link: &Path) -> Result<()> {
-    if let Ok(meta) = std::fs::symlink_metadata(link)
-        && !meta.file_type().is_symlink()
-    {
-        bail!("{} exists and is not a boy symlink", link.display());
-    }
-    let tmp = link.with_extension("boy-tmp");
-    let _ = std::fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(target, &tmp)
-        .with_context(|| format!("cannot create {}", tmp.display()))?;
-    std::fs::rename(&tmp, link).with_context(|| format!("cannot create {}", link.display()))
-}
-
-/// Links changed so far, each with where it pointed before, so that a failed step
-/// can put them all back.
-#[derive(Default)]
-pub struct Links(Vec<(PathBuf, Option<PathBuf>)>);
-
-impl Links {
-    /// Point `at` to `target`.
-    pub fn set(&mut self, target: &Path, at: &Path) -> Result<()> {
-        let before = std::fs::read_link(at).ok();
-        link(target, at)?;
-        self.0.push((at.to_path_buf(), before));
-        Ok(())
-    }
-
-    /// Remove the link `at`; nothing happens when there is none.
-    pub fn remove(&mut self, at: &Path) -> Result<()> {
-        let Ok(before) = std::fs::read_link(at) else {
-            return Ok(());
-        };
-        std::fs::remove_file(at).with_context(|| format!("cannot remove {}", at.display()))?;
-        self.0.push((at.to_path_buf(), Some(before)));
-        Ok(())
-    }
-
-    /// Put every link back as it was, the last change first.
-    pub fn undo(&self) {
-        for (at, before) in self.0.iter().rev() {
-            let _ = match before {
-                Some(target) => link(target, at),
-                None => std::fs::remove_file(at).map_err(Into::into),
-            };
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -881,35 +809,6 @@ mod tests {
                 "{bad}: {err}"
             );
         }
-    }
-
-    #[test]
-    fn home_moves_with_the_version_and_goes_back_on_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().join("home");
-        for v in ["1.0/in", "2.0/in"] {
-            std::fs::create_dir_all(dir.path().join(v)).unwrap();
-        }
-
-        let mut links = Links::default();
-        links.set(Path::new("1.0/in"), &at).unwrap();
-        assert!(at.is_dir());
-        links.set(Path::new("2.0/in"), &at).unwrap();
-        assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("2.0/in"));
-        // A program that no longer has `[init]` loses it; without one nothing happens.
-        links.remove(&at).unwrap();
-        assert!(std::fs::symlink_metadata(&at).is_err());
-        links.remove(&at).unwrap();
-
-        // An error puts everything back, the last change first: there was nothing.
-        links.undo();
-        assert!(std::fs::symlink_metadata(&at).is_err());
-        let mut links = Links::default();
-        link(Path::new("1.0/in"), &at).unwrap();
-        links.set(Path::new("2.0/in"), &at).unwrap();
-        links.remove(&at).unwrap();
-        links.undo();
-        assert_eq!(std::fs::read_link(&at).unwrap(), Path::new("1.0/in"));
     }
 
     /// Seven things change when a version goes in: if the last one fails, all are as before.
@@ -1539,18 +1438,5 @@ mod tests {
         let err =
             stage_release(&tarball, Form::TarGz, &stage, Path::new("jq"), &files, "f").unwrap_err();
         assert!(err.to_string().contains("outside"), "{err}");
-    }
-
-    #[test]
-    fn link_replaces_an_old_symlink_but_not_a_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let l = dir.path().join("jq");
-        link(Path::new("a"), &l).unwrap();
-        link(Path::new("b"), &l).unwrap();
-        assert_eq!(std::fs::read_link(&l).unwrap(), PathBuf::from("b"));
-
-        let f = dir.path().join("real");
-        std::fs::write(&f, "x").unwrap();
-        assert!(link(Path::new("b"), &f).is_err());
     }
 }

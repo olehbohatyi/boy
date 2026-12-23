@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::home;
 use crate::pack;
+use crate::undo::Undo;
 
 /// Where apps go. Passed around, so that tests use a folder of their own.
 pub const FOLDER: &str = "/Applications";
@@ -50,8 +51,8 @@ pub fn check_removable(folder: &Path, path: &Path) -> Result<bool> {
 }
 
 /// Rename the app at `path` to a hidden name next to it, in one step, so that it can
-/// be put back until it is deleted. Returns the new path.
-pub fn set_aside(path: &Path) -> Result<PathBuf> {
+/// be put back until it is deleted; `undo` does that. Returns the new path.
+pub fn set_aside(path: &Path, undo: &mut Undo) -> Result<PathBuf> {
     let name = path.file_name().context("no app name")?.to_string_lossy();
     let aside = path.with_file_name(format!(".{name}.boy-old"));
     // Only boy uses this name: it is left over from a run that was killed.
@@ -59,7 +60,8 @@ pub fn set_aside(path: &Path) -> Result<PathBuf> {
         std::fs::remove_dir_all(&aside)
             .with_context(|| format!("cannot delete {}", aside.display()))?;
     }
-    std::fs::rename(path, &aside).with_context(|| format!("cannot remove {}", path.display()))?;
+    undo.rename(path, &aside)
+        .with_context(|| format!("cannot remove {}", path.display()))?;
     Ok(aside)
 }
 
@@ -288,54 +290,27 @@ pub fn place(
             .with_context(|| format!("cannot delete {}", staged.display()))?;
     }
     pack::copy_app(file, form, app, mount, &staged)?;
-    if let Err(e) = check(&staged) {
-        let _ = std::fs::remove_dir_all(&staged);
-        return Err(e);
-    }
+    let mut undo = Undo::default();
+    undo.add({
+        let staged = staged.clone();
+        move || home::discard(&staged)
+    });
+    check(&staged)?;
 
     // Move the old app out of the way only now, when the new one is ready.
-    let set_old_aside = || -> Result<Option<(&Path, PathBuf)>> {
-        match old {
-            Some(old) if check_removable(folder, old)? => {
-                check_not_running(old)?;
-                Ok(Some((old, set_aside(old)?)))
-            }
-            _ => Ok(None),
+    let aside = match old {
+        Some(old) if check_removable(folder, old)? => {
+            check_not_running(old)?;
+            Some(set_aside(old, &mut undo)?)
         }
+        _ => None,
     };
-    let aside = match set_old_aside() {
-        Ok(aside) => aside,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&staged);
-            return Err(e);
-        }
-    };
-    let put_back = || {
-        if let Some((old, aside)) = &aside
-            && let Err(e) = std::fs::rename(aside, old)
-        {
-            eprintln!(
-                "warning: cannot put {} back ({e}); it is in {}",
-                old.display(),
-                aside.display()
-            );
-        }
-    };
-
-    let moved = check_free(folder, app).and_then(|()| {
-        std::fs::rename(&staged, &path).with_context(|| format!("cannot create {}", path.display()))
-    });
-    if let Err(e) = moved {
-        let _ = std::fs::remove_dir_all(&staged);
-        put_back();
-        return Err(e);
-    }
-    if let Err(e) = record(&path) {
-        home::discard(&path);
-        put_back();
-        return Err(e);
-    }
-    if let Some((_, aside)) = &aside {
+    check_free(folder, app)?;
+    undo.rename(&staged, &path)
+        .with_context(|| format!("cannot create {}", path.display()))?;
+    record(&path)?;
+    undo.keep();
+    if let Some(aside) = &aside {
         home::discard(aside);
     }
     Ok(())
