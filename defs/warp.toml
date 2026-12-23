@@ -1,0 +1,36 @@
+[main]
+name = "warp"
+info = "Terminal with coding agents"
+kind = "app"
+# Warp's own `oz` script does not work through a link; the binary runs as `oz` when it
+# is called by that name.
+bins = [{ oz = "Contents/MacOS/stable" }]
+site = "https://releases.warp.dev/stable/v{base}.stable_{n}/Warp.dmg"
+
+# The site says `v0.2026.12.16.08.18.stable_00`, the app `0.2026.12.16.08.18.00`.
+[vers]
+site = "https://releases.warp.dev/channel_versions.json"
+pick = '.stable.version | capture("^v(?<a>.*)\\.stable_(?<b>.*)$") | "\(.a).\(.b)"'
+form = "{base}.{n}"
+
+# What Warp leaves under the home: settings, sessions and history, caches, logs,
+# preferences and the saved window state. `~/.warp/tui` is Warp's separate command
+# line program.
+[data]
+dirs = [
+  "~/.warp/settings.toml",
+  "~/.warp/tab_configs",
+  "~/Library/Application Scripts/2BBY89MBSN.dev.warp",
+  "~/Library/Application Support/dev.warp.Warp-Stable",
+  "~/Library/Caches/dev.warp.Warp-Stable",
+  "~/Library/Group Containers/2BBY89MBSN.dev.warp",
+  "~/Library/Logs/warp.log",
+  "~/Library/Preferences/dev.warp.Warp-Stable.plist",
+  "~/Library/Saved Application State/dev.warp.Warp-Stable.savedState",
+]
+
+# One universal image for both platforms; there is no checksum file, boy checks the
+# signature.
+[plat]
+macos-amd64 = { file = "Warp.dmg", path = "Warp.app" }
+macos-arm64 = { file = "Warp.dmg", path = "Warp.app" }
