@@ -29,7 +29,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/pick.rs`: jq queries, run by jaq (`jaq-core`, `jaq-std`, `jaq-json`).
 - `src/http.rs`: shared HTTP.
 - `src/sums.rs`: checks against a release's checksum file (SHA-256; SHA-1 for per-file `.sha1`), or a SHA-256 that a jq query reads out of a JSON file (`sums = { site, pick }`).
-- `src/pack.rs`: unpacking `.tar.gz`, `.tar.xz` and `.zip`, and copying an app out of a `.dmg`.
+- `src/pack.rs`: unpacking `.tar.gz`, `.tar.xz` and `.zip`, and copying an app out of a `.dmg` or a `.zip` (unpacked with `ditto -x -k`, which keeps the signature).
 - `src/sync.rs`: the local registry copy, refreshed from this repository's archive by direct link.
 - `src/cmds.rs`, `src/cmds/`: the commands `insert`, `listed`, `remove`, `search`, `update`.
 - `defs/`: the registry, one TOML file per program.

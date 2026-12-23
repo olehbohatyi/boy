@@ -200,7 +200,7 @@ fn upgrade_app(
             path.display()
         );
     }
-    let installed = apps::version_of(path)?;
+    let installed = apps::version_of(path, def.plst())?;
     let (tag, latest) = Source::of(def)?.latest(def)?;
     let plan = plan_app(&entry.version, &installed, &latest)?;
 

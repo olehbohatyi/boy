@@ -125,7 +125,8 @@ pub fn owner(path: &Path, caskrooms: &[&Path]) -> Option<Owner> {
 pub struct Bundle {
     /// `CFBundleIdentifier`, such as `dev.zed.Zed`.
     pub id: String,
-    /// `CFBundleShortVersionString`, such as `1.33.0`.
+    /// The version, such as `1.33.0`, from the field `plst` names
+    /// (`CFBundleShortVersionString` unless the definition says otherwise).
     pub version: String,
     /// The Team ID of a valid signature.
     pub team: String,
@@ -133,20 +134,21 @@ pub struct Bundle {
 
 impl Bundle {
     /// Read an app from a release: nothing may be added to what its developer signed.
-    pub fn released(app: &Path) -> Result<Self> {
-        Self::read(app, &["--verify", "--strict"])
+    /// `plst` is the `Info.plist` field with the version.
+    pub fn released(app: &Path, plst: &str) -> Result<Self> {
+        Self::read(app, plst, &["--verify", "--strict"])
     }
 
     /// Read an app that is installed. What the developer signed must be intact, but the
     /// user may have given the app an icon of their own, which `--strict` refuses.
-    pub fn installed(app: &Path) -> Result<Self> {
-        Self::read(app, &["--verify"])
+    pub fn installed(app: &Path, plst: &str) -> Result<Self> {
+        Self::read(app, plst, &["--verify"])
     }
 
-    fn read(app: &Path, verify: &[&str]) -> Result<Self> {
+    fn read(app: &Path, plst: &str, verify: &[&str]) -> Result<Self> {
         Ok(Self {
             id: info(app, "CFBundleIdentifier")?,
-            version: version_of(app)?,
+            version: version_of(app, plst)?,
             team: team_of(app, verify)?,
         })
     }
@@ -174,10 +176,14 @@ impl Bundle {
     }
 }
 
+/// The `Info.plist` field with an app's version, unless its definition names another.
+pub const SHORT: &str = "CFBundleShortVersionString";
+
 /// The version of the app at `app`, from its `Info.plist`. An app may update itself, so
-/// this, not the lock, is the version that is installed.
-pub fn version_of(app: &Path) -> Result<String> {
-    info(app, "CFBundleShortVersionString")
+/// this, not the lock, is the version that is installed. `plst` is the field that holds
+/// it in boy's form, `CFBundleShortVersionString` unless the definition names another.
+pub fn version_of(app: &Path, plst: &str) -> Result<String> {
+    info(app, plst)
 }
 
 /// One string from the app's `Contents/Info.plist`, XML or binary.
@@ -251,13 +257,16 @@ fn team_in(shown: &str) -> Option<String> {
         .map(String::from)
 }
 
-/// Copy `app` out of the `.dmg` into `folder`, then call `record` with its full path.
+/// Copy `app` out of the release `file` (a `.dmg` or a `.zip`, as `form` says) into
+/// `folder`, then call `record` with its full path.
 /// The copy gets a hidden name first and is renamed in one step, so `folder` never
 /// holds a half app. `old` is the app boy put there before, which this one replaces.
 /// `check` looks at the copy before anything is replaced. On any error, `check` and
 /// `record` failing too, `folder` is left as it was.
+#[allow(clippy::too_many_arguments)]
 pub fn place(
-    dmg: &Path,
+    file: &Path,
+    form: pack::Form,
     app: &str,
     mount: &Path,
     folder: &Path,
@@ -278,7 +287,7 @@ pub fn place(
         std::fs::remove_dir_all(&staged)
             .with_context(|| format!("cannot delete {}", staged.display()))?;
     }
-    pack::copy_app(dmg, app, mount, &staged)?;
+    pack::copy_app(file, form, app, mount, &staged)?;
     if let Err(e) = check(&staged) {
         let _ = std::fs::remove_dir_all(&staged);
         return Err(e);
@@ -391,7 +400,7 @@ pub mod tests {
         let app = dir.path().join("Test.app");
         std::fs::create_dir_all(app.join("Contents")).unwrap();
         assert!(
-            version_of(&app)
+            version_of(&app, SHORT)
                 .unwrap_err()
                 .to_string()
                 .contains("cannot read")
@@ -402,7 +411,7 @@ pub mod tests {
              <key>CFBundleShortVersionString</key><string>1.33.0</string>\n</dict></plist>\n",
         )
         .unwrap();
-        assert_eq!(version_of(&app).unwrap(), "1.33.0");
+        assert_eq!(version_of(&app, SHORT).unwrap(), "1.33.0");
         assert!(info(&app, "CFBundleIdentifier").is_err());
     }
 
@@ -426,7 +435,7 @@ pub mod tests {
             .output()
             .unwrap();
         assert!(signed.status.success(), "{signed:?}");
-        let err = Bundle::released(&app).unwrap_err().to_string();
+        let err = Bundle::released(&app, SHORT).unwrap_err().to_string();
         assert!(err.contains("without a Team ID"), "{err}");
         // An icon of the user's own is fine on an installed app, not in a release.
         let icon = Command::new("/usr/bin/xattr")
@@ -436,13 +445,13 @@ pub mod tests {
             .output()
             .unwrap();
         assert!(icon.status.success(), "{icon:?}");
-        let err = Bundle::released(&app).unwrap_err().to_string();
+        let err = Bundle::released(&app, SHORT).unwrap_err().to_string();
         assert!(err.contains("is not valid"), "{err}");
-        let err = Bundle::installed(&app).unwrap_err().to_string();
+        let err = Bundle::installed(&app, SHORT).unwrap_err().to_string();
         assert!(err.contains("without a Team ID"), "{err}");
         // Changed after it was signed.
         std::fs::write(app.join("Contents/MacOS/test"), "#!/bin/sh\necho\n").unwrap();
-        let err = Bundle::installed(&app).unwrap_err().to_string();
+        let err = Bundle::installed(&app, SHORT).unwrap_err().to_string();
         assert!(err.contains("is not valid"), "{err}");
     }
 
@@ -505,6 +514,7 @@ pub mod tests {
 
         place(
             &part,
+            pack::Form::Dmg,
             "Test.app",
             &dir.path().join("mount"),
             &folder,
@@ -530,6 +540,7 @@ pub mod tests {
 
         let err = place(
             &dmg,
+            pack::Form::Dmg,
             "Test.app",
             &dir.path().join("mount"),
             &folder,
@@ -551,6 +562,7 @@ pub mod tests {
 
         let err = place(
             &dmg,
+            pack::Form::Dmg,
             "Test.app",
             &dir.path().join("mount"),
             &folder,
@@ -572,6 +584,7 @@ pub mod tests {
         assert!(
             place(
                 &dmg,
+                pack::Form::Dmg,
                 "Other.app",
                 &mount,
                 &folder,
@@ -603,6 +616,7 @@ pub mod tests {
 
             place(
                 &dmg,
+                pack::Form::Dmg,
                 "Test.app",
                 &mount,
                 &folder,
@@ -625,6 +639,7 @@ pub mod tests {
 
         let err = place(
             &dmg,
+            pack::Form::Dmg,
             "Test.app",
             &mount,
             &folder,
@@ -649,6 +664,7 @@ pub mod tests {
         assert!(
             place(
                 &dmg,
+                pack::Form::Dmg,
                 "Test.app",
                 &mount,
                 &folder,
@@ -670,6 +686,7 @@ pub mod tests {
 
         let err = place(
             &dmg,
+            pack::Form::Dmg,
             "Test.app",
             &mount,
             &folder,
@@ -730,6 +747,7 @@ pub mod tests {
 
         let err = place(
             &dmg,
+            pack::Form::Dmg,
             "Test.app",
             &mount,
             &folder,
@@ -743,5 +761,65 @@ pub mod tests {
         assert!(err.contains("quit it"), "{err}");
         assert_eq!(names(&folder), ["Test.app"]);
         assert_eq!(names(&old), ["Contents", "old"]);
+    }
+
+    /// The real Sublime Text `.zip` and Warp `.dmg`: the app comes out with its
+    /// signature intact, and the field `plst` names gives the version that the site's
+    /// query gives (PRD section 6.2).
+    #[test]
+    #[ignore = "network"]
+    fn real_apps_from_a_zip_and_a_dmg_give_the_version_of_their_site() {
+        let cases = [
+            (
+                "https://www.sublimetext.com/updates/4/stable_update_check",
+                ".latest_version",
+                "https://download.sublimetext.com/sublime_text_build_{version}_mac.zip",
+                pack::Form::Zip,
+                "Sublime Text.app",
+                "CFBundleVersion",
+            ),
+            (
+                "https://releases.warp.dev/channel_versions.json",
+                r#".stable.version | capture("^v(?<a>.*)\\.stable_(?<b>.*)$") | "\(.a).\(.b)""#,
+                "",
+                pack::Form::Dmg,
+                "Warp.app",
+                SHORT,
+            ),
+        ];
+        for (page, pick, link, form, app, plst) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let version = crate::pick::run(pick, &crate::http::text(page).unwrap(), &[]).unwrap();
+            let url = if link.is_empty() {
+                // Warp's link holds the site's own spelling of the version.
+                let (base, n) = version.rsplit_once('.').unwrap();
+                format!("https://releases.warp.dev/stable/v{base}.stable_{n}/Warp.dmg")
+            } else {
+                link.replace("{version}", &version)
+            };
+            let part = dir.path().join("app.part");
+            crate::http::download(&url, &part).unwrap();
+            let folder = dir.path().join("Applications");
+            std::fs::create_dir(&folder).unwrap();
+            let mut seen = None;
+            place(
+                &part,
+                form,
+                app,
+                &dir.path().join("mount"),
+                &folder,
+                None,
+                |at| {
+                    seen = Some(Bundle::released(at, plst)?);
+                    Ok(())
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+            let bundle = seen.unwrap();
+            assert_eq!(bundle.version, version, "{app}");
+            assert!(folder.join(app).is_dir(), "{app}");
+            assert!(!dir.path().join("mount").exists(), "{app}");
+        }
     }
 }
