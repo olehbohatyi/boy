@@ -240,12 +240,16 @@ fn check_zip_names(zip: &Path) -> Result<()> {
             bail!("unsafe path in .zip entry {i}");
         };
         if entry.is_symlink() {
-            links.insert(rel.clone());
+            links.insert(folded(&rel));
         }
         names.push(rel);
     }
     for name in &names {
-        if let Some(link) = name.ancestors().skip(1).find(|a| links.contains(*a)) {
+        if let Some(link) = name
+            .ancestors()
+            .skip(1)
+            .find(|a| links.contains(&folded(a)))
+        {
             bail!(
                 "`{}` in the .zip is inside the link `{}`",
                 name.display(),
@@ -254,6 +258,12 @@ fn check_zip_names(zip: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A path as a case-insensitive file system such as APFS sees it: `X` and `x` are one
+/// name, so a link `X` holds an entry `x/evil` too.
+fn folded(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 /// Copy `app` (a name such as `Zed.app`) out of the release `file` (a `.dmg` or a
@@ -967,6 +977,15 @@ pub mod tests {
             &bad,
             &["Test.app/Contents/x/evil"],
             &[("Test.app/Contents/x", "/tmp")],
+        );
+        let err = copy_app(&bad, Form::Zip, "Test.app", &mount, &dest).unwrap_err();
+        assert!(err.to_string().contains("inside the link"), "{err}");
+        assert!(!dest.exists() && !mount.exists());
+        // The file system may not tell `X` from `x`: neither does the check.
+        zip_with_links(
+            &bad,
+            &["Test.app/Contents/x/evil"],
+            &[("Test.app/Contents/X", "/tmp")],
         );
         let err = copy_app(&bad, Form::Zip, "Test.app", &mount, &dest).unwrap_err();
         assert!(err.to_string().contains("inside the link"), "{err}");
