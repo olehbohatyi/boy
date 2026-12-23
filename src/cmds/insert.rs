@@ -13,6 +13,7 @@ use crate::http;
 use crate::init;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
+use crate::sums::Sums;
 use crate::sync;
 use crate::talk;
 
@@ -713,6 +714,16 @@ fn check_sums(
         }
         return Ok(());
     };
+    if let Sums::Json(json) = sums {
+        let plat = def.current_plat()?;
+        let part_name = plat.part.as_deref().unwrap_or_default();
+        let url = def
+            .expand(&json.site, version)
+            .replace("{part}", part_name)
+            .replace("{file}", file);
+        let page = http::text(&url)?;
+        return json.verify(part, &page, file, [version, part_name, file]);
+    }
     let sums_file = def.expand(&sums.name(version, file), version);
     let sums_path = home
         .temp()
