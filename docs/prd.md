@@ -108,7 +108,6 @@ Keys of `[main]`:
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
 | `info` | yes | One-line description, shown and searched by `boy s`. |
 | `kind` | no | What the program is: `cli` (default), a command-line program linked in `bins/`, or `app`, a macOS desktop app copied to `/Applications` (section 6.5). |
-| `from` | no | Old form only: `oracle` or `python` (sections 7.1, 7.2, and Order of the change below). The new form has no `from`: the version comes from GitHub, or from `[vers]`. |
 | `repo` | yes, unless `[vers]` | The GitHub repository the version comes from, for example `jqlang/jq`. With `[vers]` it is not used. |
 | `tags` | no | Release tag pattern. Default `v{version}`. Only for a version from GitHub. |
 | `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
@@ -288,6 +287,8 @@ macos-amd64 = { file = "cpython-{version}-x86_64-apple-darwin-install_only.tar.g
 
 Each new date is a new version, even when the Python patch is the same. A virtual environment keeps the path of the interpreter it was made with, so it breaks when `boy u` removes that version; use `python3 -m venv` again, or a tool that manages its own interpreters. A new series (`3.16`) is a change to the query.
 
+**TODO: move to the python.org builds.** Take the macOS package (`https://www.python.org/ftp/python/<version>/python-<version>-macos11.pkg`) instead of python-build-standalone. Not built yet. It has absolute paths into `/Library/Frameworks`, so boy would have to unpack it with `pkgutil --expand-full`, rewrite those paths to relative ones without `install_name_tool` (boy needs no Command Line Tools), re-sign the changed files, point Python at the system certificates and fix the `pip` scripts. A trial on a copy of an installed 3.14 ran after the paths were rewritten; the 3.15 package itself has not been tried.
+
 Example: a command whose version is a plain text page, with its checksum in a JSON file.
 
 ```toml
@@ -332,14 +333,7 @@ macos-amd64 = { file = "Warp.dmg", path = "Warp.app" }
 
 The query must give exactly one string; anything else stops the install as a mismatch would.
 
-**Order of the change.** Until boy 0.8.8 the keys of `[main]` were at the top of the file without a table, `from = "github"` was required, the platforms were `macos-x86_64` and `macos-aarch64`, and `site` was a folder to which boy added `/` and the file name.
-
-1. boy 0.8.9 reads both forms. A file with `[main]` is in the new form, one without it in the old; the two are not mixed in one file.
-2. New programs, VS Code first, go into the registry in the new form already before 0.8.9 is out. boy 0.8.8 cannot read them: `boy s` skips them with a warning and `boy i` fails for them. It reads only the files of the programs it updates, so nothing else changes for it.
-3. After `boy u boy` has run, the definitions that were there before move to the new form in one change (done on 2026-12-23). The order matters: `boy u` refreshes the registry first, and boy 0.8.8 cannot read the new form, not even to update itself.
-4. The next boy reads only the new form.
-
-`from = "oracle"` and `from = "python"` exist only in the old form, and boy reads them with code of their own (sections 7.1 and 7.2) as long as it reads the old form. `jdk.toml` and `python.toml` moved to `[vers]` with the rest of the registry, and that code goes in the same release as the old form.
+**The old form.** Until boy 0.8.8 the keys of `[main]` were at the top of the file without a table, a `from` key named the source, and the platforms had other names. boy 0.8.9 read both forms, and the registry moved to this one on 2026-12-23. Every later boy reads only this form. boy 0.8.8 and older cannot read the registry any more, not even to update themselves: such a boy is replaced by hand with the latest release.
 
 Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip` (for `kind = "app"` too), `.dmg` (only for `kind = "app"`), and bare binaries.
 
@@ -363,7 +357,7 @@ A version comes from one of two places, and both are general:
 - **GitHub** (section 7), the default: the `releases/latest` redirect of `repo` and the `tags` pattern.
 - **A site**, with `[vers]` (section 6.2, Version from a site): a page and a jq query.
 
-Neither has code for one program. A program whose version neither gives is not added until one does. The old form also has `from = "oracle"` (section 7.1) and `from = "python"` (section 7.2), each with code of its own; they go with the old form (section 6.2, Order of the change). boy 0.4.0 and older do not support `oracle`, and boy 0.6.0 and older do not support `python`; they say so when asked to install such a program. A boy without `[vers]` warns that the table is unknown and fails to install the program, since its definition then has no `repo`.
+Neither has code for one program. A program whose version neither gives is not added until one does. A boy without `[vers]` warns that the table is unknown and fails to install the program, since its definition then has no `repo`.
 
 ### 6.4 Per-program setup
 
@@ -521,35 +515,6 @@ All requests, redirects included, must be `https`.
 
 Because none of this goes through the API, there is no rate limit to worry about, however many packages are installed.
 
-### 7.1 The oracle Source
-
-Old form only; it goes with the old form (section 6.2, Order of the change), and in the new form Oracle JDK uses `[vers]` (section 6.2, the first example under Version from a site).
-
-For Oracle JDK, which is not published on GitHub. It needs no account and no token. `repo` is a Java major version, and `tags` is `{version}`.
-
-- **Latest version:** `https://java.oraclecloud.com/javaVersions` lists each major version with its latest release. boy takes the entry for `repo`.
-- **Download:** `https://download.oracle.com/java/<repo>/archive/<file>`. A version asked for by name exists if its file does.
-- **Checksum:** as for `github`; Oracle publishes a bare hash beside each file, so `sums = "{file}.sha256"`.
-
-A new major version is a change to `repo` in the definition.
-
-### 7.2 The python Source
-
-Old form only; it goes with the old form (section 6.2, Order of the change), and in the new form Python uses `[vers]` (section 6.2, the second example under Version from a site).
-
-For Python from python-build-standalone (`astral-sh/python-build-standalone`), whose releases are tagged by date, such as `20261201`, and hold every Python series. The Python version is only in the file names: `cpython-3.15.2+20261201-x86_64-apple-darwin-install_only.tar.gz`. `repo` is the Python series, for example `3.15`. `tags` is not used.
-
-- **Version:** boy's version is `<python>+<tag>`, for example `3.15.2+20261201`. It is a valid version for `boy i python@3.15.2+20261201` and appears in `boy l`.
-- **Latest version:** the tag comes from the `releases/latest` redirect, as for `github`. boy then downloads the release's `SHA256SUMS`, which lists every file, and finds the files that match the platform's `file` template (with `{version}` in place of the Python version and the tag). The highest patch of the series wins; pre-releases such as `3.16.0a2` are skipped.
-- **Download:** `https://github.com/astral-sh/python-build-standalone/releases/download/<tag>/<file>`. A version asked for by name exists if its file does.
-- **Checksum:** `sums = "SHA256SUMS"`.
-
-Each new date is a new version, even when the Python patch is the same. A virtual environment keeps the path of the interpreter it was made with, so it breaks when `boy u` removes that version; use `python3 -m venv` again, or a tool that manages its own interpreters.
-
-A new series (`3.16`) is a change to `repo` in the definition.
-
-**TODO: move to the python.org builds.** Take the macOS package (`https://www.python.org/ftp/python/<version>/python-<version>-macos11.pkg`) instead of python-build-standalone. Not built yet. It has absolute paths into `/Library/Frameworks`, so boy would have to unpack it with `pkgutil --expand-full`, rewrite those paths to relative ones without `install_name_tool` (boy needs no Command Line Tools), re-sign the changed files, point Python at the system certificates and fix the `pip` scripts. A trial on a copy of an installed 3.14 ran after the paths were rewritten; the 3.15 package itself has not been tried.
-
 ## 8. Version 1 Commands
 
 The help and the README name each command with a six-letter word, on purpose: `i` insert, `r` remove, `l` listed, `s` search, `u` update. boy's messages use the same words (`inserted`, `nothing inserted`); the text below still says install and list where it describes what happens.
@@ -602,7 +567,7 @@ Rust, written from scratch. gpm contributes lessons only (configurable install l
 
 - HTTP: a blocking client with `rustls` and bundled root certificates (`webpki-roots`). No OpenSSL, no dependency on the system root certificates. Redirects must be readable, not only followed.
 - Archives: `flate2` + `tar`, `lzma-rs` (pure Rust, for `.tar.xz`), `zip`.
-- Definitions and state: `serde` + `toml`. Oracle's version list: `serde_json`.
+- Definitions and state: `serde` + `toml`.
 - Queries in `[vers]` and `sums`: jaq (`jaq-core`, `jaq-std`, `jaq-json`), a jq in pure Rust. It adds about 1.9 MB to the release binary (3.12 MB to 4.98 MB, measured on 2026-12-22); a smaller build of it is not possible, since its standard library needs all its parts.
 - Checksums: `sha2`, `sha1`.
 
@@ -622,7 +587,7 @@ The utilities themselves are not part of boy version 1.
 - Building packages from source.
 - Dependency management between packages.
 - A `rustup` source.
-- Version sources other than GitHub tags and `[vers]` (and, in the old form, `oracle` and `python`).
+- Version sources other than GitHub tags and `[vers]`.
 - GitHub API access and tokens.
 - Guessing release files without a definition.
 - Checking whether a downloaded binary supports the running macOS version. Testing each program before adding it to the registry covers this for now.

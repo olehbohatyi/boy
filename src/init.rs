@@ -201,7 +201,7 @@ mod tests {
             std::fs::write(
                 home.defs().join(format!("{name}.toml")),
                 format!(
-                    "name = \"{name}\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"{name}\"]\n\
+                    "[main]\nname = \"{name}\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"{name}\"]\n\
                      {init}\n[plat]\n"
                 ),
             )

@@ -162,7 +162,7 @@ fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Opti
     if let Some(path) = entry.app() {
         return upgrade_app(home, &def, entry, path, folder);
     }
-    let (tag, version) = Source::of(&def)?.latest(&def)?;
+    let (tag, version) = Source::of(&def).latest(&def)?;
     if version == entry.version {
         unpin(home, name, entry)?;
         return Ok(None);
@@ -201,7 +201,7 @@ fn upgrade_app(
         );
     }
     let installed = apps::version_of(path, def.plst())?;
-    let (tag, latest) = Source::of(def)?.latest(def)?;
+    let (tag, latest) = Source::of(def).latest(def)?;
     let plan = plan_app(&entry.version, &installed, &latest)?;
 
     let mut entry = entry.clone();
@@ -377,7 +377,7 @@ mod tests {
     fn jdk_without_live(home: &Home) -> Lock {
         std::fs::write(
             home.defs().join("jdk.toml"),
-            "name = \"jdk\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"jdk\"]\n\
+            "[main]\nname = \"jdk\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"jdk\"]\n\
              [init]\nhome = \"in/Home\"\nenvs = { JAVA_HOME = \"{home}\" }\n[plat]\n",
         )
         .unwrap();
@@ -420,7 +420,7 @@ mod tests {
         // `abc` has a definition and a version, but its folder cannot be written to.
         std::fs::write(
             home.defs().join("abc.toml"),
-            "name = \"abc\"\nfrom = \"github\"\nrepo = \"a/b\"\nbins = [\"abc\"]\n\
+            "[main]\nname = \"abc\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"abc\"]\n\
              [init]\neval = \"abc init {shell}\"\n[plat]\n",
         )
         .unwrap();
@@ -471,7 +471,7 @@ mod tests {
         // another error.
         std::fs::write(
             home.defs().join("zed.toml"),
-            "name = \"zed\"\nkind = \"app\"\nfrom = \"github\"\n\
+            "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\n\
              repo = \"nobody/zed\"\n[plat]\n",
         )
         .unwrap();
