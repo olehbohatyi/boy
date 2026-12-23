@@ -260,7 +260,7 @@ macos-amd64 = { file = "jdk-{version}_macos-x64_bin.tar.gz", path = "jdk-{versio
 
 A new major version is a change to the definition: the number is in the link and in the query.
 
-Example: Python from python-build-standalone. Its releases are tagged by date and hold every Python series; the Python version is only in the file names. The query reads the release's `SHA256SUMS` as text and takes the highest 3.15 for this platform; the version is `<python>+<date>`, and the date, the release tag, is a part of it.
+Example: Python from python-build-standalone. Its releases are tagged by date and hold every Python series; the Python version is only in the file names. The query reads the release's `SHA256SUMS` as text and takes the highest 3.15 for this platform, whose file name is in `$file`, without pre-releases; the version is `<python>+<date>`, and the date, the release tag, is a part of it.
 
 ```toml
 [main]
@@ -273,10 +273,12 @@ sums = "SHA256SUMS"
 [vers]
 site = "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS"
 pick = '''
-[split("\n")[] | split(" ") | last | select(. != null)
- | select(startswith("cpython-3.15.") and endswith("-x86_64-apple-darwin-install_only.tar.gz"))
- | ltrimstr("cpython-") | rtrimstr("-x86_64-apple-darwin-install_only.tar.gz")]
-| max_by(split("+")[0] | split(".") | map(tonumber? // -1))
+($file | split("{version}")) as [$before, $after]
+| [split("\n")[] | split(" ") | last | select(. != null)
+   | select(startswith($before) and endswith($after))
+   | ltrimstr($before) | rtrimstr($after)
+   | select(test("^3[.]15[.][0-9]+[+]"))]
+| max_by(split("+")[0] | split(".")[2] | tonumber)
 '''
 form = "{python}+{build}"
 
@@ -334,10 +336,10 @@ The query must give exactly one string; anything else stops the install as a mis
 
 1. boy 0.8.9 reads both forms. A file with `[main]` is in the new form, one without it in the old; the two are not mixed in one file.
 2. New programs, VS Code first, go into the registry in the new form already before 0.8.9 is out. boy 0.8.8 cannot read them: `boy s` skips them with a warning and `boy i` fails for them. It reads only the files of the programs it updates, so nothing else changes for it.
-3. After `boy u boy` has run, the definitions that were there before move to the new form in one change. The order matters: `boy u` refreshes the registry first, and boy 0.8.8 cannot read the new form, not even to update itself.
+3. After `boy u boy` has run, the definitions that were there before move to the new form in one change (done on 2026-12-23). The order matters: `boy u` refreshes the registry first, and boy 0.8.8 cannot read the new form, not even to update itself.
 4. The next boy reads only the new form.
 
-`from = "oracle"` and `from = "python"` exist only in the old form, and boy reads them with code of their own (sections 7.1 and 7.2) as long as it reads the old form. `jdk.toml` and `python.toml` move to `[vers]` once a boy that knows `[vers]` is installed, and that code goes in the same release as the old form.
+`from = "oracle"` and `from = "python"` exist only in the old form, and boy reads them with code of their own (sections 7.1 and 7.2) as long as it reads the old form. `jdk.toml` and `python.toml` moved to `[vers]` with the rest of the registry, and that code goes in the same release as the old form.
 
 Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip` (for `kind = "app"` too), `.dmg` (only for `kind = "app"`), and bare binaries.
 

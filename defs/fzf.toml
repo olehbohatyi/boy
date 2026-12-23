@@ -1,6 +1,6 @@
+[main]
 name = "fzf"
 info = "Command-line fuzzy finder"
-from = "github"
 repo = "junegunn/fzf"
 bins = ["fzf"]
 sums = "fzf_{version}_checksums.txt"
@@ -9,5 +9,5 @@ sums = "fzf_{version}_checksums.txt"
 eval = "fzf --{shell}"
 
 [plat]
-macos-x86_64  = { file = "fzf-{version}-darwin_amd64.tar.gz", path = "fzf" }
-macos-aarch64 = { file = "fzf-{version}-darwin_arm64.tar.gz", path = "fzf" }
+macos-amd64 = { file = "fzf-{version}-darwin_amd64.tar.gz", path = "fzf" }
+macos-arm64 = { file = "fzf-{version}-darwin_arm64.tar.gz", path = "fzf" }

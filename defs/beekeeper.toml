@@ -1,6 +1,6 @@
+[main]
 name = "beekeeper"
 info = "Database GUI and SQL client for MySQL, Postgres, SQLite, SQL Server and more"
-from = "github"
 repo = "beekeeper-studio/beekeeper-studio"
 kind = "app"
 bins = [{ beekeeper = "Contents/MacOS/Beekeeper Studio" }]
@@ -18,5 +18,5 @@ dirs = [
 # Needs macOS 13 or later. The release has no checksum file; `latest-mac.yml` is for
 # the app's own updater.
 [plat]
-macos-x86_64  = { file = "Beekeeper-Studio-{version}.dmg", path = "Beekeeper Studio.app" }
-macos-aarch64 = { file = "Beekeeper-Studio-{version}-arm64.dmg", path = "Beekeeper Studio.app" }
+macos-amd64 = { file = "Beekeeper-Studio-{version}.dmg", path = "Beekeeper Studio.app" }
+macos-arm64 = { file = "Beekeeper-Studio-{version}-arm64.dmg", path = "Beekeeper Studio.app" }
