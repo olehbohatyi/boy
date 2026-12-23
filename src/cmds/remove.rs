@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::apps;
-use crate::cmds::insert::Links;
 use crate::data;
 use crate::defs::Def;
 use crate::home::{self, Home};
 use crate::init;
 use crate::lock::{Entry, Lock};
+use crate::undo::Undo;
 
 pub fn remove(home: &Home, name: &str) -> Result<()> {
     remove_from(home, name, Path::new(apps::FOLDER))?;
@@ -67,25 +67,17 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     if trash.exists() {
         std::fs::remove_dir_all(&trash)?;
     }
-    let moved = match std::fs::rename(&pkg_dir, &trash) {
+    let mut undo = Undo::default();
+    let moved = match undo.rename(&pkg_dir, &trash) {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(e).with_context(|| format!("cannot remove {}", pkg_dir.display())),
     };
 
-    let mut links = Links::default();
     let ours = Path::new("..").join("pkgs").join(name);
-    let result = pending.commit().and_then(|()| {
-        unlink_and_forget(home, &mut lock, name, &entry.bins, &ours, &mut links)
-            .inspect_err(|_| pending.restore())
-    });
-    if let Err(e) = result {
-        links.undo();
-        if moved {
-            let _ = std::fs::rename(&trash, &pkg_dir);
-        }
-        return Err(e);
-    }
+    pending.commit_with(&mut undo)?;
+    unlink_and_forget(home, &mut lock, name, &entry.bins, &ours, &mut undo)?;
+    undo.keep();
     pending.announce(home);
 
     // 4. The package is gone for boy now; deleting the moved files can only leave clutter.
@@ -105,22 +97,16 @@ fn remove_app(
     path: &Path,
     folder: &Path,
 ) -> Result<()> {
+    let mut undo = Undo::default();
     let aside = if apps::check_removable(folder, path)? {
-        Some(apps::set_aside(path)?)
+        Some(apps::set_aside(path, &mut undo)?)
     } else {
         None
     };
 
-    let mut links = Links::default();
     // An app's commands are links into the app itself.
-    let result = unlink_and_forget(home, lock, name, &entry.bins, path, &mut links);
-    if let Err(e) = result {
-        links.undo();
-        if let Some(aside) = &aside {
-            let _ = std::fs::rename(aside, path);
-        }
-        return Err(e);
-    }
+    unlink_and_forget(home, lock, name, &entry.bins, path, &mut undo)?;
+    undo.keep();
 
     match aside {
         Some(aside) => home::discard(&aside),
@@ -131,19 +117,19 @@ fn remove_app(
 }
 
 /// 2. Remove the package's links (only those still pointing into it), then
-/// 3. drop it from the lock. Links removed so far are recorded for a rollback.
+/// 3. drop it from the lock. `undo` can take both back.
 fn unlink_and_forget(
     home: &Home,
     lock: &mut Lock,
     name: &str,
     bins: &[String],
     ours: &Path,
-    links: &mut Links,
+    undo: &mut Undo,
 ) -> Result<()> {
     for bin in bins {
         let link = home.bins().join(bin);
         match std::fs::read_link(&link) {
-            Ok(target) if target.starts_with(ours) => links.remove(&link)?,
+            Ok(target) if target.starts_with(ours) => undo.unlink(&link)?,
             Ok(_) => eprintln!(
                 "warning: {} points elsewhere; left in place",
                 link.display()

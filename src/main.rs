@@ -12,6 +12,7 @@ mod pick;
 mod sums;
 mod sync;
 mod talk;
+mod undo;
 mod vers;
 
 use std::process::ExitCode;

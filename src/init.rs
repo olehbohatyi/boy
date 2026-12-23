@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use crate::defs::{self, Def};
 use crate::home::Home;
 use crate::lock::Lock;
+use crate::undo::Undo;
 
 /// Finds the boy folder from the file's own location, in zsh and in bash.
 const HEAD: &str = r#"# written by boy: changes here are lost
@@ -123,26 +124,32 @@ pub fn prepare(home: &Home, lock: &Lock) -> Result<Pending> {
 impl Pending {
     /// Move it onto `init.sh` in one rename.
     pub fn commit(&self) -> Result<()> {
+        let mut undo = Undo::default();
+        self.commit_with(&mut undo)?;
+        undo.keep();
+        Ok(())
+    }
+
+    /// `commit` as one of several steps: `undo` puts back what `init.sh` held before.
+    pub fn commit_with(&self, undo: &mut Undo) -> Result<()> {
         if self.old.as_deref() == Some(self.text.as_bytes()) {
             return Ok(());
         }
         std::fs::rename(&self.staged, &self.file)
-            .with_context(|| format!("cannot write {}", self.file.display()))
-    }
-
-    /// Put `init.sh` back as it was, after a later step failed.
-    pub fn restore(&self) {
-        match &self.old {
+            .with_context(|| format!("cannot write {}", self.file.display()))?;
+        let (file, old) = (self.file.clone(), self.old.clone());
+        undo.add(move || match old {
             Some(old) => {
-                let tmp = self.file.with_extension("sh.boy-tmp");
+                let tmp = file.with_extension("sh.boy-tmp");
                 if std::fs::write(&tmp, old).is_ok() {
-                    let _ = std::fs::rename(&tmp, &self.file);
+                    let _ = std::fs::rename(&tmp, &file);
                 }
             }
             None => {
-                let _ = std::fs::remove_file(&self.file);
+                let _ = std::fs::remove_file(&file);
             }
-        }
+        });
+        Ok(())
     }
 
     /// Said once `init.sh` exists for the first time: boy never edits the shell's own files.
@@ -347,14 +354,15 @@ mod tests {
     }
 
     #[test]
-    fn commit_replaces_the_file_in_one_step_and_restore_puts_it_back() {
+    fn commit_replaces_the_file_in_one_step_and_undo_puts_it_back() {
         let (_dir, home, lock) = home_with(&[("jdk", SETUP)]);
         std::fs::write(home.init(), "old").unwrap();
 
         let pending = prepare(&home, &lock).unwrap();
         assert!(home.temp().join("init.sh.new").exists());
         assert_eq!(std::fs::read_to_string(home.init()).unwrap(), "old");
-        pending.commit().unwrap();
+        let mut undo = Undo::default();
+        pending.commit_with(&mut undo).unwrap();
         assert!(
             std::fs::read_to_string(home.init())
                 .unwrap()
@@ -362,7 +370,7 @@ mod tests {
         );
         assert!(!home.temp().join("init.sh.new").exists());
 
-        pending.restore();
+        drop(undo);
         assert_eq!(std::fs::read_to_string(home.init()).unwrap(), "old");
         drop(pending);
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
