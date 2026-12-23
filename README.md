@@ -1,5 +1,11 @@
 # boy
 
+[![ci](https://github.com/olehbohatyi/boy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/olehbohatyi/boy/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/olehbohatyi/boy)](https://github.com/olehbohatyi/boy/releases/latest)
+[![rust](https://img.shields.io/badge/rust-1.100.0-orange?logo=rust)](rust-toolchain.toml)
+[![platform](https://img.shields.io/badge/platform-macOS%20Intel-lightgrey?logo=apple)](#install)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 A small personal package manager for macOS (for now), written in Rust. It installs
 prebuilt programs, command line tools and desktop apps alike, straight from where
 their authors publish them.
@@ -57,3 +63,7 @@ boy u [name]            update
 ## Status
 
 Early development. The details are in [docs/prd.md](docs/prd.md).
+
+## License
+
+[MIT](LICENSE)

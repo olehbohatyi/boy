@@ -3,6 +3,7 @@ name = "boy"
 version = "0.8.9"
 edition = "2024"
 description = "A personal package manager for prebuilt binaries"
+license = "MIT"
 publish = false
 
 [dependencies]
