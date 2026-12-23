@@ -32,6 +32,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/sync.rs`: the local registry copy, refreshed from this repository's archive by direct link.
 - `src/undo.rs`: the undo guard: each step records how to take it back, and an early return takes them all back.
 - `src/cmds.rs`, `src/cmds/`: the commands `insert`, `listed`, `remove`, `search`, `update`.
+  - `src/cmds/insert/bundle.rs`: the app side of `insert`: placing, recording and taking over an app.
 - `defs/`: the registry, one TOML file per program.
 - `install.sh`: the first install (POSIX sh), served raw from `main`; it is the only place that may touch a shell startup file, and only after the user says yes.
 
@@ -45,7 +46,7 @@ cargo test -- --ignored   # tests that hit the network
 - **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved (only a command inside an app is absolute).
 - **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `main`, `name`, `info`, `repo`, `tags`, `sums`, `site`, `vers`, `pick`, `form`, `plat`, `file`, `path`, `part`). Unknown keys in a definition: boy warns and leaves them out; a registry test fails on any, so `defs/` has none.
 - **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing. Without `[vers]` the version is a GitHub tag; `site` is the whole download link (`{version}`, `{part}`, `{file}`, the parts of `form`) when the files are not in the GitHub release, and required with `[vers]`.
-- **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, six in `src/from/` and `src/cmds/`.
+- **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, six in `src/from/`, `src/cmds/` and `src/cmds/insert/`.
 - Unit tests live next to the code (`#[cfg(test)]`); tests that need the network are `#[ignore]`. A bug fix comes with a test.
 - Error messages are lowercase, start without `error:` (main adds `boy:`), and say what to check.
 
