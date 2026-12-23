@@ -1,0 +1,30 @@
+[main]
+name = "sublime"
+info = "Sublime Text, a text editor"
+kind = "app"
+bins = [{ subl = "Contents/SharedSupport/bin/subl" }]
+site = "https://download.sublimetext.com/{file}"
+# The short version is `Build 4215`; this field is `4215`, as on the site.
+plst = "CFBundleVersion"
+
+[vers]
+site = "https://www.sublimetext.com/updates/4/stable_update_check"
+pick = ".latest_version"
+
+# What Sublime Text leaves under the home: settings, packages and license, caches,
+# preferences and the saved window state.
+[data]
+dirs = [
+  "~/Library/Application Support/Sublime Text",
+  "~/Library/Caches/Sublime Text",
+  "~/Library/Caches/com.sublimetext.4",
+  "~/Library/HTTPStorages/com.sublimetext.4",
+  "~/Library/Preferences/com.sublimetext.4.plist",
+  "~/Library/Saved Application State/com.sublimetext.4.savedState",
+]
+
+# One universal app for both platforms; there is no checksum file, boy checks the
+# signature.
+[plat]
+macos-amd64 = { file = "sublime_text_build_{version}_mac.zip", path = "Sublime Text.app" }
+macos-arm64 = { file = "sublime_text_build_{version}_mac.zip", path = "Sublime Text.app" }
