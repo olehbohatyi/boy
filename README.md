@@ -33,8 +33,8 @@ boy does not care where a program lives. The parts fit together like building bl
 - **Format:** `.tar.gz`, `.tar.xz`, `.zip`, `.dmg` or a bare binary.
 - **Check:** a checksum when there is one, the developer's signature for apps.
 
-There is no code for any particular program: ripgrep, Neovim, Zed, zoxide and Starship
-all go through the same installer. The definitions are in [defs/](defs).
+There is no code for any particular program: ripgrep, neovim, zed, zoxide or
+starship, they all go through the same installer. The definitions are in [defs/](defs).
 
 ## Install
 
