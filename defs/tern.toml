@@ -6,8 +6,8 @@ kind = "app"
 bins = [{ tern = "Contents/MacOS/tern" }]
 sums = "SHA256SUMS.txt"
 
-# What Tern leaves under the home: settings, sessions and plugins, caches, logs, the saved
-# window state, and the `tern` link it makes itself when the shell has no such command.
+# What Tern leaves under the home: settings, sessions and plugins, caches, logs and the
+# saved window state.
 [data]
 dirs = [
   "~/Library/Application Support/Tern",
@@ -15,7 +15,6 @@ dirs = [
   "~/Library/Caches/stencil-term",
   "~/Library/Logs/Tern",
   "~/Library/Saved Application State/so.stencil.tern.savedState",
-  "~/.local/bin/tern",
 ]
 
 # Needs macOS 13 or later.
