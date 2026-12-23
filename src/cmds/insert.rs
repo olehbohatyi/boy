@@ -376,7 +376,7 @@ fn take_over(
     let Some(answers) = answers else {
         bail!("{}", not_mine());
     };
-    let mine = apps::Bundle::installed(path)
+    let mine = apps::Bundle::installed(path, def.plst())
         .with_context(|| format!("cannot take over; {}", not_mine()))?;
     let plat = def.current_plat()?;
     let files: Vec<PathBuf> = def
@@ -401,8 +401,14 @@ fn take_over(
     let file = def.expand(&plat.file, &version);
     let part = fetch(home, def, source, &tag, &version, &file)?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
-    let decided = pack::with_app(&part, &plat.path, &mount, apps::Bundle::released)
-        .and_then(|theirs| plan_take_over(&mine, &theirs, &version, pin.is_some()));
+    let decided = pack::with_app(
+        &part,
+        pack::Form::of(&plat.file),
+        &plat.path,
+        &mount,
+        |app| apps::Bundle::released(app, def.plst()),
+    )
+    .and_then(|theirs| plan_take_over(&mine, &theirs, &version, pin.is_some()));
     let replace = match decided {
         Ok(replace) => replace,
         Err(e) => {
@@ -487,7 +493,7 @@ fn plan_take_over(
     }
 }
 
-/// Download and verify an app's `.dmg`, copy the app into `folder` and record it.
+/// Download and verify an app's `.dmg` or `.zip`, copy the app into `folder` and record it.
 /// `old` is the record of the version it replaces.
 fn put_app(
     home: &Home,
@@ -520,7 +526,7 @@ fn put_app(
     Ok(())
 }
 
-/// Copy the app out of the downloaded `.dmg` at `part` into `folder`, replacing the
+/// Copy the app out of the downloaded `.dmg` or `.zip` at `part` into `folder`, replacing the
 /// app at `old_path`, and record it. The copy must be validly signed, and by the same
 /// developer as the app it replaces.
 #[allow(clippy::too_many_arguments)]
@@ -547,7 +553,7 @@ fn place_app(
         if let Some(missing) = files.iter().find(|file| !app.join(file).is_file()) {
             bail!("`{missing}` is not in `{}` (check `bins`)", plat.path);
         }
-        let new = apps::Bundle::released(app)?;
+        let new = apps::Bundle::released(app, def.plst())?;
         match old_path {
             Some(old) if old.exists() => new.check_replaces(old).with_context(|| {
                 format!(
@@ -558,16 +564,25 @@ fn place_app(
             _ => Ok(()),
         }
     };
-    apps::place(part, &plat.path, &mount, folder, old_path, check, |path| {
-        let entry = Entry {
-            version: version.to_string(),
-            keep: pinned,
-            file: file.to_string(),
-            bins: def.commands().cloned().collect(),
-            place: Place::App(path.to_path_buf()),
-        };
-        record_app(home, def, path, old_path, entry)
-    })
+    apps::place(
+        part,
+        Form::of(&plat.file),
+        &plat.path,
+        &mount,
+        folder,
+        old_path,
+        check,
+        |path| {
+            let entry = Entry {
+                version: version.to_string(),
+                keep: pinned,
+                file: file.to_string(),
+                bins: def.commands().cloned().collect(),
+                place: Place::App(path.to_path_buf()),
+            };
+            record_app(home, def, path, old_path, entry)
+        },
+    )
 }
 
 /// Point the app's commands at the files inside the app at `path`, and record it.
@@ -1097,7 +1112,7 @@ mod tests {
         // Put there by another boy home: for these homes it is an app put there by hand.
         let other = Home::at(dir.path().join("other"));
         insert_into(&other, "transmission", Some("4.1.4"), &folder, None).unwrap();
-        assert_eq!(apps::version_of(&app).unwrap(), "4.1.4");
+        assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), "4.1.4");
 
         let home = Home::at(dir.path().join("home"));
         // Without a terminal, or without a yes, nothing changes.
@@ -1106,7 +1121,7 @@ mod tests {
         let mut no: &[u8] = b"n\n";
         assert!(insert_into(&home, "transmission", None, &folder, Some(&mut no)).is_err());
         assert_eq!(lock_of(&home), None);
-        assert_eq!(apps::version_of(&app).unwrap(), "4.1.4");
+        assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), "4.1.4");
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
 
         // Older than the latest release: replaced.
@@ -1114,7 +1129,7 @@ mod tests {
         insert_into(&home, "transmission", None, &folder, Some(&mut yes)).unwrap();
         let entry = lock_of(&home).unwrap();
         assert_ne!(entry.version, "4.1.4");
-        assert_eq!(apps::version_of(&app).unwrap(), entry.version);
+        assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), entry.version);
         assert_eq!(entry.app(), Some(app.as_path()));
         assert!(!entry.keep);
 

@@ -47,6 +47,8 @@ pub struct Main {
     /// The whole download link, with `{version}`, `{part}` and `{file}`, when the files
     /// are not in the GitHub release.
     pub site: Option<String>,
+    /// For an app: the `Info.plist` field with the version in boy's form.
+    pub plst: Option<String>,
 }
 
 /// One entry of `bins`.
@@ -373,7 +375,15 @@ impl Def {
                 plat.file
             );
         }
+        if self.main.plst.is_some() {
+            bail!("`plst` is only for an app (check `plst`)");
+        }
         Ok(())
+    }
+
+    /// The `Info.plist` field with the version of an app.
+    pub fn plst(&self) -> &str {
+        self.main.plst.as_deref().unwrap_or(crate::apps::SHORT)
     }
 
     fn check_app(&self) -> Result<()> {
@@ -385,9 +395,20 @@ impl Def {
         if self.init.is_some() {
             bail!("an app has no `[init]` (check `init`)");
         }
+        // A plain field name: PlistBuddy reads `:` as a step into a dictionary.
+        if let Some(plst) = &self.main.plst
+            && (plst.is_empty() || !plst.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            bail!(
+                "`plst` must be the name of an Info.plist field, such as `CFBundleVersion`, not `{plst}` (check `plst`)"
+            );
+        }
         for plat in self.plat.values() {
-            if !plat.file.ends_with(".dmg") {
-                bail!("the `file` of an app must be a .dmg, not `{}`", plat.file);
+            if !plat.file.ends_with(".dmg") && !plat.file.ends_with(".zip") {
+                bail!(
+                    "the `file` of an app must be a .dmg or a .zip, not `{}`",
+                    plat.file
+                );
             }
             let plain = !plat.path.contains('/') && !plat.path.starts_with('.');
             if !plain || !plat.path.ends_with(".app") {
@@ -1377,7 +1398,21 @@ mod tests {
                 "bins = [\"zed\"]",
                 "as pairs",
             ),
-            ("Zed-x86_64.dmg", "Zed-x86_64.zip", "must be a .dmg"),
+            (
+                "Zed-x86_64.dmg",
+                "Zed-x86_64.tar.gz",
+                "must be a .dmg or a .zip",
+            ),
+            (
+                "kind = \"app\"",
+                "kind = \"app\"\nplst = \"\"",
+                "`plst` must be",
+            ),
+            (
+                "kind = \"app\"",
+                "kind = \"app\"\nplst = \"A:B\"",
+                "`plst` must be",
+            ),
             (
                 "path = \"Zed.app\" }\n        macos-a",
                 "path = \"a/Zed.app\" }\n        macos-a",
@@ -1404,6 +1439,22 @@ mod tests {
             let err = format!("{:#}", Def::parse(&text).unwrap_err());
             assert!(err.contains(says), "{to}: {err}");
         }
+    }
+
+    #[test]
+    fn an_app_may_come_in_a_zip_and_name_its_version_field() {
+        let def = Def::parse(&ZED.replace("Zed-x86_64.dmg", "Zed-x86_64.zip")).unwrap();
+        assert_eq!(def.plst(), "CFBundleShortVersionString");
+        let def = Def::parse(&ZED.replace(
+            "kind = \"app\"",
+            "kind = \"app\"\nplst = \"CFBundleVersion\"",
+        ))
+        .unwrap();
+        assert_eq!(def.plst(), "CFBundleVersion");
+        let err = Def::parse(&JQ.replace("bins =", "plst = \"CFBundleVersion\"\nbins ="))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("only for an app"), "{err}");
     }
 
     #[test]
