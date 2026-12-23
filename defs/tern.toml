@@ -1,0 +1,23 @@
+[main]
+name = "tern"
+info = "Terminal and workspace whose sessions outlive the window"
+repo = "stencil-hq/tern"
+kind = "app"
+bins = [{ tern = "Contents/MacOS/tern" }]
+sums = "SHA256SUMS.txt"
+
+# What Tern leaves under the home: settings, sessions and plugins, caches, logs and the
+# saved window state.
+[data]
+dirs = [
+  "~/Library/Application Support/Tern",
+  "~/Library/Caches/Tern",
+  "~/Library/Caches/stencil-term",
+  "~/Library/Logs/Tern",
+  "~/Library/Saved Application State/so.stencil.tern.savedState",
+]
+
+# Needs macOS 13 or later.
+[plat]
+macos-amd64 = { file = "Tern-{version}-macos-x86_64.dmg", path = "Tern.app" }
+macos-arm64 = { file = "Tern-{version}-macos-arm64.dmg", path = "Tern.app" }
