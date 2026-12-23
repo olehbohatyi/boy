@@ -7,6 +7,8 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::sums::Sums;
+
 /// A definition, table by table as in its file (PRD section 6.2).
 #[derive(Debug, Deserialize)]
 pub struct Def {
@@ -213,6 +215,7 @@ impl Def {
         TagPattern::new(def.tags())?;
         def.check_vers()?;
         def.check_site()?;
+        def.check_sums()?;
         Ok((def, unknown))
     }
 
@@ -269,9 +272,10 @@ impl Def {
     /// in it must have a value on every platform.
     fn check_site(&self) -> Result<()> {
         let site = self.main.site.as_deref().unwrap_or_default();
+        let sums_part = matches!(&self.main.sums, Some(Sums::Json(j)) if j.site.contains("{part}"));
         for (key, plat) in &self.plat {
             match &plat.part {
-                Some(_) if !site.contains("{part}") => {
+                Some(_) if !site.contains("{part}") && !sums_part => {
                     bail!("`part` of `{key}` is not used: `site` has no `{{part}}` (check `site`)")
                 }
                 Some(part) if part.is_empty() || part.contains(['{', '}']) => {
@@ -312,9 +316,41 @@ impl Def {
         if !site.contains("{version}") && !all_parts && !self.plat.values().all(versioned) {
             bail!("the link has no version: `{site}` needs `{{version}}` (check `site`)");
         }
-        if self.main.sums.is_some() && !site.contains("{file}") {
+        let named = matches!(self.main.sums, Some(ref s) if !matches!(s, Sums::Json(_)));
+        if named && !site.contains("{file}") {
             bail!("`sums` needs `{{file}}` in `site` to find the checksum file (check `sums`)");
         }
+        Ok(())
+    }
+
+    /// `sums = { site, pick }`: a whole `https://` link with known placeholders, and a
+    /// query that compiles, so a typo is seen when the definition is read.
+    fn check_sums(&self) -> Result<()> {
+        let Some(Sums::Json(json)) = &self.main.sums else {
+            return Ok(());
+        };
+        let site = &json.site;
+        if !site.starts_with("https://") {
+            bail!("`site` of `sums` must start with `https://`, not `{site}` (check `sums`)");
+        }
+        let parts = self.parts();
+        let known = ["version", "part", "file"].iter().chain(&parts);
+        let rest = known.clone().fold(site.to_string(), |rest, name| {
+            rest.replace(&format!("{{{name}}}"), "")
+        });
+        if rest.contains(['{', '}']) {
+            let known: Vec<String> = known.map(|name| format!("`{{{name}}}`")).collect();
+            bail!(
+                "`site` of `sums` may use only {}: `{site}` (check `sums`)",
+                known.join(", ")
+            );
+        }
+        if site.contains("{part}")
+            && let Some((key, _)) = self.plat.iter().find(|(_, plat)| plat.part.is_none())
+        {
+            bail!("`sums` uses `{{part}}`, but `{key}` has no `part` (check `part`)");
+        }
+        crate::pick::check(&json.pick, &crate::sums::VARS).context("check `sums` pick")?;
         Ok(())
     }
 
@@ -1078,6 +1114,75 @@ mod tests {
         );
         // A version that does not fit `form` is left alone; `pinned` refuses it first.
         assert_eq!(python.expand("{build}", "3.15.3"), "{build}");
+    }
+
+    const CLAUDE_NEW: &str = r#"
+        [main]
+        name = "claude"
+        info = "Claude Code"
+        bins = ["claude"]
+        site = "https://downloads.claude.ai/claude-code-releases/{version}/{part}/claude"
+        sums = { site = "https://downloads.claude.ai/claude-code-releases/{version}/manifest.json", pick = '.platforms[$part].checksum' }
+
+        [vers]
+        site = "https://downloads.claude.ai/claude-code-releases/stable"
+
+        [plat]
+        macos-amd64 = { part = "darwin-x64", file = "claude", path = "claude" }
+    "#;
+
+    #[test]
+    fn reads_a_checksum_table() {
+        let def = Def::parse(CLAUDE_NEW).unwrap();
+        let Some(Sums::Json(json)) = &def.main.sums else {
+            panic!("not a table: {:?}", def.main.sums);
+        };
+        assert_eq!(json.pick, ".platforms[$part].checksum");
+        // The link needs no `{file}`: the table names its own file.
+        assert!(!def.main.site.as_deref().unwrap().contains("{file}"));
+        // `{part}` only in the checksum link is still a use of `part`.
+        let only_sums = CLAUDE_NEW
+            .replace("{version}/{part}/claude\"", "{version}/claude\"")
+            .replace("{version}/manifest", "{version}/{part}/manifest");
+        Def::parse(&only_sums).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_checksum_table_that_breaks_a_rule() {
+        for (from, to, says) in [
+            (
+                "pick = '.platforms",
+                "pick = '[.platforms",
+                "check `sums` pick",
+            ),
+            (
+                "pick = '.platforms[$part]",
+                "pick = '.platforms[$name]",
+                "unknown variable `$name`",
+            ),
+            (
+                "site = \"https://downloads.claude.ai/claude-code-releases/{version}/manifest",
+                "site = \"http://x/{version}/manifest",
+                "must start with `https://`",
+            ),
+            ("{version}/manifest", "{major}/manifest", "may use only"),
+            ("part = \"darwin-x64\", ", "", "has no `part`"),
+            (
+                ", pick = '.platforms[$part].checksum'",
+                "",
+                "missing field `pick`",
+            ),
+            (
+                " }\n\n        [vers]",
+                ", nope = 1 }\n\n        [vers]",
+                "unknown key `main.sums.nope`",
+            ),
+        ] {
+            let text = CLAUDE_NEW.replacen(from, to, 1);
+            assert_ne!(text, CLAUDE_NEW, "{from}");
+            let err = format!("{:#}", Def::parse(&text).unwrap_err());
+            assert!(err.contains(says), "{to}: {err}");
+        }
     }
 
     #[test]

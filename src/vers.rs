@@ -17,6 +17,9 @@ pub struct Vers {
     pub form: Option<Form>,
 }
 
+/// The variables of a `[vers]` query: the version is what it finds.
+const VARS: [&str; 2] = ["$part", "$file"];
+
 impl Vers {
     /// The table follows its rules; the query is compiled, so a typo is seen when the
     /// definition is read, not on the next install.
@@ -28,7 +31,7 @@ impl Vers {
             );
         }
         if let Some(code) = &self.pick {
-            pick::check(code).context("check `[vers] pick`")?;
+            pick::check(code, &VARS).context("check `[vers] pick`")?;
         }
         Ok(())
     }
@@ -38,9 +41,10 @@ impl Vers {
     pub fn latest(&self, name: &str, part: &str, file: &str) -> Result<String> {
         let page = http::text(&self.site)?;
         let version = match &self.pick {
-            Some(code) => pick::run(code, &page, [part, file]).with_context(|| {
-                format!("`{name}`: reading {} (check `[vers] pick`)", self.site)
-            })?,
+            Some(code) => pick::run(code, &page, &[(VARS[0], part), (VARS[1], file)])
+                .with_context(|| {
+                    format!("`{name}`: reading {} (check `[vers] pick`)", self.site)
+                })?,
             None => page.trim().to_string(),
         };
         self.check_version(&version)

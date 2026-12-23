@@ -7,22 +7,21 @@ use jaq_core::load::{self, Arena, File, Loader};
 use jaq_core::{Compiler, Ctx, Vars, data, unwrap_valr};
 use jaq_json::{Val, read};
 
-/// The variables every query may use, in this order in `run`.
-pub const VARS: [&str; 2] = ["$part", "$file"];
-
-/// Check that `code` is a jq query that boy can run, without running it.
-pub fn check(code: &str) -> Result<()> {
-    compile(code, |_| Ok(()))
+/// Check that `code` is a jq query that boy can run with the variables `names` (such
+/// as `$part`), without running it.
+pub fn check(code: &str, names: &[&str]) -> Result<()> {
+    compile(code, names.iter().copied(), |_| Ok(()))
 }
 
-/// Run `code` on `page` with `vars` (values for `VARS`) and return its one value: a
-/// string as it is, a number as written, without spaces or line ends around it.
-pub fn run(code: &str, page: &str, vars: [&str; 2]) -> Result<String> {
+/// Run `code` on `page` with `vars` (name and value, such as `("$part", "darwin-x64")`)
+/// and return its one value: a string as it is, a number as written, without spaces or
+/// line ends around it.
+pub fn run(code: &str, page: &str, vars: &[(&str, &str)]) -> Result<String> {
     let mut found = None;
-    compile(code, |filter| {
+    compile(code, vars.iter().map(|(name, _)| *name), |filter| {
         let input =
             read::parse_single(page.as_bytes()).unwrap_or_else(|_| Val::from(page.to_string()));
-        let vars = Vars::new(vars.map(|v| Val::from(v.to_string())));
+        let vars = Vars::new(vars.iter().map(|(_, v)| Val::from(v.to_string())));
         let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, vars);
         let mut values = Vec::new();
         for value in filter.id.run((ctx, input)).map(unwrap_valr) {
@@ -43,7 +42,11 @@ pub fn run(code: &str, page: &str, vars: [&str; 2]) -> Result<String> {
 type Filter = jaq_core::compile::Filter<jaq_core::Native<data::JustLut<Val>>>;
 
 /// Parse and compile `code` with jq's standard library, then hand the filter to `then`.
-fn compile(code: &str, then: impl FnOnce(&Filter) -> Result<()>) -> Result<()> {
+fn compile<'a>(
+    code: &'a str,
+    names: impl IntoIterator<Item = &'a str>,
+    then: impl FnOnce(&Filter) -> Result<()>,
+) -> Result<()> {
     let defs = jaq_core::defs()
         .chain(jaq_std::defs())
         .chain(jaq_json::defs());
@@ -57,7 +60,7 @@ fn compile(code: &str, then: impl FnOnce(&Filter) -> Result<()>) -> Result<()> {
     };
     let filter = match Compiler::default()
         .with_funs(funs)
-        .with_global_vars(VARS)
+        .with_global_vars(names)
         .compile(modules)
     {
         Ok(filter) => filter,
@@ -116,7 +119,11 @@ mod tests {
     ]}"#;
 
     fn pick(code: &str, page: &str) -> Result<String> {
-        run(code, page, ["darwin-x64", "x-{version}.zip"])
+        run(
+            code,
+            page,
+            &[("$part", "darwin-x64"), ("$file", "x-{version}.zip")],
+        )
     }
 
     #[test]
@@ -174,6 +181,7 @@ mod tests {
 
     #[test]
     fn refuses_what_is_not_a_query() {
+        let check = |code| check(code, &["$part", "$file"]);
         assert!(check(".items[0].latestReleaseVersion").is_ok());
         assert!(check("$part, $file").is_ok());
         for (code, says) in [
@@ -186,5 +194,19 @@ mod tests {
             assert!(err.contains("is not a jq query"), "{code}: {err}");
             assert!(err.contains(says), "{code}: {err}");
         }
+    }
+
+    #[test]
+    fn knows_only_the_variables_it_is_given() {
+        assert!(check("$version", &["$version", "$part", "$file"]).is_ok());
+        assert_eq!(
+            run(
+                "$version + \"/\" + $part",
+                "{}",
+                &[("$version", "2.1"), ("$part", "x")]
+            )
+            .unwrap(),
+            "2.1/x"
+        );
     }
 }

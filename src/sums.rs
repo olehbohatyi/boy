@@ -1,21 +1,25 @@
 //! Checks against a release's checksum file. SHA-256: `hash  filename` lines, BSD
 //! `SHA256 (filename) = hash` lines, or a bare hash in a file made for one download.
-//! SHA-1 only from a `.sha1` file made for one download, as Maven publishes.
+//! SHA-1 only from a `.sha1` file made for one download, as Maven publishes. Or a
+//! SHA-256 that a jq query reads out of a JSON file (`sums = { site, pick }`).
 
 use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-use crate::defs;
+use crate::{defs, pick};
 
-/// The checksum file of a release (`sums` in a definition), one of three kinds. The
+/// The variables of a checksum query.
+pub const VARS: [&str; 3] = ["$version", "$part", "$file"];
+
+/// The checksum file of a release (`sums` in a definition), one of four kinds. The
 /// kind is read from the template once, when the definition is read.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(from = "String")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Sums {
     /// One list for the whole release, such as `SHA256SUMS`: SHA-256 hashes, each on
     /// a line with the file name.
@@ -26,6 +30,37 @@ pub enum Sums {
     /// A SHA-1 file made for one download, as Maven publishes: `{file}.sha1`, only
     /// the hash.
     Sha1(String),
+    /// A JSON file at the whole link `site` (with the placeholders of a link), and a
+    /// jq query that reads the SHA-256 of the current platform's file out of it.
+    Json(Json),
+}
+
+/// `sums = { site, pick }`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Json {
+    pub site: String,
+    pub pick: String,
+}
+
+impl<'de> Deserialize<'de> for Sums {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Either;
+        impl<'de> Visitor<'de> for Either {
+            type Value = Sums;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a checksum file name or a table `{ site, pick }`")
+            }
+            fn visit_str<E: de::Error>(self, name: &str) -> Result<Sums, E> {
+                Ok(Sums::from(name.to_string()))
+            }
+            // Read through the same map, so that an unknown key in the table is noted
+            // like any other.
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Sums, M::Error> {
+                Json::deserialize(de::value::MapAccessDeserializer::new(map)).map(Sums::Json)
+            }
+        }
+        deserializer.deserialize_any(Either)
+    }
 }
 
 impl From<String> for Sums {
@@ -41,10 +76,11 @@ impl From<String> for Sums {
 }
 
 impl Sums {
-    /// The template as written in the definition.
+    /// The template as written in the definition; for a JSON file its link.
     pub fn template(&self) -> &str {
         match self {
             Self::List(t) | Self::Sha256(t) | Self::Sha1(t) => t,
+            Self::Json(json) => &json.site,
         }
     }
 
@@ -60,6 +96,7 @@ impl Sums {
             Self::List(_) => find(text, file),
             Self::Sha256(_) => find(text, file).or_else(|| lone_hash(text, 64)),
             Self::Sha1(_) => lone_hash(text, 40),
+            Self::Json(_) => bail!("`sums` is a table: its query gives the hash"),
         };
         let expected = match (self, expected) {
             (_, Some(hash)) => hash,
@@ -73,6 +110,26 @@ impl Sums {
             _ => hash_file::<Sha256>(path)?,
         };
         if !actual.eq_ignore_ascii_case(expected) {
+            bail!("checksum mismatch for `{file}`: expected {expected}, got {actual}");
+        }
+        Ok(())
+    }
+}
+
+impl Json {
+    /// Check that `path` (downloaded as `file`) matches the hash the query finds in
+    /// `page`, the JSON file. `vars` are the values of `VARS`.
+    pub fn verify(&self, path: &Path, page: &str, file: &str, vars: [&str; 3]) -> Result<()> {
+        let vars: Vec<(&str, &str)> = VARS.into_iter().zip(vars).collect();
+        let expected = pick::run(&self.pick, page, &vars)
+            .with_context(|| format!("reading the checksum of `{file}` (check `sums`)"))?;
+        if !is_sha256(&expected) {
+            bail!(
+                "the checksum of `{file}` is `{expected}`, not a SHA-256 of 64 hex digits (check `sums`)"
+            );
+        }
+        let actual = hash_file::<Sha256>(path)?;
+        if !actual.eq_ignore_ascii_case(&expected) {
             bail!("checksum mismatch for `{file}`: expected {expected}, got {actual}");
         }
         Ok(())
@@ -243,6 +300,76 @@ mod tests {
         let f = file_with("hello\n");
         let sums = format!("{HELLO}  other.tar.gz\n");
         assert!(sha256().verify(f.path(), &sums, "rg.tar.gz").is_err());
+    }
+
+    fn json() -> Json {
+        Json {
+            site: "https://x/{version}/manifest.json".into(),
+            pick: ".platforms[$part].checksum".into(),
+        }
+    }
+
+    #[test]
+    fn checks_a_hash_read_out_of_json() {
+        let f = file_with("hello\n");
+        let page = format!(r#"{{"platforms": {{"darwin-x64": {{"checksum": "{HELLO}"}}}}}}"#);
+        let vars = ["2.1.352", "darwin-x64", "claude"];
+        json().verify(f.path(), &page, "claude", vars).unwrap();
+        let bad = file_with("tampered\n");
+        let err = json()
+            .verify(bad.path(), &page, "claude", vars)
+            .unwrap_err();
+        assert!(err.to_string().contains("mismatch"), "{err}");
+    }
+
+    #[test]
+    fn a_json_query_must_give_a_sha256() {
+        let f = file_with("hello\n");
+        for (page, says) in [
+            (r#"{"platforms": {}}"#, "check `sums`"),
+            (
+                r#"{"platforms": {"darwin-x64": {"checksum": "abc"}}}"#,
+                "not a SHA-256",
+            ),
+        ] {
+            let err = json()
+                .verify(f.path(), page, "claude", ["1", "darwin-x64", "claude"])
+                .unwrap_err();
+            assert!(format!("{err:#}").contains(says), "{page}: {err:#}");
+        }
+    }
+
+    #[test]
+    #[ignore = "network"]
+    fn reads_the_claude_code_checksum_out_of_its_manifest() {
+        let base = "https://downloads.claude.ai/claude-code-releases";
+        let version = crate::http::text(&format!("{base}/stable")).unwrap();
+        let version = version.trim();
+        let page = crate::http::text(&format!("{base}/{version}/manifest.json")).unwrap();
+        let vars = [
+            ("$version", version),
+            ("$part", "darwin-x64"),
+            ("$file", "claude"),
+        ];
+        let hash = pick::run(&json().pick, &page, &vars).unwrap();
+        assert!(is_sha256(&hash), "{hash}");
+    }
+
+    #[test]
+    fn reads_a_name_or_a_table() {
+        #[derive(Deserialize)]
+        struct Main {
+            sums: Sums,
+        }
+        let read = |text: &str| toml::from_str::<Main>(text).map(|m| m.sums);
+        assert_eq!(read("sums = \"SHA256SUMS\"").unwrap(), list());
+        assert_eq!(
+            read("sums = { site = \"https://x/{version}/manifest.json\", pick = '.platforms[$part].checksum' }")
+                .unwrap(),
+            Sums::Json(json())
+        );
+        assert!(read("sums = { site = \"https://x\" }").is_err());
+        assert!(read("sums = 1").is_err());
     }
 
     // sha1("hello\n")
