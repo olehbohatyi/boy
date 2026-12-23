@@ -1,0 +1,27 @@
+[main]
+name = "copilot-cli"
+info = "GitHub Copilot in the terminal, an agentic coding tool"
+repo = "github/copilot-cli"
+bins = ["copilot"]
+sums = "SHA256SUMS.txt"
+
+# boy updates it. Without this Copilot downloads newer versions of itself into
+# ~/Library/Caches/copilot and runs those instead of the one boy installed. It also stops
+# the plugin updates at the start of a session.
+[init]
+envs = { COPILOT_AUTO_UPDATE = "false" }
+
+# The cache and the logs. Settings, sessions and plugins stay in ~/.copilot, which other
+# Copilot tools can use too.
+[data]
+dirs = [
+  "~/Library/Caches/copilot",
+  "~/.copilot/logs",
+]
+
+# The Intel build needs macOS 13.5 or later.
+# The Intel builds 1.0.128 and 1.0.129 crash at start on macOS 13.7.8 (seen on 2026-12-23);
+# there `boy i copilot-cli@1.0.127` works.
+[plat]
+macos-amd64 = { file = "copilot-darwin-x64.tar.gz", path = "copilot" }
+macos-arm64 = { file = "copilot-darwin-arm64.tar.gz", path = "copilot" }
