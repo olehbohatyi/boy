@@ -695,7 +695,8 @@ pub mod tests {
                 .output()
                 .unwrap();
             assert!(signed.status.success(), "{signed:?}");
-            let mut child = Command::new(&exe).arg("60").spawn().unwrap();
+            // Longer than any wait for a stuck disk image tool.
+            let mut child = Command::new(&exe).arg("600").spawn().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(300));
             assert!(
                 child.try_wait().unwrap().is_none(),
