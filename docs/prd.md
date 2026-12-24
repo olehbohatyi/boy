@@ -344,6 +344,8 @@ Checksums are SHA-256 (for the one exception see below). The `sums` file may use
 - `<hash>  <file>`, as written by `sha256sum`;
 - `SHA256 (<file>) = <hash>`, the BSD style.
 
+The file is UTF-8, or UTF-16 with a byte order mark at the start, as PowerShell on Windows writes it.
+
 A release with one checksum file per download names it with `{file}`, for example `sums = "{file}.sha256"`. Only such a file may also hold the bare hash and nothing else.
 
 The exception: when `sums` contains `{file}` and ends in `.sha1`, the file holds the bare SHA-1 hash. Maven Central publishes no stronger one.

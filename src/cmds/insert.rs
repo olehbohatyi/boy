@@ -15,7 +15,7 @@ use crate::http;
 use crate::init;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
-use crate::sums::Sums;
+use crate::sums::{self, Sums};
 use crate::sync;
 use crate::undo::{Undo, link};
 
@@ -460,7 +460,10 @@ fn check_sums(
         .temp()
         .join(format!("{}-{version}.sums", def.main.name));
     let text = http::download(&source.url(def, tag, &sums_file)?, &sums_path).and_then(|()| {
-        std::fs::read_to_string(&sums_path).with_context(|| format!("cannot read `{sums_file}`"))
+        std::fs::read(&sums_path)
+            .map_err(Into::into)
+            .and_then(|bytes| sums::decode(&bytes))
+            .with_context(|| format!("cannot read `{sums_file}` (check `sums`)"))
     });
     // Also after a download that broke halfway.
     let _ = std::fs::remove_file(&sums_path);
