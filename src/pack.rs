@@ -3,7 +3,9 @@
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Component, Path};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -335,6 +337,16 @@ enum Tool {
 const DISKUTIL: &str = "/usr/sbin/diskutil";
 const HDIUTIL: &str = "/usr/bin/hdiutil";
 
+/// How long `hdiutil` may take to open an image: it reads the whole file to check it, so
+/// a big one on a slow disk needs its time.
+const OPEN: Duration = Duration::from_secs(180);
+/// How long anything else about an image may take. Also for `diskutil` to open one:
+/// `hdiutil` is tried after it.
+const REST: Duration = Duration::from_secs(60);
+
+/// `diskutil` got stuck in this run: it is not asked to open another image.
+static SKIP_DISKUTIL: AtomicBool = AtomicBool::new(false);
+
 impl Tool {
     /// `diskutil image` where this macOS has it, else `hdiutil`; asked once.
     fn find() -> Self {
@@ -375,7 +387,7 @@ impl Tool {
 /// Whether the image carries a license agreement. A file `hdiutil` cannot read has
 /// none; mounting it says what is wrong.
 fn has_license(dmg: &Path) -> bool {
-    run(Command::new(HDIUTIL).arg("imageinfo").arg(dmg))
+    run_within(REST, Command::new(HDIUTIL).arg("imageinfo").arg(dmg))
         .is_ok_and(|info| info.contains("Software License Agreement: true"))
 }
 
@@ -388,7 +400,35 @@ struct Image {
 }
 
 impl Image {
+    /// Mount `dmg` on `mount` with `tool`, or with `hdiutil` when `diskutil` is stuck.
     fn attach(dmg: &Path, mount: &Path, tool: Tool) -> Result<Self> {
+        if tool == Tool::Hdiutil || SKIP_DISKUTIL.load(Ordering::Relaxed) {
+            return Self::attach_with(dmg, mount, Tool::Hdiutil, OPEN);
+        }
+        let image = Self::attach_either(dmg, mount, REST);
+        let stuck = match &image {
+            Ok(image) => image.tool == Tool::Hdiutil,
+            Err(e) => e.is::<Stuck>(),
+        };
+        if stuck {
+            SKIP_DISKUTIL.store(true, Ordering::Relaxed);
+        }
+        image
+    }
+
+    /// `diskutil` gets `limit`, then `hdiutil` is tried: it goes another way in macOS and
+    /// opens images while `diskutil` hangs.
+    fn attach_either(dmg: &Path, mount: &Path, limit: Duration) -> Result<Self> {
+        match Self::attach_with(dmg, mount, Tool::Diskutil, limit) {
+            Err(e) if e.is::<Stuck>() => {
+                eprintln!("diskutil does not open the .dmg; trying hdiutil");
+                Self::attach_with(dmg, mount, Tool::Hdiutil, OPEN)
+            }
+            other => other,
+        }
+    }
+
+    fn attach_with(dmg: &Path, mount: &Path, tool: Tool, limit: Duration) -> Result<Self> {
         std::fs::create_dir_all(mount)
             .with_context(|| format!("cannot create {}", mount.display()))?;
         let mut command = match tool {
@@ -409,12 +449,17 @@ impl Image {
                 c
             }
         };
-        match run(command.arg(mount).arg(dmg)) {
+        match run_within(limit, command.arg(mount).arg(dmg)) {
             Ok(out) => Ok(Self {
                 mount: mount.to_path_buf(),
                 disk: whole_disk(&out),
                 tool,
             }),
+            Err(e) if e.is::<Stuck>() => {
+                detach_stray(dmg);
+                let _ = std::fs::remove_dir(mount);
+                Err(e).context("macOS does not open the .dmg; restart the Mac and run this again")
+            }
             Err(e) => {
                 let _ = std::fs::remove_dir(mount);
                 // `hdiutil` asks to accept a license agreement in plain text, gets no
@@ -432,20 +477,26 @@ impl Image {
                     Some(disk) => std::ffi::OsStr::new(disk),
                     None => self.mount.as_os_str(),
                 };
-                let eject = || run(Command::new(DISKUTIL).arg("eject").arg(disk));
+                let eject = || run_within(REST, Command::new(DISKUTIL).arg("eject").arg(disk));
                 eject().or_else(|_| {
-                    run(Command::new(DISKUTIL)
-                        .args(["unmountDisk", "force"])
-                        .arg(disk))?;
+                    run_within(
+                        REST,
+                        Command::new(DISKUTIL)
+                            .args(["unmountDisk", "force"])
+                            .arg(disk),
+                    )?;
                     eject()
                 })?;
             }
             Tool::Hdiutil => {
                 let detach = |force: &[&str]| {
-                    run(Command::new(HDIUTIL)
-                        .arg("detach")
-                        .arg(&self.mount)
-                        .args(force))
+                    run_within(
+                        REST,
+                        Command::new(HDIUTIL)
+                            .arg("detach")
+                            .arg(&self.mount)
+                            .args(force),
+                    )
                 };
                 detach(&[]).or_else(|_| detach(&["-force"]))?;
             }
@@ -472,6 +523,41 @@ fn whole_disk(out: &str) -> Option<String> {
     whole.then(|| first.to_string())
 }
 
+/// After an `attach` that was stopped, the image may be attached all the same, only not
+/// mounted: detach it.
+fn detach_stray(dmg: &Path) {
+    if let Some(disk) = attached(dmg) {
+        let _ = run_within(
+            REST,
+            Command::new(HDIUTIL).args(["detach", &disk, "-force"]),
+        );
+    }
+}
+
+/// The whole disk on which macOS has the image `dmg` attached, if it has.
+fn attached(dmg: &Path) -> Option<String> {
+    let info = run_within(REST, Command::new(HDIUTIL).arg("info")).ok()?;
+    disk_of(&info, dmg)
+}
+
+/// The whole disk of the image `dmg` in what `hdiutil info` printed: for each image a
+/// line `image-path : <file>`, then its disks.
+fn disk_of(info: &str, dmg: &Path) -> Option<String> {
+    // The same file may be named through a link, such as `/var` for `/private/var`.
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let dmg = real(dmg);
+    let mut ours = false;
+    for line in info.lines() {
+        if let Some(path) = line.strip_prefix("image-path") {
+            let path = path.trim_start().trim_start_matches(':').trim();
+            ours = real(Path::new(path)) == dmg;
+        } else if ours && let Some(disk) = whole_disk(line) {
+            return Some(disk);
+        }
+    }
+    None
+}
+
 /// Run a system tool quietly and return what it printed; on failure report its stderr.
 fn run(command: &mut Command) -> Result<String> {
     let tool = command.get_program().to_string_lossy().into_owned();
@@ -479,6 +565,11 @@ fn run(command: &mut Command) -> Result<String> {
         .stdin(Stdio::null())
         .output()
         .with_context(|| format!("cannot run {tool}"))?;
+    printed(&tool, &out)
+}
+
+/// What `tool` printed, or an error with its stderr when it failed.
+fn printed(tool: &str, out: &Output) -> Result<String> {
     if !out.status.success() {
         bail!(
             "{tool} failed: {}",
@@ -486,6 +577,70 @@ fn run(command: &mut Command) -> Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The error for a tool that was stopped because it did not end in time.
+#[derive(Debug)]
+struct Stuck {
+    tool: String,
+    limit: Duration,
+}
+
+impl std::fmt::Display for Stuck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} did not finish in {} s",
+            self.tool,
+            self.limit.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for Stuck {}
+
+/// `run` for the disk image tools, which wait without end when the macOS service behind
+/// them is stuck: after `limit` the tool is stopped and the error is `Stuck`.
+fn run_within(limit: Duration, command: &mut Command) -> Result<String> {
+    let tool = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot run {tool}"))?;
+    // Read while it runs: a tool that fills a pipe nobody reads would wait too.
+    let stdout = read_aside(child.stdout.take());
+    let stderr = read_aside(child.stderr.take());
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() >= limit {
+            // Not waited for: a tool stuck inside the system may not end even now.
+            let _ = child.kill();
+            return Err(Stuck { tool, limit }.into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    };
+    printed(&tool, &out)
+}
+
+/// Read all of `pipe` in a thread of its own.
+fn read_aside(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut all);
+        }
+        all
+    })
 }
 
 /// Decompress an xz stream into the file `out`.
@@ -826,6 +981,85 @@ pub mod tests {
         ] {
             assert_eq!(whole_disk(out), None, "{out:?}");
         }
+    }
+
+    #[test]
+    fn a_tool_that_does_not_end_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let late = dir.path().join("late");
+        let start = Instant::now();
+        let err = run_within(
+            Duration::from_millis(300),
+            Command::new("/bin/sh")
+                .args(["-c", "sleep 1; touch \"$0\""])
+                .arg(&late),
+        )
+        .unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(err.is::<Stuck>(), "{err:#}");
+        assert!(err.to_string().starts_with("/bin/sh did not finish in"));
+        // It was stopped, not only left alone.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!late.exists());
+    }
+
+    #[test]
+    fn a_tool_that_ends_in_time_gives_its_output_or_its_error() {
+        let sh = |script: &str| {
+            run_within(
+                Duration::from_secs(30),
+                Command::new("/bin/sh").args(["-c", script]),
+            )
+        };
+        // More than a pipe holds.
+        let long = sh("i=0; while [ $i -lt 20000 ]; do echo 0123456789; i=$((i+1)); done");
+        assert_eq!(long.unwrap().len(), 220_000);
+        let err = sh("echo odd >&2; exit 3").unwrap_err();
+        assert!(!err.is::<Stuck>());
+        assert_eq!(err.to_string(), "/bin/sh failed: odd");
+    }
+
+    #[test]
+    fn finds_the_disk_of_an_image_in_hdiutil_info() {
+        let info = "framework       : 628\n\
+            ================================================\n\
+            image-path      : /t/other.dmg\nimage-type      : read-only\n\
+            /dev/disk2\tGUID_partition_scheme\t\n/dev/disk2s1\tApple_HFS\t/m\n\
+            ================================================\n\
+            image-path      : /t/my app.part\n\
+            /dev/disk5\tGUID_partition_scheme\t\n/dev/disk5s1\tApple_HFS\t\n";
+        let disk = |dmg: &str| disk_of(info, Path::new(dmg));
+        assert_eq!(disk("/t/my app.part").as_deref(), Some("/dev/disk5"));
+        assert_eq!(disk("/t/other.dmg").as_deref(), Some("/dev/disk2"));
+        assert_eq!(disk("/t/none.dmg"), None);
+    }
+
+    #[test]
+    fn hdiutil_opens_the_image_when_diskutil_is_stuck() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = image(dir.path(), app);
+        let mount = dir.path().join("mount");
+        // No time at all: `diskutil` is stopped at once.
+        let image = Image::attach_either(&dmg, &mount, Duration::ZERO).unwrap();
+        assert_eq!(image.tool, Tool::Hdiutil);
+        assert!(mount.join("Test.app/Contents/MacOS/test").is_file());
+        drop(image);
+        assert_unmounted(&mount, &dmg);
+    }
+
+    #[test]
+    fn an_image_left_attached_is_found_and_detached() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = image(dir.path(), app);
+        assert_eq!(attached(&dmg), None);
+        // Left as after an `attach` that was stopped: nothing detaches it.
+        let image = Image::attach(&dmg, &dir.path().join("mount"), Tool::Hdiutil).unwrap();
+        std::mem::forget(image);
+        assert!(attached(&dmg).is_some());
+
+        detach_stray(&dmg);
+
+        assert_eq!(attached(&dmg), None);
     }
 
     #[test]
