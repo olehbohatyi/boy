@@ -136,6 +136,27 @@ impl Json {
     }
 }
 
+/// The text of a checksum file. A byte order mark at the start says how it is written:
+/// UTF-16, as PowerShell on Windows writes it, or UTF-8. Without one it is UTF-8.
+pub fn decode(bytes: &[u8]) -> Result<String> {
+    let units = |from: fn([u8; 2]) -> u16| -> Result<String> {
+        let (pairs, rest) = bytes[2..].as_chunks::<2>();
+        if !rest.is_empty() {
+            bail!("the UTF-16 text is cut off");
+        }
+        let units: Vec<u16> = pairs.iter().map(|pair| from(*pair)).collect();
+        String::from_utf16(&units).context("not valid UTF-16")
+    };
+    match bytes {
+        [0xff, 0xfe, ..] => units(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => units(u16::from_be_bytes),
+        _ => {
+            let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            String::from_utf8(text.to_vec()).context("not valid UTF-8")
+        }
+    }
+}
+
 /// The hash on the line naming `file`. Accepts `hash  name`, `hash *name`, `./name`
 /// and BSD `SHA256 (name) = hash`.
 fn find<'a>(sums: &'a str, file: &str) -> Option<&'a str> {
@@ -224,6 +245,34 @@ mod tests {
         assert_eq!(list.name("1.0.0", file), "tool_1.0.0_checksums.txt");
         assert_eq!(sha256().name("1.0.0", file), "rg-1.0.0.tar.gz.sha256");
         assert_eq!(sha1().name("1.0.0", file), "rg-1.0.0.tar.gz.sha1");
+    }
+
+    #[test]
+    fn reads_a_checksum_file_by_its_byte_order_mark() {
+        let text = format!("{HELLO} *é.tar.gz\r\n");
+        let utf16 = |mark: [u8; 2], bytes: fn(u16) -> [u8; 2]| {
+            let mut out = mark.to_vec();
+            out.extend(text.encode_utf16().flat_map(bytes));
+            out
+        };
+        let little = utf16([0xff, 0xfe], u16::to_le_bytes);
+        let big = utf16([0xfe, 0xff], u16::to_be_bytes);
+        let marked = [&b"\xef\xbb\xbf"[..], text.as_bytes()].concat();
+        for bytes in [&little, &big, &marked, &text.as_bytes().to_vec()] {
+            assert_eq!(decode(bytes).unwrap(), text);
+        }
+        list()
+            .verify(
+                file_with("hello\n").path(),
+                &decode(&little).unwrap(),
+                "é.tar.gz",
+            )
+            .unwrap();
+
+        assert_eq!(decode(b"").unwrap(), "");
+        assert!(decode(&little[..little.len() - 1]).is_err());
+        assert!(decode(&[0xff, 0xfe, 0x00, 0xd8]).is_err());
+        assert!(decode(b"\xff").is_err());
     }
 
     #[test]
