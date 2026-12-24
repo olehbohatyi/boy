@@ -11,7 +11,7 @@ use crate::home::Home;
 use crate::http;
 
 /// The boy repository as one archive, by direct link (no API).
-const ARCHIVE: &str = "https://github.com/olehbohatyi/boy/archive/refs/heads/main.tar.gz";
+pub const ARCHIVE: &str = "https://github.com/olehbohatyi/boy/archive/refs/heads/main.tar.gz";
 
 /// Replace `<home>/defs/` with the definitions from the boy repository.
 /// Returns how many definitions there are now.

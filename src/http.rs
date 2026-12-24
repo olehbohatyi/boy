@@ -3,6 +3,9 @@
 //! tried again after 1, 2, 4 and 8 seconds. A host that stays unreachable is not asked
 //! again in the same run, so one dead connection costs one wait, not one per program.
 
+#[cfg(test)]
+pub mod fake;
+
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
@@ -26,13 +29,14 @@ static DOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Every request, redirects included, must be `https`.
 pub fn agent(max_redirects: u32) -> Agent {
-    Agent::config_builder()
+    let config = Agent::config_builder()
         .user_agent(USER_AGENT)
         .https_only(true)
         .max_redirects(max_redirects)
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .build()
-        .into()
+        .timeout_connect(Some(Duration::from_secs(15)));
+    #[cfg(test)]
+    let config = config.middleware(fake::answer);
+    config.build().into()
 }
 
 /// The error for a host that cannot be reached; callers find it with `unreachable_host`.
@@ -119,7 +123,16 @@ fn is_down(host: &str) -> bool {
 
 /// Run one request, trying again when the failure may pass.
 pub fn send<T>(url: &str, call: impl FnMut() -> Result<T, Failure>) -> Result<T> {
-    attempt(url, &WAITS, std::thread::sleep, call)
+    attempt(url, &WAITS, pause, call)
+}
+
+fn pause(wait: Duration) {
+    // Nothing gets better by waiting for a fake web.
+    #[cfg(test)]
+    if fake::is_on() {
+        return;
+    }
+    std::thread::sleep(wait);
 }
 
 fn attempt<T>(
