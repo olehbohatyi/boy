@@ -278,6 +278,7 @@ fn stale_versions(home: &Home, lock: &Lock) -> Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::fake::{self, Reply, Web};
     use crate::lock::{Entry, Place};
 
     fn names(list: &[&str]) -> Vec<String> {
@@ -492,6 +493,97 @@ mod tests {
         let done = upgrade_all(&home, &lock, Some("zed"), &folder);
         assert_eq!(done.failed, ["zed"]);
         assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["zed"], zed);
+    }
+
+    /// A home with version 1.0 of each program, inserted from `web`.
+    fn home_with(web: &Web, names: &[&str]) -> (tempfile::TempDir, Home) {
+        let (dir, home) = home();
+        web.registry(names);
+        for name in names {
+            web.release(name, "1.0");
+            insert::insert(&home, name, None).unwrap();
+        }
+        (dir, home)
+    }
+
+    fn version(home: &Home, name: &str) -> String {
+        Lock::load(&home.lock()).unwrap().pkgs[name].version.clone()
+    }
+
+    /// What the command `name` holds: `<name> <version>`.
+    fn command(home: &Home, name: &str) -> String {
+        std::fs::read_to_string(home.bins().join(name)).unwrap()
+    }
+
+    #[test]
+    fn one_program_that_fails_does_not_stop_the_others() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["one", "two", "three"]);
+        for name in ["one", "two", "three"] {
+            web.release(name, "2.0");
+        }
+        web.on(
+            &fake::file_url("two", "2.0"),
+            Reply::Data(b"other".to_vec()),
+        );
+
+        let err = update_with(&home, None, &mut "n\n".as_bytes()).unwrap_err();
+
+        assert_eq!(err.to_string(), "could not update two");
+        for (name, at) in [("one", "2.0"), ("two", "1.0"), ("three", "2.0")] {
+            assert_eq!(version(&home, name), at);
+            assert_eq!(command(&home, name), format!("{name} {at}"));
+        }
+        assert!(!home.pkgs().join("two").join("2.0").exists());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_host_that_is_gone_leaves_its_program_and_is_said() {
+        let web = Web::new();
+        let (dir, home) = home_with(&web, &["away"]);
+        web.release("away", "2.0");
+        web.on(&fake::file_url("away", "2.0"), Reply::Gone);
+        let before = fake::contents(dir.path());
+
+        let err = update_with(&home, None, &mut "".as_bytes()).unwrap_err();
+
+        assert!(err.to_string().starts_with("could not check away"), "{err}");
+        assert_eq!(fake::contents(dir.path()), before);
+    }
+
+    #[test]
+    fn without_the_registry_the_local_copy_is_used() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["tool"]);
+        web.release("tool", "2.0");
+        web.on(sync::ARCHIVE, Reply::Status(404));
+
+        update_with(&home, None, &mut "n\n".as_bytes()).unwrap();
+
+        assert_eq!(command(&home, "tool"), "tool 2.0");
+        assert!(home.defs().join("tool.toml").exists());
+    }
+
+    #[test]
+    fn a_kept_version_stays_until_it_is_named_and_the_old_one_until_yes() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["tool"]);
+        insert::insert(&home, "tool", Some("1.0")).unwrap();
+        web.release("tool", "2.0");
+        let old = home.pkgs().join("tool").join("1.0");
+
+        update_with(&home, None, &mut "".as_bytes()).unwrap();
+        assert_eq!(version(&home, "tool"), "1.0");
+
+        update_with(&home, Some("tool"), &mut "n\n".as_bytes()).unwrap();
+        let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
+        assert_eq!((entry.version.as_str(), entry.keep), ("2.0", false));
+        assert!(old.exists());
+
+        update_with(&home, None, &mut "y\n".as_bytes()).unwrap();
+        assert!(!old.exists());
+        assert_eq!(command(&home, "tool"), "tool 2.0");
     }
 
     /// Hits the network; run with `cargo test -- --ignored`.

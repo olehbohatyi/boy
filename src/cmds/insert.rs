@@ -483,6 +483,7 @@ fn make_executable(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::fake::{self, Reply, Web};
 
     /// A definition with the `[init]` table `init`, for `home_inside`.
     fn with_init(init: &str) -> Def {
@@ -722,6 +723,121 @@ mod tests {
             "delta-0.22.0-aarch64-apple-darwin/delta"
         );
         assert_eq!(def.tag_pattern().tag("0.22.0"), "0.22.0");
+    }
+
+    /// A home with the definition of `name`.
+    fn home_with(name: &str) -> (tempfile::TempDir, Home) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        let def = home.defs().join(format!("{name}.toml"));
+        std::fs::write(def, fake::definition(name)).unwrap();
+        (dir, home)
+    }
+
+    #[test]
+    fn inserts_the_latest_release_and_switches_to_a_given_one() {
+        let (_d, home) = home_with("tool");
+        let web = Web::new();
+        web.release("tool", "1.0");
+        web.release("tool", "1.1");
+
+        insert(&home, "tool", None).unwrap();
+
+        let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
+        assert_eq!((entry.version.as_str(), entry.keep), ("1.1", false));
+        let command = home.bins().join("tool");
+        assert_eq!(std::fs::read_to_string(&command).unwrap(), "tool 1.1");
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+
+        insert(&home, "tool", Some("1.0")).unwrap();
+
+        let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
+        assert_eq!((entry.version.as_str(), entry.keep), ("1.0", true));
+        assert_eq!(std::fs::read_to_string(&command).unwrap(), "tool 1.0");
+        assert!(!home.pkgs().join("tool").join("1.1").exists());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_clean_home_gets_the_registry_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        let web = Web::new();
+        web.registry(&["tool", "other"]);
+        web.release("tool", "1.0");
+
+        insert(&home, "tool", None).unwrap();
+
+        assert!(home.defs().join("other.toml").exists());
+        assert!(home.bins().join("tool").exists());
+        // The definition is there now: the registry is not asked again.
+        insert(&home, "tool", Some("1.0")).unwrap();
+        assert_eq!(web.asked(sync::ARCHIVE), 1);
+    }
+
+    /// Each way a release can be bad: a first insert leaves nothing behind, and a switch
+    /// leaves the installed version as it was.
+    #[test]
+    fn a_failed_insert_changes_nothing() {
+        let hash = "0".repeat(64);
+        // A program of its own for each, because a broken host counts as down later.
+        let cases = [
+            ("wrongsum", "checksum mismatch", 1),
+            ("nosum", "is not in the checksum file", 1),
+            ("nofile", "not found: https://nofile.invalid", 1),
+            ("busy", "busy.invalid answered 503", 5),
+            ("cut", "cannot reach cut.invalid", 5),
+            ("nocommand", "`nocommand` is not in", 1),
+            ("notgzip", "", 1),
+        ];
+        for (name, says, tries) in cases {
+            let (dir, home) = home_with(name);
+            let web = Web::new();
+            web.release(name, "1.0");
+            web.release(name, "2.0");
+            let file = fake::file_url(name, "2.0");
+            let sums = fake::sums_url(name, "2.0");
+            match name {
+                "wrongsum" => {
+                    let line = format!("{hash}  {name}-2.0.tar.gz\n");
+                    web.on(&sums, Reply::Data(line.into_bytes()));
+                }
+                "nosum" => web.on(&sums, Reply::Data(format!("{hash}  x\n").into_bytes())),
+                "nofile" => web.on(&file, Reply::Status(404)),
+                "busy" => web.on(&file, Reply::Status(503)),
+                "cut" => web.on(&file, Reply::Cut(b"half".to_vec())),
+                "nocommand" => web.file(name, "2.0", fake::tar_gz(&[("README", "x")])),
+                _ => web.file(name, "2.0", b"<html>".to_vec()),
+            }
+
+            // `1.0` first, while the host still counts as up.
+            insert(&home, name, Some("1.0")).unwrap();
+            let before = fake::contents(dir.path());
+            let err = insert(&home, name, Some("2.0")).unwrap_err();
+            assert!(format!("{err:#}").contains(says), "{name}: {err:#}");
+            assert_eq!(web.asked(&file), tries, "{name}");
+            assert_eq!(fake::contents(dir.path()), before, "{name}, a switch");
+
+            let (dir, home) = home_with(name);
+            let before = fake::contents(dir.path());
+            insert(&home, name, None).unwrap_err();
+            assert_eq!(fake::contents(dir.path()), before, "{name}, a first insert");
+        }
+    }
+
+    #[test]
+    fn a_version_that_was_not_released_is_explained() {
+        let (dir, home) = home_with("tool");
+        let web = Web::new();
+        let tag = "https://github.com/fake/tool/releases/tag/9.9";
+        web.on(tag, Reply::Status(404));
+        let before = fake::contents(dir.path());
+
+        let err = insert(&home, "tool", Some("9.9")).unwrap_err().to_string();
+
+        assert!(err.contains("no release 9.9"), "{err}");
+        assert_eq!(fake::contents(dir.path()), before);
     }
 
     /// The fallback in `install`: a home without `defs/` fetches the registry first.
