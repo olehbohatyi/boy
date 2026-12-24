@@ -29,6 +29,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/http.rs`: shared HTTP.
 - `src/sums.rs`: checks against a release's checksum file (SHA-256; SHA-1 for per-file `.sha1`), or a SHA-256 that a jq query reads out of a JSON file (`sums = { site, pick }`).
 - `src/pack.rs`: unpacking `.tar.gz`, `.tar.xz` and `.zip`, and copying an app out of a `.dmg` or a `.zip` (unpacked with `ditto -x -k`, which keeps the signature).
+  - `src/pack/image.rs`: mounting a `.dmg` with `diskutil` or `hdiutil`, their time limits, and closing it again.
 - `src/sync.rs`: the local registry copy, refreshed from this repository's archive by direct link.
 - `src/undo.rs`: the undo guard: each step records how to take it back, and an early return takes them all back.
 - `src/cmds.rs`, `src/cmds/`: the commands `insert`, `listed`, `remove`, `search`, `update`.
@@ -46,7 +47,7 @@ cargo test -- --ignored   # tests that hit the network
 - **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved (only a command inside an app is absolute).
 - **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `main`, `name`, `info`, `repo`, `tags`, `sums`, `site`, `vers`, `pick`, `form`, `plat`, `file`, `path`, `part`). Unknown keys in a definition: boy warns and leaves them out; a registry test fails on any, so `defs/` has none.
 - **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing. Without `[vers]` the version is a GitHub tag; `site` is the whole download link (`{version}`, `{part}`, `{file}`, the parts of `form`) when the files are not in the GitHub release, and required with `[vers]`.
-- **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, six in `src/from/`, `src/cmds/` and `src/cmds/insert/`.
+- **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, five in `src/pack/`, six in `src/from/`, `src/cmds/` and `src/cmds/insert/`.
 - Unit tests live next to the code (`#[cfg(test)]`); tests that need the network are `#[ignore]`. A bug fix comes with a test.
 - Error messages are lowercase, start without `error:` (main adds `boy:`), and say what to check.
 
