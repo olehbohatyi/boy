@@ -1,0 +1,25 @@
+[main]
+name = "powershell"
+info = "Shell and scripting language by Microsoft (pwsh)"
+bins = ["pwsh"]
+site = "https://github.com/PowerShell/PowerShell/releases/download/v{version}/{file}"
+sums = "hashes.sha256"
+
+# The LTS line, from Microsoft's own page. The latest release on GitHub, 7.7, needs
+# macOS 14 or later: on macOS 13 it starts, but HTTPS and hashes fail.
+[vers]
+site = "https://aka.ms/pwsh-buildinfo-lts"
+pick = '.ReleaseTag | ltrimstr("v")'
+
+# What pwsh leaves under the home: the profile, history and the user's modules, cache.
+[data]
+dirs = [
+  "~/.config/powershell",
+  "~/.local/share/powershell",
+  "~/.cache/powershell",
+]
+
+# pwsh finds its libraries next to its real path. 7.6 needs macOS 12 or later.
+[plat]
+macos-amd64 = { file = "powershell-{version}-osx-x64.tar.gz", path = "pwsh" }
+macos-arm64 = { file = "powershell-{version}-osx-arm64.tar.gz", path = "pwsh" }
