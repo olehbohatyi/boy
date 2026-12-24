@@ -1,0 +1,12 @@
+[main]
+name = "moy"
+info = "Dotfiles manager that links configs into your home"
+repo = "olehbohatyi/moy"
+bins = ["moy"]
+sums = "SHA256SUMS"
+
+# No [data]: its one trace, `~/.config/moy`, is a link that says where the dotfiles folder
+# is, and with it moy still works after a reinstall.
+# Releases have no file for Apple Silicon.
+[plat]
+macos-amd64 = { file = "moy-{version}-x86_64-apple-darwin.tar.gz", path = "moy" }
