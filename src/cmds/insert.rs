@@ -459,10 +459,12 @@ fn check_sums(
     let sums_path = home
         .temp()
         .join(format!("{}-{version}.sums", def.main.name));
-    http::download(&source.url(def, tag, &sums_file)?, &sums_path)?;
-    let text = std::fs::read_to_string(&sums_path);
+    let text = http::download(&source.url(def, tag, &sums_file)?, &sums_path).and_then(|()| {
+        std::fs::read_to_string(&sums_path).with_context(|| format!("cannot read `{sums_file}`"))
+    });
+    // Also after a download that broke halfway.
     let _ = std::fs::remove_file(&sums_path);
-    let text = text.with_context(|| format!("cannot read `{sums_file}`"))?;
+    let text = text?;
     sums.verify(part, &text, file)
 }
 
@@ -788,6 +790,7 @@ mod tests {
             ("nofile", "not found: https://nofile.invalid", 1),
             ("busy", "busy.invalid answered 503", 5),
             ("cut", "cannot reach cut.invalid", 5),
+            ("cutsum", "cannot reach cutsum.invalid", 1),
             ("nocommand", "`nocommand` is not in", 1),
             ("notgzip", "", 1),
         ];
@@ -807,6 +810,7 @@ mod tests {
                 "nofile" => web.on(&file, Reply::Status(404)),
                 "busy" => web.on(&file, Reply::Status(503)),
                 "cut" => web.on(&file, Reply::Cut(b"half".to_vec())),
+                "cutsum" => web.on(&sums, Reply::Cut(b"half".to_vec())),
                 "nocommand" => web.file(name, "2.0", fake::tar_gz(&[("README", "x")])),
                 _ => web.file(name, "2.0", b"<html>".to_vec()),
             }
