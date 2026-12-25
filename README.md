@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/olehbohatyi/boy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/olehbohatyi/boy/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/olehbohatyi/boy)](https://github.com/olehbohatyi/boy/releases/latest)
-[![rust](https://img.shields.io/badge/rust-1.100.0-orange?logo=rust)](rust-toolchain.toml)
+[![rust](https://img.shields.io/badge/rust-1.101.0-orange?logo=rust)](rust-toolchain.toml)
 [![platform](https://img.shields.io/badge/platform-macOS%20Intel-lightgrey?logo=apple)](#install)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
