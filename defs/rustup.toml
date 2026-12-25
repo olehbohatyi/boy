@@ -1,0 +1,35 @@
+[main]
+name = "rustup"
+info = "Rust toolchain installer"
+# One program under many names: it looks at the name it was started with.
+bins = [
+  { rustup = "rustup-init" },
+  { cargo = "rustup-init" },
+  { rustc = "rustup-init" },
+  { rustdoc = "rustup-init" },
+  { rustfmt = "rustup-init" },
+  { cargo-fmt = "rustup-init" },
+  { cargo-clippy = "rustup-init" },
+  { clippy-driver = "rustup-init" },
+  { cargo-miri = "rustup-init" },
+  { rust-analyzer = "rustup-init" },
+  { rust-lldb = "rustup-init" },
+]
+site = "https://static.rust-lang.org/rustup/archive/{version}/{part}/{file}"
+sums = "{file}.sha256"
+
+[vers]
+text = "https://static.rust-lang.org/rustup/release-stable.toml"
+pick = 'capture("(?m)^version = .(?<v>[0-9.]+)").v'
+
+[init]
+note = "boy updates rustup: run `rustup set auto-self-update disable` once, then `rustup default stable` for Rust itself"
+
+# Only the toolchains. ~/.cargo also holds programs from `cargo install` and the login to
+# crates.io, so boy leaves it.
+[data]
+dirs = ["~/.rustup"]
+
+[plat]
+macos-amd64 = { part = "x86_64-apple-darwin", file = "rustup-init", path = "rustup-init" }
+macos-arm64 = { part = "aarch64-apple-darwin", file = "rustup-init", path = "rustup-init" }
