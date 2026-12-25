@@ -9,7 +9,7 @@ site = "https://releases.warp.dev/stable/v{base}.stable_{n}/Warp.dmg"
 
 # The site says `v0.2026.12.16.08.18.stable_00`, the app `0.2026.12.16.08.18.00`.
 [vers]
-site = "https://releases.warp.dev/channel_versions.json"
+json = "https://releases.warp.dev/channel_versions.json"
 pick = '.stable.version | capture("^v(?<a>.*)\\.stable_(?<b>.*)$") | "\(.a).\(.b)"'
 form = "{base}.{n}"
 

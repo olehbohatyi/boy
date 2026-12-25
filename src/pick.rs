@@ -1,8 +1,7 @@
-//! jq queries in definitions (`pick` in `[vers]`, PRD section 6.2), run by jaq. A query
-//! sees a JSON page as JSON and any other page as one string, as `jq -Rs` does; the
-//! values boy knows are jq variables such as `$part`.
+//! jq queries in definitions (`pick`, PRD section 6.2), run by jaq. The values boy knows
+//! are jq variables such as `$part`.
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use jaq_core::load::{self, Arena, File, Loader};
 use jaq_core::{Compiler, Ctx, Vars, data, unwrap_valr};
 use jaq_json::{Val, read};
@@ -13,14 +12,31 @@ pub fn check(code: &str, names: &[&str]) -> Result<()> {
     compile(code, names.iter().copied(), |_| Ok(()))
 }
 
-/// Run `code` on `page` with `vars` (name and value, such as `("$part", "darwin-x64")`)
+/// What a query runs on.
+#[derive(Clone, Copy)]
+pub enum Input<'a> {
+    Json(&'a str),
+    /// One string, as `jq -Rs` gives it.
+    Text(&'a str),
+}
+
+impl Input<'_> {
+    fn value(self) -> Result<Val> {
+        match self {
+            Self::Json(page) => read::parse_single(page.as_bytes())
+                .map_err(|e| anyhow!("the page is not JSON: {e} (for plain text use `text`)")),
+            Self::Text(page) => Ok(Val::from(page.to_string())),
+        }
+    }
+}
+
+/// Run `code` on `input` with `vars` (name and value, such as `("$part", "darwin-x64")`)
 /// and return its one value: a string as it is, a number as written, without spaces or
 /// line ends around it.
-pub fn run(code: &str, page: &str, vars: &[(&str, &str)]) -> Result<String> {
+pub fn run(code: &str, input: Input, vars: &[(&str, &str)]) -> Result<String> {
+    let input = input.value()?;
     let mut found = None;
     compile(code, vars.iter().map(|(name, _)| *name), |filter| {
-        let input =
-            read::parse_single(page.as_bytes()).unwrap_or_else(|_| Val::from(page.to_string()));
         let vars = Vars::new(vars.iter().map(|(_, v)| Val::from(v.to_string())));
         let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, vars);
         let mut values = Vec::new();
@@ -119,9 +135,13 @@ mod tests {
     ]}"#;
 
     fn pick(code: &str, page: &str) -> Result<String> {
+        on(code, Input::Json(page))
+    }
+
+    fn on(code: &str, input: Input) -> Result<String> {
         run(
             code,
-            page,
+            input,
             &[("$part", "darwin-x64"), ("$file", "x-{version}.zip")],
         )
     }
@@ -141,12 +161,12 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_page_that_is_not_json_as_one_string() {
-        assert_eq!(pick(".", "2.1.352\n").unwrap(), "2.1.352");
+    fn reads_a_text_page_as_one_string() {
+        assert_eq!(on(".", Input::Text("2.1.352\n")).unwrap(), "2.1.352");
         let sums = "aa  cpython-3.15.3+20261215-x.tar.gz\nbb  cpython-3.14.11+20261215-x.tar.gz\n";
         let code =
             r#"split("\n")[0] | split(" ") | last | ltrimstr("cpython-") | rtrimstr("-x.tar.gz")"#;
-        assert_eq!(pick(code, sums).unwrap(), "3.15.3+20261215");
+        assert_eq!(on(code, Input::Text(sums)).unwrap(), "3.15.3+20261215");
     }
 
     #[test]
@@ -202,7 +222,7 @@ mod tests {
         assert_eq!(
             run(
                 "$version + \"/\" + $part",
-                "{}",
+                Input::Json("{}"),
                 &[("$version", "2.1"), ("$part", "x")]
             )
             .unwrap(),

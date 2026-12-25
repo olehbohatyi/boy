@@ -8,7 +8,7 @@ site = "https://download.sublimetext.com/{file}"
 plst = "CFBundleVersion"
 
 [vers]
-site = "https://www.sublimetext.com/updates/4/stable_update_check"
+json = "https://www.sublimetext.com/updates/4/stable_update_check"
 pick = ".latest_version"
 
 # What Sublime Text leaves under the home: settings, packages and license, caches,

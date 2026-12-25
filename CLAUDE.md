@@ -24,11 +24,12 @@ cargo test -- --ignored   # tests that hit the network
 - `src/init.rs`: writing `<home>/init.sh` from the `[init]` tables of the installed programs (PRD §6.4).
 - `src/from.rs`: where the version comes from: a GitHub tag or `[vers]`.
   - `src/from/github.rs`: public release links only.
-- `src/vers.rs`: the `[vers]` table (PRD §6.2, Version from a site): a page, a jq query and `form`, the named parts of a version for the links.
+- `src/page.rs`: a page and a jq query for one value in it (`json` or `text`, and `pick`), used by `[vers]` and `sums`.
+- `src/vers.rs`: the `[vers]` table (PRD §6.2, Version from a site): a page and `form`, the named parts of a version for the links.
 - `src/pick.rs`: jq queries, run by jaq (`jaq-core`, `jaq-std`, `jaq-json`).
 - `src/http.rs`: shared HTTP.
   - `src/http/fake.rs`: a fake web for tests (compiled only into them): prepared answers, so whole commands run without the network.
-- `src/sums.rs`: checks against a release's checksum file (SHA-256; SHA-1 for per-file `.sha1`), or a SHA-256 that a jq query reads out of a JSON file (`sums = { site, pick }`).
+- `src/sums.rs`: checks against a release's checksum file (SHA-256; SHA-1 for per-file `.sha1`), or a SHA-256 that a jq query reads out of a page (`sums = { json, pick }`).
 - `src/pack.rs`: unpacking `.tar.gz`, `.tar.xz` and `.zip`, and copying an app out of a `.dmg` or a `.zip` (unpacked with `ditto -x -k`, which keeps the signature).
   - `src/pack/image.rs`: mounting a `.dmg` with `diskutil` or `hdiutil`, their time limits, and closing it again.
 - `src/sync.rs`: the local registry copy, refreshed from this repository's archive by direct link.
@@ -36,6 +37,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/cmds.rs`, `src/cmds/`: the commands `insert`, `listed`, `remove`, `search`, `update`.
   - `src/cmds/insert/bundle.rs`: the app side of `insert`: placing, recording and taking over an app.
 - `defs/`: the registry, one TOML file per program.
+- `docs/example.toml`: every key of a definition on a made-up program; a test reads it, so a new key goes there too.
 - `install.sh`: the first install (POSIX sh), served raw from `main`; it is the only place that may touch a shell startup file, and only after the user says yes.
 
 ## Rules
@@ -44,9 +46,9 @@ cargo test -- --ignored   # tests that hit the network
 - **Nothing outside the boy home.** Archive entries, `path` values and symlinked commands must stay inside the package folder; boy never edits shell files or anything else on the system. The one exception is `kind = "app"`: the `.app` goes to `/Applications`, boy deletes only an app it recorded in `lock.toml`, and never replaces one it neither put there nor took over (a hand-installed app, same bundle id and Team ID as the release, after the user says yes; never one from Homebrew or the App Store).
 - **boy answers for the whole program, traces included.** A program writes settings, caches and logs of its own under the user's home. The definition lists them in `[data]` (PRD §6.6) and `boy r` asks `remove these too? [y/N]` (default no, never without a terminal); with yes they go to `~/.Trash`, not deleted for good. That is the second exception to the rule above: only listed paths, only `~/...` with at least two components, no `..`, variables or `*`, symlinks never followed, and never without that yes.
 - **Never leave half state.** Download into `temp/`, stage the release there, then move it into `pkgs/` in one rename; on any error `temp/`, `pkgs/`, `bins/` and `lock.toml` are left as they were.
-- **One installer, no code per program:** a definition (tables `[main]`, `[init]`, `[data]`, `[vers]`, `[plat]`, read into one `Def` of the same shape) says everything about a program. `bins` lists the commands: a name (found next to `path`) or a pair `{ name = "path inside the package" }`. A version that is not a GitHub tag comes from `[vers]` (`site`, `pick` in jq, `form`), never from code for one program.
+- **One installer, no code per program:** a definition (tables `[main]`, `[init]`, `[data]`, `[vers]`, `[plat]`, read into one `Def` of the same shape) says everything about a program. `bins` lists the commands: a name (found next to `path`) or a pair `{ name = "path inside the package" }`. A version that is not a GitHub tag comes from `[vers]` (`json` or `text`, `pick` in jq, `form`), never from code for one program.
 - **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved (only a command inside an app is absolute).
-- **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `main`, `name`, `info`, `repo`, `tags`, `sums`, `site`, `vers`, `pick`, `form`, `plat`, `file`, `path`, `part`). Unknown keys in a definition: boy warns and leaves them out; a registry test fails on any, so `defs/` has none.
+- **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `main`, `name`, `info`, `repo`, `tags`, `sums`, `site`, `vers`, `json`, `text`, `pick`, `form`, `plat`, `file`, `path`, `part`). Unknown keys in a definition: boy warns and leaves them out; a registry test fails on any, so `defs/` has none.
 - **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing. Without `[vers]` the version is a GitHub tag; `site` is the whole download link (`{version}`, `{part}`, `{file}`, the parts of `form`) when the files are not in the GitHub release, and required with `[vers]`.
 - **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/` and `src/http/`, five in `src/pack/`, six in `src/from/`, `src/cmds/` and `src/cmds/insert/`.
 - Unit tests live next to the code (`#[cfg(test)]`); tests that need the network are `#[ignore]`. A bug fix comes with a test.

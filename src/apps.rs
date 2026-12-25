@@ -765,7 +765,10 @@ pub mod tests {
         ];
         for (page, pick, link, form, app, plst) in cases {
             let dir = tempfile::tempdir().unwrap();
-            let version = crate::pick::run(pick, &crate::http::text(page).unwrap(), &[]).unwrap();
+            let version = crate::page::Page::new(Some(page.into()), None, Some(pick.into()))
+                .unwrap()
+                .read(page, &[])
+                .unwrap();
             let url = if link.is_empty() {
                 // Warp's link holds the site's own spelling of the version.
                 let (base, n) = version.rsplit_once('.').unwrap();

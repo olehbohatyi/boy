@@ -5,16 +5,36 @@
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::{defs, http, pick};
+use crate::defs;
+use crate::page::Page;
 
 #[derive(Debug, Deserialize)]
+#[serde(try_from = "Keys")]
 pub struct Vers {
-    /// The page to read, `https://` and plain text.
-    pub site: String,
-    /// A jq query that gives the version; without it the version is the whole page.
-    pub pick: Option<String>,
+    /// The page to read; without `pick` the version is the whole page.
+    pub page: Page,
     /// The parts of the version, with names, such as `{python}+{build}`.
     pub form: Option<Form>,
+}
+
+/// The keys as they are written in a definition.
+#[derive(Deserialize)]
+struct Keys {
+    json: Option<String>,
+    text: Option<String>,
+    pick: Option<String>,
+    form: Option<Form>,
+}
+
+impl TryFrom<Keys> for Vers {
+    type Error = anyhow::Error;
+
+    fn try_from(keys: Keys) -> Result<Self> {
+        Ok(Self {
+            page: Page::new(keys.json, keys.text, keys.pick)?,
+            form: keys.form,
+        })
+    }
 }
 
 /// The variables of a `[vers]` query: the version is what it finds.
@@ -24,31 +44,25 @@ impl Vers {
     /// The table follows its rules; the query is compiled, so a typo is seen when the
     /// definition is read, not on the next install.
     pub fn check(&self) -> Result<()> {
-        let site = &self.site;
-        if !site.starts_with("https://") || site.contains(['{', '}']) {
+        let link = self.page.link();
+        if !link.starts_with("https://") || link.contains(['{', '}']) {
             bail!(
-                "`site` of `[vers]` must be a plain `https://` link, not `{site}` (check `[vers] site`)"
+                "the page of `[vers]` must be a plain `https://` link, not `{link}` (check `[vers]`)"
             );
         }
-        if let Some(code) = &self.pick {
-            pick::check(code, &VARS).context("check `[vers] pick`")?;
-        }
-        Ok(())
+        self.page.check_pick(&VARS).context("check `[vers] pick`")
     }
 
     /// The latest version: the query run on the page. `part` and `file` are those of the
     /// current platform, for the query's `$part` and `$file`.
     pub fn latest(&self, name: &str, part: &str, file: &str) -> Result<String> {
-        let page = http::text(&self.site)?;
-        let version = match &self.pick {
-            Some(code) => pick::run(code, &page, &[(VARS[0], part), (VARS[1], file)])
-                .with_context(|| {
-                    format!("`{name}`: reading {} (check `[vers] pick`)", self.site)
-                })?,
-            None => page.trim().to_string(),
-        };
+        let link = self.page.link();
+        let version = self
+            .page
+            .read(link, &[(VARS[0], part), (VARS[1], file)])
+            .with_context(|| format!("no version of `{name}` (check `[vers]`)"))?;
         self.check_version(&version)
-            .with_context(|| format!("`{name}`: {} gave the version `{version}`", self.site))?;
+            .with_context(|| format!("`{name}`: {link} gave the version `{version}`"))?;
         Ok(version)
     }
 
@@ -238,37 +252,28 @@ mod tests {
 
     #[test]
     fn checks_its_table() {
-        let vers = |site: &str, pick: Option<&str>| Vers {
-            site: site.into(),
-            pick: pick.map(Into::into),
-            form: None,
-        };
-        assert!(
-            vers("https://example.org/v.json", Some(".v"))
-                .check()
-                .is_ok()
-        );
-        assert!(vers("https://example.org/stable", None).check().is_ok());
+        let vers = |text: &str| toml::from_str::<Vers>(text).unwrap().check();
+        assert!(vers("json = \"https://example.org/v.json\"\npick = \".v\"").is_ok());
+        assert!(vers("text = \"https://example.org/stable\"").is_ok());
         for bad in [
             "http://example.org/v",
             "https://example.org/{version}",
             "example.org",
         ] {
-            let err = vers(bad, None).check().unwrap_err().to_string();
-            assert!(err.contains("check `[vers] site`"), "{bad}: {err}");
+            let err = vers(&format!("text = \"{bad}\"")).unwrap_err().to_string();
+            assert!(err.contains("check `[vers]`"), "{bad}: {err}");
         }
-        let err = format!(
-            "{:#}",
-            vers("https://e.org/v", Some(".v[")).check().unwrap_err()
-        );
-        assert!(err.contains("check `[vers] pick`"), "{err}");
+        for key in ["json", "text"] {
+            let bad = format!("{key} = \"https://e.org/v\"\npick = \".v[\"");
+            let err = format!("{:#}", vers(&bad).unwrap_err());
+            assert!(err.contains("check `[vers] pick`"), "{err}");
+        }
     }
 
     #[test]
     fn a_version_must_fit_the_form() {
         let vers = Vers {
-            site: "https://example.org/v".into(),
-            pick: None,
+            page: Page::new(None, Some("https://example.org/v".into()), None).unwrap(),
             form: Some(form("{python}+{build}").unwrap()),
         };
         assert!(vers.check_version("3.15.2+20261201").is_ok());
@@ -277,30 +282,25 @@ mod tests {
         assert!(vers.check_version("../3+1").is_err(), "not a valid version");
     }
 
-    /// Hits the network; run with `cargo test -- --ignored`.
+    /// Every program of the registry that has `[vers]`, on each platform, with the query
+    /// of its own definition. Hits the network; run with `cargo test -- --ignored`.
     #[test]
-    #[ignore]
-    fn reads_the_latest_jdk_and_python() {
-        let jdk = Vers {
-            site: "https://java.oraclecloud.com/javaVersions".into(),
-            pick: Some(r#".items[] | select(.jdkVersion == "27") | .latestReleaseVersion"#.into()),
-            form: None,
-        };
-        let version = jdk.latest("jdk", "", "").unwrap();
-        assert!(version.starts_with("27"), "{version}");
-
-        let python = Vers {
-            site: "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS".into(),
-            pick: Some(
-                r#"[split("\n")[] | split(" ") | last | select(. != null)
-                   | select(startswith("cpython-3.15.") and endswith("-x86_64-apple-darwin-install_only.tar.gz"))
-                   | ltrimstr("cpython-") | rtrimstr("-x86_64-apple-darwin-install_only.tar.gz")]
-                   | max_by(split("+")[0] | split(".") | map(tonumber? // -1))"#
-                    .into(),
-            ),
-            form: Some(form("{python}+{build}").unwrap()),
-        };
-        let version = python.latest("python", "", "").unwrap();
-        assert!(version.starts_with("3.15."), "{version}");
+    #[ignore = "network"]
+    fn every_page_of_the_registry_gives_a_version() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
+        let mut read = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let def = defs::Def::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let Some(vers) = &def.vers else { continue };
+            for plat in def.plat.values() {
+                let part = plat.part.as_deref().unwrap_or_default();
+                let version = vers.latest(&def.main.name, part, &plat.file).unwrap();
+                println!("{} {version}", def.main.name);
+                assert!(version.contains(|c: char| c.is_ascii_digit()), "{version}");
+            }
+            read += 1;
+        }
+        assert!(read >= 6, "{read}");
     }
 }

@@ -97,6 +97,8 @@ A definition is a set of tables, and boy reads the whole file into one object of
 | `[vers]` | no | Where the version comes from when it is not a GitHub tag: a link and a jq query (see Version from a site below). |
 | `[plat]` | yes | The files, one entry per supported platform, at least one. |
 
+[example.toml](example.toml) shows every key on a made-up program; a test reads it.
+
 There are no keys outside a table. All tables and keys have four letters; only the platform names in `[plat]` are longer.
 
 **Unknown keys:** a key boy does not know, a table or a key inside one, is left out with a warning that names the file and the key: `warning: defs/jq.toml: unknown key `main.sum`, ignored (check the spelling, or update boy with `boy u boy`)`. So a boy older than the registry still installs a program whose definition has a newer key, and a typo is still seen. In the registry itself an unknown key is an error: a test reads every file in `defs/` and fails on any, so a typo never reaches the registry. boy 0.8.7 and older reject unknown keys with `bad definition`.
@@ -111,7 +113,7 @@ Keys of `[main]`:
 | `repo` | yes, unless `[vers]` | The GitHub repository the version comes from, for example `jqlang/jq`. With `[vers]` it is not used. |
 | `tags` | no | Release tag pattern. Default `v{version}`. Only for a version from GitHub. |
 | `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
-| `sums` | no | Name of the checksum file, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. Or a table `{ site, pick }` for a checksum read out of a JSON file (see Checksums below). |
+| `sums` | no | Name of the checksum file, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. Or a table `{ json, pick }` or `{ text, pick }` for a checksum read out of a page (see Checksums below). |
 | `site` | no | The full download link as a template, for a program whose files are not in its GitHub release (see Links below). Required with `[vers]`. |
 | `plst` | no | For `app`: the `Info.plist` field that holds the version in the same form as boy's (section 6.5). Default `CFBundleShortVersionString`. |
 
@@ -158,7 +160,7 @@ macos-arm64 = { file = "hyperfine-v{version}-aarch64-apple-darwin.tar.gz", path 
 **Commands.** `bins` is the one place a definition names commands, for a command-line program and an app alike. An entry is one of two forms:
 
 - **A name**, `"jq"`: the file has the command's name and is found in the same folder as `path`. This is the usual case, and it is `cli` only, since an app has no such folder.
-- **A pair**, `{ name = "file" }`: the command `name` points to `file`, a path inside the package, for a file whose name or folder differs from the command. For a `cli` program the path is inside the version folder, as `path` is; for an app it is inside the `.app`.
+- **A pair**, `{ name = "file" }`: the command `name` points to `file`, a path inside the package, for a file whose name or folder differs from the command. For a `cli` program the path is inside the version folder, as `path` is; for an app it is inside the `.app`. It may contain `{version}`, as `path` may.
 
 ```toml
 bins = ["rg"]                                  # a name
@@ -220,12 +222,12 @@ A program fits only if its version source is up to date and gives the version us
 
 | Key of `[vers]` | Required | Meaning |
 |---|---|---|
-| `site` | yes | The link to read, `https://` only. Plain text: no placeholders. |
-| `pick` | no | A jq query that gives the version. Without it the version is the whole page. |
+| `json` or `text` | yes, one of them | The link to read, `https://` only, without placeholders. The key says what the page is: JSON or plain text. |
+| `pick` | yes with `json` | A jq query that gives the version. A `text` page without it is the version as a whole. |
 | `form` | no | The parts of the version, with names, for a link that needs a part and not the whole version, for example `{python}+{build}`. |
 
-- **The page:** if the whole page is JSON, the query gets it as JSON; otherwise it gets the text as one string, as `jq -Rs` does. A query can be tried in a terminal before it goes into a definition: `curl -s <site> | jq '<pick>'`, with `-Rs` for a text page.
-- **The query** is jq, run by boy itself with jaq (a jq in Rust); the few differences from jq do not matter for picking a version. It must give exactly one value, a string or a number; a number is taken as written (Sublime Text's `4215`). No value, more than one, or another type is an error: `` `sublime`: `.latest_version` on https://www.sublimetext.com/updates/4/stable_update_check gave no value (check `[vers] pick`) ``. Spaces and line ends around the value are dropped, and the result must be a valid version, since it becomes part of a link and a folder name.
+- **The page:** with `json` the query gets the page as JSON, and a page that is not JSON is an error. With `text` it gets the page as one string, as `jq -Rs` does, whatever is in it. A query can be tried in a terminal before it goes into a definition: `curl -sL <link> | jq '<pick>'`, with `-Rs` for a text page.
+- **The query** is jq, run by boy itself with jaq (a jq in Rust); the few differences from jq do not matter for picking a version. It must give exactly one value, a string or a number; a number is taken as written (Sublime Text's `4215`). No value, more than one, or another type is an error: `` no version of `sublime` (check `[vers]`): reading https://www.sublimetext.com/updates/4/stable_update_check: `.latest_version` gave no value ``. Spaces and line ends around the value are dropped, and the result must be a valid version, since it becomes part of a link and a folder name.
 - **The version** is what the query gives, and nothing else turns it around: there is no `tags` with `[vers]`. A query that has to change the site's form into the version does it with jq (`ltrimstr`, `split`, `capture`...).
 - **Parts:** `form` cuts the version into named parts, and each part can be used in `site`, `file`, `path` and `sums` as a placeholder. The text between parts must be in the version; an earlier part takes as much as it can, as `.*` in a regular expression (`{base}.{n}` on `0.2026.12.16.08.18.00` gives `base` = `0.2026.12.16.08.18` and `n` = `00`). A version that does not fit `form` is an error. The parts come from the version alone, so a version asked for by name gets its link without reading the page.
 - **A version asked for by name** (`boy i <name>@<version>`) exists if its file does: boy asks for the download link and needs an answer other than 404.
@@ -250,7 +252,7 @@ site = "https://download.oracle.com/java/27/archive/{file}"
 sums = "{file}.sha256"
 
 [vers]
-site = "https://java.oraclecloud.com/javaVersions"
+json = "https://java.oraclecloud.com/javaVersions"
 pick = '.items[] | select(.jdkVersion == "27") | .latestReleaseVersion'
 
 [plat]
@@ -270,7 +272,7 @@ site = "https://github.com/astral-sh/python-build-standalone/releases/download/{
 sums = "SHA256SUMS"
 
 [vers]
-site = "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS"
+text = "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS"
 pick = '''
 ($file | split("{version}")) as [$before, $after]
 | [split("\n")[] | split(" ") | last | select(. != null)
@@ -297,10 +299,10 @@ name = "claude"
 info = "Claude Code, an agentic coding tool"
 bins = ["claude"]
 site = "https://downloads.claude.ai/claude-code-releases/{version}/{part}/claude"
-sums = { site = "https://downloads.claude.ai/claude-code-releases/{version}/manifest.json", pick = '.platforms[$part].checksum' }
+sums = { json = "https://downloads.claude.ai/claude-code-releases/{version}/manifest.json", pick = '.platforms[$part].checksum' }
 
 [vers]
-site = "https://downloads.claude.ai/claude-code-releases/stable"
+text = "https://downloads.claude.ai/claude-code-releases/stable"
 
 [plat]
 macos-amd64 = { part = "darwin-x64", file = "claude", path = "claude" }
@@ -316,7 +318,7 @@ kind = "app"
 site = "https://releases.warp.dev/stable/v{base}.stable_{n}/Warp.dmg"
 
 [vers]
-site = "https://releases.warp.dev/channel_versions.json"
+json = "https://releases.warp.dev/channel_versions.json"
 pick = '.stable.version | capture("^v(?<a>.*)\\.stable_(?<b>.*)$") | "\(.a).\(.b)"'
 form = "{base}.{n}"
 
@@ -324,14 +326,16 @@ form = "{base}.{n}"
 macos-amd64 = { file = "Warp.dmg", path = "Warp.app" }
 ```
 
-**Checksums.** `sums` is a file name, as in the examples above, or a table for a hash that sits inside a JSON file:
+**Checksums.** `sums` is a file name, as in the examples above, or a table for a hash that sits inside a page. Its keys are those of `[vers]`:
 
 | Key | Meaning |
 |---|---|
-| `site` | The whole link of the JSON file, with the placeholders of `site` in `[main]`. |
-| `pick` | A jq query that gives the SHA-256 of the current platform's file, as 64 hex digits. `$version`, `$part` and `$file` are set. |
+| `json` or `text` | The whole link of the page, with the placeholders of `site` in `[main]`. One of them, as in `[vers]`. |
+| `pick` | Required with `json`. A jq query that gives the SHA-256 of the current platform's file, as 64 hex digits. `$version`, `$part` and `$file` are set. |
 
-The query must give exactly one string; anything else stops the install as a mismatch would.
+The page must give exactly one hash; anything else stops the install as a mismatch would.
+
+Until boy 0.8.11 the link was called `site` in both tables, and boy found out by itself whether the page was JSON. boy 0.8.11 and older cannot read a definition with `json` or `text`: they report `bad definition` for that one program until `boy u boy` has run.
 
 **The old form.** Until boy 0.8.8 the keys of `[main]` were at the top of the file without a table, a `from` key named the source, and the platforms had other names. boy 0.8.9 read both forms, and the registry moved to this one on 2026-12-23. Every later boy reads only this form. boy 0.8.8 and older cannot read the registry any more, not even to update themselves: such a boy is replaced by hand with the latest release.
 

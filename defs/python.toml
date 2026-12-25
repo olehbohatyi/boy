@@ -9,7 +9,7 @@ sums = "SHA256SUMS"
 # read for the highest 3.15 of this platform, without pre-releases. Each release is a
 # new version, `<python>+<date>`. A new series is a change to `pick`.
 [vers]
-site = "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS"
+text = "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS"
 pick = '''
 ($file | split("{version}")) as [$before, $after]
 | [split("\n")[] | split(" ") | last | select(. != null)

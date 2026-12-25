@@ -61,7 +61,7 @@ pub(super) fn take_over(
         .with_context(|| format!("cannot take over; {}", not_mine()))?;
     let plat = def.current_plat()?;
     let files: Vec<PathBuf> = def
-        .files(Path::new(""))
+        .files(Path::new(""), &mine.version)
         .into_iter()
         .map(|(_, f)| f)
         .collect();
@@ -226,7 +226,7 @@ fn place_app(
     let mount = home.temp().join(format!("{name}-{version}.mount"));
     // An app has pairs only, so the files do not depend on `path`.
     let files: Vec<String> = def
-        .files(Path::new(""))
+        .files(Path::new(""), version)
         .into_iter()
         .map(|(_, file)| file.to_string_lossy().into_owned())
         .collect();
@@ -280,7 +280,7 @@ fn record_app(
     let ours: Vec<&Path> = [Some(path), old].into_iter().flatten().collect();
     entry.bins.clear();
     let mut undo = Undo::default();
-    for (command, file) in def.files(Path::new("")) {
+    for (command, file) in def.files(Path::new(""), &entry.version) {
         if !is_ours_to_link(home, &command, &def.main.name, &ours) {
             continue;
         }

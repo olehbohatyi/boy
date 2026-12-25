@@ -1,0 +1,85 @@
+# Every key of a boy definition, on a made-up program: an example to read and a base for a
+# new definition. It is not in the registry (defs/); a test checks that boy can read it.
+#
+# [required]  boy refuses the file without it
+# [optional]  may be left out
+
+# ──────────────────────────── [main]: what the program is ────────────────────────────
+[main]                                   # [required]
+name = "example"                         # [required] for `boy i example`; the file has the same name
+info = "Example tool that does nothing"  # [required] one line, shown and searched by `boy s`
+kind = "cli"                             # [optional] "cli" (default) or "app"
+
+# [required for cli, optional for app] The commands it adds to the terminal.
+#   "name"               the file lies next to `path`
+#   { name = "path" }    the file lies elsewhere in the package
+bins = ["example", { exhelper = "example-{version}/libexec/helper" }]
+
+# [optional, required with [vers]] The whole download link, when the files are not in the
+# GitHub release. Placeholders: {version}, {part}, {file} and the parts of `form`.
+site = "https://download.example.com/{train}/{part}/{file}"
+
+# [optional] The checksum, one of two kinds:
+#   the name of a file next to the download: "SHA256SUMS", "{file}.sha256", "{file}.sha1"
+#   or a page and a query for it, with the same keys as in [vers]:
+sums = { json = "https://download.example.com/{version}/manifest.json", pick = '.files[$file].sha256' }
+
+# Only when the version comes from GitHub, that is without [vers]:
+# repo = "example/example"   # [required] the repository
+# tags = "v{version}"        # [optional] what a tag looks like; this is the default
+
+# Only for kind = "app":
+# plst = "CFBundleVersion"   # [optional] the Info.plist field with the version,
+#                            #            CFBundleShortVersionString by default
+
+# ─────────────── [vers]: where the version comes from, when not from GitHub ───────────────
+[vers]                                               # [optional]
+json = "https://api.example.com/releases.json"       # [required] the page: `json`, or `text` for plain text
+pick = '.releases[] | select(.stable) | .version'    # [required with json] a jq query; without it a `text` page is the version
+form = "{train}+{build}"                             # [optional] the parts of a version for links: 4.2+1207
+
+# ──────────────────── [init]: what it needs from the shell, cli only ────────────────────
+[init]                                          # [optional]
+home = "example-{version}"                      # [optional] a folder in the package, {home} below
+envs = { EXAMPLE_HOME = "{home}" }              # [optional] environment variables
+eval = "example init {shell}"                   # [optional] a command whose output the shell runs
+note = "run `example login` to get started"     # [optional] printed after the install
+
+# ─────────────────── [data]: what it leaves in the user's home folder ───────────────────
+[data]                                          # [optional]
+dirs = [                                        # [required in the table] `boy r` offers to move them to the Trash
+  "~/.config/example",
+  "~/Library/Caches/example",
+]
+
+# ──────────────────────────── [plat]: the files, by platform ────────────────────────────
+#   file  [required] the release file; its ending says how to unpack it:
+#                    .tar.gz .tgz .tar.xz .zip .dmg, or a bare binary
+#   path  [required] the program inside the package; for an app its name, "Example.app"
+#   part  [optional] the piece of the link that names the platform, for {part}
+[plat]                                          # [required] at least one platform
+macos-amd64 = { file = "example-{version}.tar.gz", path = "example-{version}/bin/example", part = "mac-intel" }
+macos-arm64 = { file = "example-{version}.tar.gz", path = "example-{version}/bin/example", part = "mac-arm" }
+
+# ──────────────────────────────── the shortest one ────────────────────────────────
+# A program from GitHub needs no more than this:
+#
+# [main]
+# name = "example"
+# info = "Example tool that does nothing"
+# repo = "example/example"
+# bins = ["example"]
+#
+# [plat]
+# macos-amd64 = { file = "example-{version}.tar.gz", path = "example" }
+
+# ───────────────────────────────────── an app ─────────────────────────────────────
+# [main]
+# name = "example"
+# info = "Example app that does nothing"
+# kind = "app"
+# repo = "example/example"
+# bins = [{ example = "Contents/MacOS/cli" }]
+#
+# [plat]
+# macos-amd64 = { file = "Example-{version}.dmg", path = "Example.app" }
