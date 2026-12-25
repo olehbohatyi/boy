@@ -8,6 +8,7 @@ mod http;
 mod init;
 mod lock;
 mod pack;
+mod page;
 mod pick;
 mod sums;
 mod sync;

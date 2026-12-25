@@ -1,11 +1,8 @@
 # Every key of a boy definition, on a made-up program: an example to read and a base for a
-# new definition. It is not in the registry (defs/), and boy does not install it.
+# new definition. It is not in the registry (defs/); a test checks that boy can read it.
 #
 # [required]  boy refuses the file without it
 # [optional]  may be left out
-#
-# `json` and `text` are the agreed new names of `site` in [vers] and in the `sums` table.
-# boy 0.8.11 does not read them yet.
 
 # ──────────────────────────── [main]: what the program is ────────────────────────────
 [main]                                   # [required]
@@ -15,8 +12,8 @@ kind = "cli"                             # [optional] "cli" (default) or "app"
 
 # [required for cli, optional for app] The commands it adds to the terminal.
 #   "name"               the file lies next to `path`
-#   { name = "path" }    the file lies elsewhere in the package; no {version} here for now
-bins = ["example", { exhelper = "libexec/helper" }]
+#   { name = "path" }    the file lies elsewhere in the package
+bins = ["example", { exhelper = "example-{version}/libexec/helper" }]
 
 # [optional, required with [vers]] The whole download link, when the files are not in the
 # GitHub release. Placeholders: {version}, {part}, {file} and the parts of `form`.
@@ -24,7 +21,7 @@ site = "https://download.example.com/{train}/{part}/{file}"
 
 # [optional] The checksum, one of two kinds:
 #   the name of a file next to the download: "SHA256SUMS", "{file}.sha256", "{file}.sha1"
-#   or a link to a JSON page and a query for it:
+#   or a page and a query for it, with the same keys as in [vers]:
 sums = { json = "https://download.example.com/{version}/manifest.json", pick = '.files[$file].sha256' }
 
 # Only when the version comes from GitHub, that is without [vers]:

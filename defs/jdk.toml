@@ -7,7 +7,7 @@ sums = "{file}.sha256"
 
 # A new major version is a change here: the number is in `site` and in `pick`.
 [vers]
-site = "https://java.oraclecloud.com/javaVersions"
+json = "https://java.oraclecloud.com/javaVersions"
 pick = '.items[] | select(.jdkVersion == "27") | .latestReleaseVersion'
 
 [init]

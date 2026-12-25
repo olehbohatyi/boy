@@ -6,19 +6,20 @@ use anyhow::{Context, Result, bail};
 
 use crate::defs::{self, Def};
 use crate::http;
+use crate::vers::Vers;
 mod github;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Source {
+#[derive(Debug, Clone, Copy)]
+pub enum Source<'a> {
     Github,
     /// `[vers]`: the version from a page, the files from `site`.
-    Site,
+    Site(&'a Vers),
 }
 
-impl Source {
-    pub fn of(def: &Def) -> Self {
-        match def.vers {
-            Some(_) => Self::Site,
+impl<'a> Source<'a> {
+    pub fn of(def: &'a Def) -> Self {
+        match &def.vers {
+            Some(vers) => Self::Site(vers),
             None => Self::Github,
         }
     }
@@ -27,9 +28,8 @@ impl Source {
     pub fn latest(self, def: &Def) -> Result<(String, String)> {
         let tag = match self {
             Self::Github => github::latest_tag(&def.main.repo)?,
-            Self::Site => {
+            Self::Site(vers) => {
                 let plat = def.current_plat()?;
-                let vers = def.vers.as_ref().expect("a site source has `[vers]`");
                 let part = plat.part.as_deref().unwrap_or_default();
                 let version = vers.latest(&def.main.name, part, &plat.file)?;
                 // No tag: links are built from the version.
@@ -53,8 +53,7 @@ impl Source {
     /// `file` is the release file name for this platform.
     pub fn pinned(self, def: &Def, version: &str, file: &str) -> Result<(String, String)> {
         let tag = match self {
-            Self::Site => {
-                let vers = def.vers.as_ref().expect("a site source has `[vers]`");
+            Self::Site(vers) => {
                 if let Some(form) = &vers.form
                     && form.split(version).is_none()
                 {
@@ -74,7 +73,7 @@ impl Source {
                 github::tag_exists(&def.main.repo, &tag)?,
                 format!("no tag `{tag}` in {}", def.main.repo),
             ),
-            Self::Site => {
+            Self::Site(_) => {
                 let url = self.url(def, &tag, file)?;
                 (http::exists(&url)?, format!("not found: {url}"))
             }
@@ -88,7 +87,7 @@ impl Source {
     /// The download link for one file of a release.
     pub fn url(self, def: &Def, tag: &str, file: &str) -> Result<String> {
         let Some(site) = &def.main.site else {
-            if self == Self::Site {
+            if let Self::Site(_) = self {
                 bail!("`[vers]` needs `site` (check `site`)");
             }
             return Ok(github::download_url(&def.main.repo, tag, file));
@@ -97,13 +96,9 @@ impl Source {
         // no tag, and `tag` is the version.
         let version = match self {
             Self::Github => def.tag_pattern().version(tag).unwrap_or(tag),
-            Self::Site => tag,
+            Self::Site(_) => tag,
         };
-        let part = def.current_plat()?.part.as_deref().unwrap_or_default();
-        Ok(def
-            .expand(site, version)
-            .replace("{part}", part)
-            .replace("{file}", file))
+        def.link(site, version, file)
     }
 }
 
@@ -129,7 +124,7 @@ mod tests {
     #[test]
     fn a_program_without_vers_is_from_github() {
         let def = read("a/b").unwrap();
-        assert_eq!(Source::of(&def), Source::Github);
+        assert!(matches!(Source::of(&def), Source::Github));
         assert_eq!(
             Source::Github.url(&def, "1.0", "x.zip").unwrap(),
             "https://github.com/a/b/releases/download/1.0/x.zip"

@@ -156,7 +156,7 @@ fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -
 
     // Unpack into a staging folder in temp/, then move it into pkgs/ in one step.
     let stage = home.temp().join(format!("{name}-{version}.d"));
-    let staged = stage_release(&part, form, &stage, &exe, &def.files(&exe), &file)
+    let staged = stage_release(&part, form, &stage, &exe, &def.files(&exe, version), &file)
         .and_then(|()| check_home(&stage, inside.as_deref(), &file));
     let _ = std::fs::remove_file(&part);
     if let Err(e) = staged {
@@ -231,7 +231,7 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
         .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
 
     let mut linked = Vec::new();
-    for (bin, rel) in def.files(&exe) {
+    for (bin, rel) in def.files(&exe, version) {
         if !is_ours_to_link(home, &bin, name, &[&ours]) {
             continue;
         }
@@ -445,15 +445,15 @@ fn check_sums(
         }
         return Ok(());
     };
-    if let Sums::Json(json) = sums {
-        let plat = def.current_plat()?;
-        let part_name = plat.part.as_deref().unwrap_or_default();
-        let url = def
-            .expand(&json.site, version)
-            .replace("{part}", part_name)
-            .replace("{file}", file);
-        let page = http::text(&url)?;
-        return json.verify(part, &page, file, [version, part_name, file]);
+    if let Sums::Page(page) = sums {
+        let link = def.link(page.link(), version, file)?;
+        let part_name = def.current_plat()?.part.as_deref().unwrap_or_default();
+        let vars = [version, part_name, file];
+        let vars: Vec<(&str, &str)> = sums::VARS.into_iter().zip(vars).collect();
+        let hash = page
+            .read(&link, &vars)
+            .with_context(|| format!("no checksum of `{file}` (check `sums`)"))?;
+        return sums::verify_hash(part, &hash, file);
     }
     let sums_file = def.expand(&sums.name(version, file), version);
     let sums_path = home

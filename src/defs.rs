@@ -255,11 +255,21 @@ impl Def {
         text
     }
 
+    /// A whole link for `file` on the current platform, every placeholder filled in.
+    pub fn link(&self, template: &str, version: &str, file: &str) -> Result<String> {
+        let part = self.current_plat()?.part.as_deref().unwrap_or_default();
+        Ok(self
+            .expand(template, version)
+            .replace("{part}", part)
+            .replace("{file}", file))
+    }
+
     /// `site` is the whole link: it must lead to the asked version, and every placeholder
     /// in it must have a value on every platform.
     fn check_site(&self) -> Result<()> {
         let site = self.main.site.as_deref().unwrap_or_default();
-        let sums_part = matches!(&self.main.sums, Some(Sums::Json(j)) if j.site.contains("{part}"));
+        let sums_part =
+            matches!(&self.main.sums, Some(Sums::Page(p)) if p.link().contains("{part}"));
         for (key, plat) in &self.plat {
             match &plat.part {
                 Some(_) if !site.contains("{part}") && !sums_part => {
@@ -300,42 +310,42 @@ impl Def {
         if !site.contains("{version}") && !all_parts && !self.plat.values().all(versioned) {
             bail!("the link has no version: `{site}` needs `{{version}}` (check `site`)");
         }
-        let named = matches!(self.main.sums, Some(ref s) if !matches!(s, Sums::Json(_)));
+        let named = matches!(self.main.sums, Some(ref s) if !matches!(s, Sums::Page(_)));
         if named && !site.contains("{file}") {
             bail!("`sums` needs `{{file}}` in `site` to find the checksum file (check `sums`)");
         }
         Ok(())
     }
 
-    /// `sums = { site, pick }`: a whole `https://` link with known placeholders, and a
+    /// `sums = { json, pick }`: a whole `https://` link with known placeholders, and a
     /// query that compiles, so a typo is seen when the definition is read.
     fn check_sums(&self) -> Result<()> {
-        let Some(Sums::Json(json)) = &self.main.sums else {
+        let Some(Sums::Page(page)) = &self.main.sums else {
             return Ok(());
         };
-        let site = &json.site;
-        if !site.starts_with("https://") {
-            bail!("`site` of `sums` must start with `https://`, not `{site}` (check `sums`)");
+        let link = page.link();
+        if !link.starts_with("https://") {
+            bail!("the link of `sums` must start with `https://`, not `{link}` (check `sums`)");
         }
         let parts = self.parts();
         let known = ["version", "part", "file"].iter().chain(&parts);
-        let rest = known.clone().fold(site.to_string(), |rest, name| {
+        let rest = known.clone().fold(link.to_string(), |rest, name| {
             rest.replace(&format!("{{{name}}}"), "")
         });
         if rest.contains(['{', '}']) {
             let known: Vec<String> = known.map(|name| format!("`{{{name}}}`")).collect();
             bail!(
-                "`site` of `sums` may use only {}: `{site}` (check `sums`)",
+                "the link of `sums` may use only {}: `{link}` (check `sums`)",
                 known.join(", ")
             );
         }
-        if site.contains("{part}")
+        if link.contains("{part}")
             && let Some((key, _)) = self.plat.iter().find(|(_, plat)| plat.part.is_none())
         {
             bail!("`sums` uses `{{part}}`, but `{key}` has no `part` (check `part`)");
         }
-        crate::pick::check(&json.pick, &crate::sums::VARS).context("check `sums` pick")?;
-        Ok(())
+        page.check_pick(&crate::sums::VARS)
+            .context("check `sums` pick")
     }
 
     fn check_cli(&self) -> Result<()> {
@@ -438,8 +448,8 @@ impl Def {
 
     /// Each command with its file inside the package. A pair says where the file is. A
     /// name lies next to `exe`, the expanded `path`, and is `exe` itself when it is the only
-    /// name, so a single command may have another file name.
-    pub fn files(&self, exe: &Path) -> Vec<(String, PathBuf)> {
+    /// name, so a single command may have another file name. A pair may use `{version}`.
+    pub fn files(&self, exe: &Path, version: &str) -> Vec<(String, PathBuf)> {
         let names = self
             .main
             .bins
@@ -454,7 +464,7 @@ impl Def {
                 Bin::Name(name) => vec![(name.clone(), exe.with_file_name(name))],
                 Bin::Pair(pair) => pair
                     .iter()
-                    .map(|(name, file)| (name.clone(), PathBuf::from(file)))
+                    .map(|(name, file)| (name.clone(), PathBuf::from(self.expand(file, version))))
                     .collect(),
             })
             .collect()
@@ -612,6 +622,7 @@ impl TagPattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::from::Source;
 
     const JQ: &str = r#"
         [main]
@@ -976,7 +987,7 @@ mod tests {
     fn jdk_definition_expands_to_the_oracle_names() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "jdk").unwrap();
-        assert_eq!(crate::from::Source::of(&def), crate::from::Source::Site);
+        assert!(matches!(Source::of(&def), Source::Site(_)));
         assert_eq!(
             def.main.sums.as_ref().map(|s| s.template()),
             Some("{file}.sha256")
@@ -1000,7 +1011,7 @@ mod tests {
     fn python_definition_finds_the_version_of_each_platform() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         let def = Def::load(&dir, "python").unwrap();
-        let pick = def.vers.as_ref().unwrap().pick.as_deref().unwrap();
+        let page_of = &def.vers.as_ref().unwrap().page;
         let list = |names: &[&str]| {
             names
                 .iter()
@@ -1021,12 +1032,34 @@ mod tests {
             ("macos-arm64", "3.15.8+20261215"),
         ] {
             let file = &def.plat[key].file;
-            let run = |page: &str| crate::pick::run(pick, page, &[("$part", ""), ("$file", file)]);
+            let run = |page: &str| page_of.value(page, &[("$part", ""), ("$file", file)]);
             assert_eq!(run(&page).unwrap(), version, "{key}");
             assert!(run(&list(&["3.16.0+20261215-x"])).is_err(), "{key}");
         }
         let link = def.expand(def.main.site.as_ref().unwrap(), "3.15.10+20261215");
         assert!(link.ends_with("/download/20261215/{file}"), "{link}");
+    }
+
+    /// `docs/example.toml` shows every key, so it must stay a definition boy accepts.
+    #[test]
+    fn the_example_is_a_definition() {
+        let def = Def::parse(include_str!("../docs/example.toml")).unwrap();
+        let version = "4.2+1207";
+        let plat = &def.plat["macos-amd64"];
+        assert_eq!(
+            def.files(Path::new(&def.expand(&plat.path, version)), version),
+            [
+                (
+                    "example".to_string(),
+                    PathBuf::from("example-4.2+1207/bin/example")
+                ),
+                (
+                    "exhelper".to_string(),
+                    PathBuf::from("example-4.2+1207/libexec/helper")
+                ),
+            ]
+        );
+        assert!(def.vers.is_some() && def.init.is_some() && def.data.is_some());
     }
 
     const JDK_NEW: &str = r#"
@@ -1038,7 +1071,7 @@ mod tests {
         sums = "{file}.sha256"
 
         [vers]
-        site = "https://java.oraclecloud.com/javaVersions"
+        json = "https://java.oraclecloud.com/javaVersions"
         pick = '.items[] | select(.jdkVersion == "27") | .latestReleaseVersion'
 
         [plat]
@@ -1054,7 +1087,7 @@ mod tests {
         sums = "SHA256SUMS"
 
         [vers]
-        site = "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS"
+        text = "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS"
         pick = 'split("\n")[0]'
         form = "{python}+{build}"
 
@@ -1065,13 +1098,11 @@ mod tests {
     #[test]
     fn reads_a_version_from_a_site() {
         let jdk = Def::parse(JDK_NEW).unwrap();
-        assert_eq!(crate::from::Source::of(&jdk), crate::from::Source::Site);
+        assert!(matches!(Source::of(&jdk), Source::Site(_)));
         assert_eq!(jdk.main.repo, "");
         let file = jdk.expand(&jdk.plat["macos-amd64"].file, "27.0.1.1");
         assert_eq!(
-            crate::from::Source::Site
-                .url(&jdk, "27.0.1.1", &file)
-                .unwrap(),
+            Source::of(&jdk).url(&jdk, "27.0.1.1", &file).unwrap(),
             "https://download.oracle.com/java/27/archive/jdk-27.0.1.1_macos-x64_bin.tar.gz"
         );
 
@@ -1083,9 +1114,7 @@ mod tests {
             "cpython-3.15.3+20261215-x86_64-apple-darwin-install_only.tar.gz"
         );
         assert_eq!(
-            crate::from::Source::Site
-                .url(&python, version, &file)
-                .unwrap(),
+            Source::of(&python).url(&python, version, &file).unwrap(),
             format!(
                 "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/{file}"
             )
@@ -1104,10 +1133,10 @@ mod tests {
         info = "Claude Code"
         bins = ["claude"]
         site = "https://downloads.claude.ai/claude-code-releases/{version}/{part}/claude"
-        sums = { site = "https://downloads.claude.ai/claude-code-releases/{version}/manifest.json", pick = '.platforms[$part].checksum' }
+        sums = { json = "https://downloads.claude.ai/claude-code-releases/{version}/manifest.json", pick = '.platforms[$part].checksum' }
 
         [vers]
-        site = "https://downloads.claude.ai/claude-code-releases/stable"
+        text = "https://downloads.claude.ai/claude-code-releases/stable"
 
         [plat]
         macos-amd64 = { part = "darwin-x64", file = "claude", path = "claude" }
@@ -1116,10 +1145,11 @@ mod tests {
     #[test]
     fn reads_a_checksum_table() {
         let def = Def::parse(CLAUDE_NEW).unwrap();
-        let Some(Sums::Json(json)) = &def.main.sums else {
+        let Some(Sums::Page(page)) = &def.main.sums else {
             panic!("not a table: {:?}", def.main.sums);
         };
-        assert_eq!(json.pick, ".platforms[$part].checksum");
+        let body = r#"{"platforms": {"darwin-x64": {"checksum": "ab"}}}"#;
+        assert_eq!(page.value(body, &[("$part", "darwin-x64")]).unwrap(), "ab");
         // The link needs no `{file}`: the table names its own file.
         assert!(!def.main.site.as_deref().unwrap().contains("{file}"));
         // `{part}` only in the checksum link is still a use of `part`.
@@ -1143,8 +1173,8 @@ mod tests {
                 "unknown variable `$name`",
             ),
             (
-                "site = \"https://downloads.claude.ai/claude-code-releases/{version}/manifest",
-                "site = \"http://x/{version}/manifest",
+                "json = \"https://downloads.claude.ai/claude-code-releases/{version}/manifest",
+                "json = \"http://x/{version}/manifest",
                 "must start with `https://`",
             ),
             ("{version}/manifest", "{major}/manifest", "may use only"),
@@ -1152,7 +1182,7 @@ mod tests {
             (
                 ", pick = '.platforms[$part].checksum'",
                 "",
-                "missing field `pick`",
+                "`json` needs `pick`",
             ),
             (
                 " }\n\n        [vers]",
@@ -1187,12 +1217,14 @@ mod tests {
             ),
             ("pick = '", "pick = '[ ", "check `[vers] pick`"),
             (
-                "site = \"https://java",
-                "site = \"http://java",
-                "check `[vers] site`",
+                "json = \"https://java",
+                "json = \"http://java",
+                "check `[vers]`",
             ),
             ("[vers]", "[vers]\nform = \"{a}{b}\"", "check `[vers] form`"),
             ("[vers]", "[vers]\nfoo = 1", "unknown key `vers.foo`"),
+            ("json = ", "site = ", "`json` or `text`"),
+            ("[vers]", "[vers]\ntext = \"https://x\"", "both there"),
         ] {
             let text = JDK_NEW.replacen(from, to, 1);
             assert_ne!(text, JDK_NEW, "{from}");
@@ -1247,7 +1279,7 @@ mod tests {
     fn reads_the_form_with_main() {
         let def = Def::parse(CODE).unwrap();
         assert_eq!(def.main.name, "code");
-        assert_eq!(crate::from::Source::of(&def), crate::from::Source::Github);
+        assert!(matches!(Source::of(&def), Source::Github));
         assert_eq!(def.plat["macos-arm64"].part.as_deref(), Some("arm64-dmg"));
 
         let err = Def::parse(&CODE.replace("info = \"Editor\"", "")).unwrap_err();
@@ -1396,16 +1428,16 @@ mod tests {
     fn names_and_pairs_can_be_mixed_in_bins() {
         let def = Def::parse(&JQ.replace(
             "bins = [\"jq\"]",
-            "bins = [\"jq\", { jq-x = \"libexec/x\" }, \"jqq\"]",
+            "bins = [\"jq\", { jq-x = \"jq-{version}/libexec/x\" }, \"jqq\"]",
         ))
         .unwrap();
         assert_eq!(def.commands().collect::<Vec<_>>(), ["jq", "jq-x", "jqq"]);
-        // Names lie next to `path`, a pair is where it says.
+        // Names lie next to `path`, a pair is where it says, with the version filled in.
         assert_eq!(
-            def.files(Path::new("dir/jq")),
+            def.files(Path::new("dir/jq"), "1.8.1"),
             [
                 ("jq".to_string(), PathBuf::from("dir/jq")),
-                ("jq-x".to_string(), PathBuf::from("libexec/x")),
+                ("jq-x".to_string(), PathBuf::from("jq-1.8.1/libexec/x")),
                 ("jqq".to_string(), PathBuf::from("dir/jqq")),
             ]
         );
@@ -1413,7 +1445,7 @@ mod tests {
         let one =
             Def::parse(&JQ.replace("bins = [\"jq\"]", "bins = [\"jq\", { x = \"y/x\" }]")).unwrap();
         assert_eq!(
-            one.files(Path::new("dir/jq-macos")),
+            one.files(Path::new("dir/jq-macos"), "1.8.1"),
             [
                 ("jq".to_string(), PathBuf::from("dir/jq-macos")),
                 ("x".to_string(), PathBuf::from("y/x")),
