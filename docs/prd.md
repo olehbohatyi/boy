@@ -517,7 +517,9 @@ boy uses no GitHub API and no tokens. It only follows public links.
 
 All requests, redirects included, must be `https`.
 
-**When the network fails:** a failure that may pass (no connection, a timeout, a busy server answering 5xx or 429) is tried again four times, after 1, 2, 4 and 8 seconds, and boy says so on each try. A missing file (404) or a refusal is not tried again. If the host still does not answer, boy stops with one line that names it and says to check the internet connection, and does not ask that host again in the same run. Nothing is changed on a failed request.
+**When the network fails:** a failure that may pass (no connection, a timeout, a busy server answering 5xx or 429) is tried again four times, after 1, 2, 4 and 8 seconds, and boy says so on each try. A server that goes silent for 30 seconds in the middle of an answer counts as a timeout; a slow download that still moves has no limit. A missing file (404) or a refusal is not tried again. If the host still does not answer, boy stops with one line that names it and says to check the internet connection, and does not ask that host again in the same run. Nothing is changed on a failed request.
+
+All requests of a run share their connections, so `boy u` does not open a new one for each program.
 
 Because none of this goes through the API, there is no rate limit to worry about, however many packages are installed.
 
