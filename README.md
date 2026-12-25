@@ -6,41 +6,25 @@
 [![platform](https://img.shields.io/badge/platform-macOS%20Intel-lightgrey?logo=apple)](#install)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-A small personal package manager for macOS (for now), written in Rust. It installs
-prebuilt programs, command line tools and desktop apps alike, straight from where
-their authors publish them.
+A small package manager for macOS. Every program is a short TOML file, `boy` does the rest.
 
-I make it for myself. Where it goes from here, we'll see.
+```
+$ boy i ripgrep
+inserted ripgrep 16.0.0
 
-## The idea
+$ boy l
+jq       1.7.1   keep
+ripgrep  16.0.0
 
-A program is a short TOML file, not a script. The file says where the version comes
-from, where the download is and what is inside; boy does the rest:
-
-```toml
-[main]
-name = "boy"
-info = "Package manager for prebuilt binaries"
-repo = "olehbohatyi/boy"
-bins = ["boy"]
-sums = "SHA256SUMS"
-
-[plat]
-macos-amd64 = { file = "boy-{version}-x86_64-apple-darwin.tar.gz", path = "boy" }
+$ boy u jq
+updating the registry
+updated: jq 1.7.1 -> 1.8.2
+remove old versions (jq 1.7.1)? [Y/n]
 ```
 
-This one is boy itself: it installs and updates itself from its own definition, like any
-other program (`boy u boy`).
+It installs prebuilt programs, command line tools and desktop apps alike, straight from where their authors publish them. Nothing is compiled, and it needs no `sudo`, no account and no token.
 
-boy does not care where a program lives. The parts fit together like building blocks:
-
-- **Version:** a GitHub release, or any page, with a `jq` query to pick the version out.
-- **Download:** a GitHub release, or any link built from the version.
-- **Format:** `.tar.gz`, `.tar.xz`, `.zip`, `.dmg` or a bare binary.
-- **Check:** a checksum when there is one, the developer's signature for apps.
-
-There is no code for any particular program: ripgrep, neovim, zed, zoxide or
-starship, they all go through the same installer. The definitions are in [defs/](defs).
+I made it for myself and use it on a Mac with an Intel processor, so that is the only ready binary for now. More is planned, see [Under development](#under-development).
 
 ## Install
 
@@ -48,21 +32,211 @@ starship, they all go through the same installer. The definitions are in [defs/]
 curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | sh
 ```
 
-For now boy is built for Intel Macs only.
+The [script](install.sh) downloads the latest release, checks its SHA-256 and puts everything into `~/.boy`. Then it asks to add one line to your `~/.zshrc` or `~/.bash_profile`:
 
-## Use
-
-```
-boy i <name>[@version]  insert
-boy r <name>            remove
-boy l                   listed
-boy s [query]           search
-boy u [name]            update
+```sh
+source "$HOME/.boy/init.sh"
 ```
 
-## Status
+Open a new terminal, and `boy` is there.
 
-Early development. The details are in [docs/prd.md](docs/prd.md).
+For now `boy` installs for one user, into your home folder. An install for the whole system is planned.
+
+## Commands
+
+```
+$ boy
+boy 0.8.11
+
+  i <name>[@version]  insert
+  r <name>            remove
+  l                   listed
+  s [query]           search
+  u [name]            update
+```
+
+| Command | Does |
+|---|---|
+| `boy i jq` | install the latest version |
+| `boy i jq@1.7.1` | install this version, or switch to it, and keep it |
+| `boy r jq` | remove the program, then ask about its settings and caches |
+| `boy l` | show what is installed |
+| `boy s` | show every program there is |
+| `boy s json` | search names, descriptions and commands |
+| `boy u` | update everything that is not kept, then offer to remove old versions |
+| `boy u jq` | update one program, a kept one too, and no longer keep it |
+
+A kept version stays until you name it. So `boy i jq@1.7.1` is also the way back when a new version is bad.
+
+## Programs
+
+```
+$ boy s json
+jq  Command-line JSON processor
+yq  Command-line YAML, JSON and XML processor
+```
+
+`boy s` alone shows the whole list, and each program is a file in [defs/](defs). Some of them, all open source and downloaded from GitHub:
+
+| For | Programs |
+|---|---|
+| Terminal | `ripgrep` `fd` `bat` `fzf` `zoxide` `jq` `yq` `just` `hyperfine` |
+| Shell | `nushell` `powershell` `starship` |
+| Editors | `neovim` `helix` and `zed`, a desktop app |
+| Git | `gh` `lazygit` |
+| Python | `python` `uv` `ruff` `ty` |
+| Scala | `scala` `scala-cli` `sbt` `scalafmt` `coursier` |
+| Dotfiles | [`moy`](https://github.com/olehbohatyi/moy), my other tool |
+
+## One file per program
+
+The file says where the version comes from, where the download is and what is inside. This is all of `ripgrep` for an Intel Mac:
+
+```toml
+[main]
+name = "ripgrep"
+info = "Fast recursive text search (rg)"
+repo = "BurntSushi/ripgrep"
+tags = "{version}"
+bins = ["rg"]
+sums = "{file}.sha256"
+
+[plat]
+macos-amd64 = { file = "ripgrep-{version}-x86_64-apple-darwin.tar.gz", path = "ripgrep-{version}-x86_64-apple-darwin/rg" }
+```
+
+There is no code for any particular program, and `boy` guesses nothing. The parts fit together like building blocks:
+
+| Part | Can be |
+|---|---|
+| Version | a GitHub release, or any page with a `jq` query that picks the version out |
+| Download | a GitHub release, or any link built from the version |
+| Format | `.tar.gz`, `.tar.xz`, `.zip`, `.dmg` or a bare binary |
+| Check | a SHA-256 or SHA-1 checksum, and for apps the developer's signature |
+| Shell | variables and a startup command, see [Shell setup](#shell-setup) |
+| Traces | the settings, caches and logs the program leaves, see [Removing](#removing) |
+
+`boy` is one of these files too, so it updates itself like any other program.
+
+To add a program, put its file into `defs/` in this repository. It needs no new release: the next `boy u` brings it to everyone. To try a file first, copy it to `~/.boy/defs/` and run `boy i`. The next `boy u` replaces that folder. All keys are described in [docs/prd.md](docs/prd.md#62-definition-format).
+
+## The folder
+
+```
+~/.boy/
+  bins/       the commands, as links
+  pkgs/       the programs: pkgs/<name>/<version>/
+  defs/       a copy of the registry
+  temp/       downloads in progress
+  init.sh     setup for your shell
+  lock.toml   what is installed
+```
+
+Every release is kept whole, so a program finds the files that come with it. The links are relative:
+
+```
+~/.boy/bins/rg -> ../pkgs/ripgrep/16.0.0/ripgrep-16.0.0-x86_64-apple-darwin/rg
+```
+
+So you can move the whole folder, and it keeps working. Only the `source` line in your shell startup file needs the new path.
+
+To start with another folder, set `BOY_HOME` for the install script:
+
+```sh
+curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | BOY_HOME=~/tools sh
+```
+
+## Shell setup
+
+Some programs need more than a command: `starship`, `zoxide` and `fzf` want a line in your `.zshrc`, others want a variable. `boy` writes all of it into one file, `~/.boy/init.sh`:
+
+```sh
+eval "$("$boy_home/bins/starship" init "$boy_shell")"
+eval "$("$boy_home/bins/zoxide" init "$boy_shell")"
+```
+
+Install `starship`, and the next terminal has the new prompt. Remove it, and its line is gone too. It works in zsh and bash, and your own startup file stays as it is.
+
+## Apps
+
+Desktop apps work the same way: `boy i zed` puts `Zed.app` into `/Applications`, and the `zed` command into your terminal.
+
+- **Signature.** `boy` checks the developer's signature of every app before it changes anything. An update must come from the same developer as the app you have.
+- **Already installed by hand?** `boy` offers to take the app over, and your settings stay:
+
+  ```
+  take over /Applications/Zed.app 1.33.0? [y/N]
+  ```
+
+  An app from Homebrew or the App Store is left alone, and `boy` tells you who owns it.
+- **Updated itself?** Fine. `boy u` sees the new version and only corrects its record.
+- **Running?** Before an update `boy` asks you to quit the app, and changes nothing until then.
+
+## Removing
+
+A program leaves things in your home: settings, caches, logs. `boy` knows where, for the programs that list it, and asks:
+
+```
+$ boy r zed
+removed zed 1.33.0
+zed left these behind:
+  ~/.config/zed (12 KB)
+  ~/Library/Application Support/Zed (310 MB)
+  ~/Library/Caches/Zed (4 MB)
+remove these too? they go to the Trash [y/N]
+```
+
+Enter means no. With `y` they go to the Trash, so a mistake can be undone.
+
+To remove `boy` itself, first remove your apps with `boy r`, since they are in `/Applications`. Then delete `~/.boy` and the `source` line.
+
+## When something goes wrong
+
+A program is downloaded, checked and unpacked in `temp/`, and only then put in place. If any step fails, everything is as it was: the old version, its commands and the list of what is installed.
+
+| Problem | What `boy` does |
+|---|---|
+| wrong checksum or signature | refuses, and the old version stays |
+| no connection, or a busy server | tries 4 more times, then names the site |
+| one program fails in `boy u` | says which one, and updates the others |
+| a command of that name is there already | leaves it alone and warns |
+
+## Good to know
+
+- `boy` writes only to `~/.boy`. The exceptions are apps, which go to `/Applications`, and the Trash, after your yes.
+- Some authors publish no checksums. `boy` says so and installs the program unverified: ``warning: `zoxide` has no checksum file; inserting unverified``.
+- `boy` does not install what a program needs. `sbt` needs Java, and its description says so.
+- There is one installed version of a program at a time.
+- `boy s` works offline after the first time. It shows the registry as of the last `boy u`.
+- With no one to answer, for example in a script, `boy` takes the safe answer: it takes over nothing, and settings and old versions stay.
+- It uses no GitHub API, only public links. So there is no rate limit to run into.
+- Exit codes: `0` fine, `1` error, `2` unknown command.
+
+## Build
+
+You need [Rust](https://rustup.rs), nothing else. The right version comes by itself, from [rust-toolchain.toml](rust-toolchain.toml).
+
+```sh
+cargo build --release
+```
+
+The program is `target/release/boy`. To try it without touching your `~/.boy`, give it another folder:
+
+```sh
+BOY_HOME=/tmp/boy target/release/boy i jq
+```
+
+On Apple Silicon you can build it the same way, but I do not test it there.
+
+## Under development
+
+`boy` is young, and things still change. Planned:
+
+- an install for the whole system, next to the one for a single user
+- ready binaries for Linux and for Macs with Apple Silicon
+- more programs in the registry
+
+And small improvements all the time. How it works in detail, and why, is in [docs/prd.md](docs/prd.md).
 
 ## License
 
