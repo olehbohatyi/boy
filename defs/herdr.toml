@@ -1,0 +1,24 @@
+[main]
+name = "herdr"
+info = "Terminal multiplexer for coding agents"
+repo = "herdrdev/herdr"
+bins = ["herdr"]
+# The release has no checksum file; this is the page herdr's own installer uses. It has
+# the hashes from 0.8.0 on.
+sums = { json = "https://herdr.dev/latest.json", pick = '.releases[$version].sha256[$file | ltrimstr("herdr-")]' }
+
+# `herdr update` puts a file in place of boy's link, and it cannot be turned off.
+[init]
+note = "update it with `boy u`, not with `herdr update`"
+
+# Settings, sessions and logs, then its rules for agents. ~/.herdr/worktrees has git
+# checkouts of the user, so boy leaves it.
+[data]
+dirs = [
+  "~/.config/herdr",
+  "~/.local/state/herdr",
+]
+
+[plat]
+macos-amd64 = { file = "herdr-macos-x86_64", path = "herdr" }
+macos-arm64 = { file = "herdr-macos-aarch64", path = "herdr" }
