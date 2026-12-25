@@ -212,24 +212,30 @@ fn info(app: &Path, key: &str) -> Result<String> {
 /// The Team ID of the app's signature, after checking with `codesign <verify>` that the
 /// signature is valid, and that Apple gave that team its certificate.
 fn team_of(app: &Path, verify: &[&str]) -> Result<String> {
-    let check = |args: &[&str]| -> Result<()> {
-        let out = codesign(args, app)?;
-        if !out.status.success() {
-            bail!(
-                "the signature of {} is not valid: {}",
-                show(app),
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        Ok(())
-    };
-    check(verify)?;
+    check_signature(app, verify)?;
     let team = shown_team(app)?;
     // A certificate anyone can make for themselves may name any team. The files were
     // checked above, so they are not read again.
     let by_apple = format!("-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
-    check(&["--verify", "--ignore-resources", &by_apple])?;
+    check_signature(app, &["--verify", "--ignore-resources", &by_apple])?;
     Ok(team)
+}
+
+/// Check that nothing in the app at `app` differs from what its developer signed.
+pub fn check_intact(app: &Path) -> Result<()> {
+    check_signature(app, &["--verify", "--strict"])
+}
+
+fn check_signature(app: &Path, args: &[&str]) -> Result<()> {
+    let out = codesign(args, app)?;
+    if !out.status.success() {
+        bail!(
+            "the signature of {} is not valid: {}",
+            show(app),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 /// The Team ID the app's signature names, not verified.
@@ -260,37 +266,32 @@ fn team_in(shown: &str) -> Option<String> {
         .map(String::from)
 }
 
-/// Copy `app` out of the release `file` (a `.dmg` or a `.zip`, as `form` says) into
-/// `folder`, then call `record` with its full path.
+/// Copy the app `opened` holds into `folder`, then call `record` with its full path.
 /// The copy gets a hidden name first and is renamed in one step, so `folder` never
 /// holds a half app. `old` is the app boy put there before, which this one replaces.
 /// `check` looks at the copy before anything is replaced. On any error, `check` and
 /// `record` failing too, `folder` is left as it was.
-#[allow(clippy::too_many_arguments)]
 pub fn place(
-    file: &Path,
-    form: pack::Form,
-    app: &str,
-    mount: &Path,
+    opened: &pack::Opened,
     folder: &Path,
     old: Option<&Path>,
     check: impl FnOnce(&Path) -> Result<()>,
     record: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
+    let app = opened.name();
     let path = folder.join(app);
     // The place for the new app must be free, unless what is there is the old one.
-    let free = || match old {
-        Some(old) if old == path => Ok(()),
-        _ => check_free(folder, app),
-    };
-    free()?;
+    match old {
+        Some(old) if old == path => {}
+        _ => check_free(folder, app)?,
+    }
     let staged: PathBuf = folder.join(format!(".{app}.boy-part"));
     // Only boy uses this name: it is left over from a run that was killed.
     if staged.exists() {
         std::fs::remove_dir_all(&staged)
             .with_context(|| format!("cannot delete {}", show(&staged)))?;
     }
-    pack::copy_app(file, form, app, mount, &staged)?;
+    opened.copy(&staged)?;
     let mut undo = Undo::default();
     undo.add({
         let staged = staged.clone();
@@ -329,6 +330,22 @@ pub mod tests {
         let folder = dir.path().join("Applications");
         std::fs::create_dir(&folder).unwrap();
         (dir, dmg, folder)
+    }
+
+    /// Open the release `file`, place its app and close it again.
+    #[allow(clippy::too_many_arguments)]
+    fn place_from(
+        file: &Path,
+        form: pack::Form,
+        app: &str,
+        mount: &Path,
+        folder: &Path,
+        old: Option<&Path>,
+        check: impl FnOnce(&Path) -> Result<()>,
+        record: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        let opened = pack::Opened::new(file, form, app, mount)?;
+        place(&opened, folder, old, check, record)
     }
 
     fn names(folder: &Path) -> Vec<String> {
@@ -488,7 +505,7 @@ pub mod tests {
         let part = dir.path().join("test-1.0.part");
         std::fs::rename(&dmg, &part).unwrap();
 
-        place(
+        place_from(
             &part,
             pack::Form::Dmg,
             "Test.app",
@@ -514,7 +531,7 @@ pub mod tests {
         std::fs::create_dir(folder.join("Test.app")).unwrap();
         std::fs::write(folder.join("Test.app/mine"), "x").unwrap();
 
-        let err = place(
+        let err = place_from(
             &dmg,
             pack::Form::Dmg,
             "Test.app",
@@ -536,7 +553,7 @@ pub mod tests {
     fn nothing_is_left_when_the_app_cannot_be_recorded() {
         let (dir, dmg, folder) = setup();
 
-        let err = place(
+        let err = place_from(
             &dmg,
             pack::Form::Dmg,
             "Test.app",
@@ -558,7 +575,7 @@ pub mod tests {
         let mount = dir.path().join("mount");
 
         assert!(
-            place(
+            place_from(
                 &dmg,
                 pack::Form::Dmg,
                 "Other.app",
@@ -590,7 +607,7 @@ pub mod tests {
             let old = old_app(&folder, name);
             let mount = dir.path().join("mount");
 
-            place(
+            place_from(
                 &dmg,
                 pack::Form::Dmg,
                 "Test.app",
@@ -613,7 +630,7 @@ pub mod tests {
         let old = old_app(&folder, "Test.app");
         let mount = dir.path().join("mount");
 
-        let err = place(
+        let err = place_from(
             &dmg,
             pack::Form::Dmg,
             "Test.app",
@@ -638,7 +655,7 @@ pub mod tests {
         let mount = dir.path().join("mount");
 
         assert!(
-            place(
+            place_from(
                 &dmg,
                 pack::Form::Dmg,
                 "Test.app",
@@ -660,7 +677,7 @@ pub mod tests {
         let old = old_app(&folder, "Test.app");
         let mount = dir.path().join("mount");
 
-        let err = place(
+        let err = place_from(
             &dmg,
             pack::Form::Dmg,
             "Test.app",
@@ -722,7 +739,7 @@ pub mod tests {
         let _running = Running::in_app(&old);
         let mount = dir.path().join("mount");
 
-        let err = place(
+        let err = place_from(
             &dmg,
             pack::Form::Dmg,
             "Test.app",
@@ -782,7 +799,7 @@ pub mod tests {
             let folder = dir.path().join("Applications");
             std::fs::create_dir(&folder).unwrap();
             let mut seen = None;
-            place(
+            place_from(
                 &part,
                 form,
                 app,

@@ -84,6 +84,23 @@ impl Home {
     }
 }
 
+/// A file in `temp/` that is deleted when dropped, on whatever way out.
+pub struct Part(pub PathBuf);
+
+impl std::ops::Deref for Part {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Delete a folder nothing needs any more; a failure only leaves clutter, so it warns.
 pub fn discard(dir: &Path) {
     if let Err(e) = std::fs::remove_dir_all(dir) {

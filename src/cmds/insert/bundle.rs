@@ -13,7 +13,7 @@ use crate::from;
 use crate::home::Home;
 use crate::line::Step;
 use crate::lock::{Entry, Lock, Place};
-use crate::pack::{self, Form};
+use crate::pack::{Form, Opened};
 use crate::rels::Release;
 use crate::talk::{self, show};
 use crate::undo::Undo;
@@ -74,24 +74,11 @@ pub(super) fn take_over(
     let release = from::release(def, pin)?;
     let version = &release.version;
     let part = fetch(home, &release)?;
-    let mount = home.temp().join(format!("{name}-{version}.mount"));
-    let step = Step::new(&release.title(), "checking");
-    let decided = pack::with_app(
-        &part,
-        Form::of(&release.file),
-        &release.path,
-        &mount,
-        |app| apps::Bundle::released(app, def.plst()),
-    )
-    .and_then(|theirs| plan_take_over(&mine, &theirs, version, pin.is_some()));
-    drop(step);
-    let replace = match decided {
-        Ok(replace) => replace,
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            return Err(e.context(not_mine()));
-        }
-    };
+    // Open until the end: what is looked at now is what is copied after the yes.
+    let opened = open(home, &release, &part).with_context(not_mine)?;
+    let replace = check_app(&release, opened.app(), None)
+        .and_then(|theirs| plan_take_over(&mine, &theirs, version, pin.is_some()))
+        .with_context(not_mine)?;
 
     let question = if replace {
         format!(
@@ -103,24 +90,20 @@ pub(super) fn take_over(
         format!("take over {} {}? [y/N] ", show(path), mine.version)
     };
     // A running app cannot be replaced: say so before asking.
-    if replace && let Err(e) = apps::check_not_running(path) {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
+    if replace {
+        apps::check_not_running(path)?;
     }
     let mut answers = answers;
     if !talk::ask(&question, false, &mut answers) {
-        let _ = std::fs::remove_file(&part);
         bail!("{}", not_mine());
     }
 
     let pinned = pin.is_some();
-    let done = if replace {
-        place_app(home, &release, pinned, &part, Some(path), folder)
+    if replace {
+        place_app(home, &release, pinned, &opened, Some(path), folder)?;
     } else {
-        record_app(home, &installed, pinned, path, None)
-    };
-    let _ = std::fs::remove_file(&part);
-    done?;
+        record_app(home, &installed, pinned, path, None)?;
+    }
     let pinned = if pinned { " (keep)" } else { "" };
     if replace {
         println!("took over {name} {} -> {version}{pinned}", mine.version);
@@ -171,9 +154,7 @@ pub(super) fn put_app(
     }
 
     let part = fetch(home, release)?;
-    let placed = place_app(home, release, pinned, &part, old_path, folder);
-    let _ = std::fs::remove_file(&part);
-    placed?;
+    install_app(home, release, pinned, &part, old_path, folder)?;
     if let Some(old) = old {
         let commands: Vec<String> = release.bins.iter().map(|(name, _)| name.clone()).collect();
         drop_old_links(home, old, &commands);
@@ -181,48 +162,73 @@ pub(super) fn put_app(
     Ok(())
 }
 
-/// Copy the app out of the downloaded `.dmg` or `.zip` at `part` into `folder`, replacing the
-/// app at `old_path`, and record it. The copy must be validly signed, and by the same
-/// developer as the app it replaces.
-fn place_app(
+/// Open the downloaded `.dmg` or `.zip` at `part` once, check the app in it, and put it
+/// into `folder` in place of the app at `old`.
+fn install_app(
     home: &Home,
     release: &Release,
     pinned: bool,
     part: &Path,
+    old: Option<&Path>,
+    folder: &Path,
+) -> Result<()> {
+    let opened = open(home, release, part)?;
+    check_app(release, opened.app(), old)?;
+    place_app(home, release, pinned, &opened, old, folder)
+}
+
+fn open(home: &Home, release: &Release, part: &Path) -> Result<Opened> {
+    let _step = Step::new(&release.title(), "opening");
+    let Release { name, version, .. } = release;
+    let mount = home.temp().join(format!("{name}-{version}.mount"));
+    Opened::new(part, Form::of(&release.file), &release.path, &mount)
+}
+
+/// Check the app of a release while it is still in its file, so that a refused one is
+/// never copied: it has the files of its commands, a valid signature and, when it is to
+/// replace the app at `old`, the same developer.
+fn check_app(release: &Release, app: &Path, old: Option<&Path>) -> Result<apps::Bundle> {
+    if let Some((_, missing)) = release.bins.iter().find(|(_, f)| !app.join(f).is_file()) {
+        bail!(
+            "`{}` is not in `{}` (check `bins`)",
+            show(missing),
+            release.path
+        );
+    }
+    let _step = Step::new(&release.title(), "checking");
+    let new = apps::Bundle::released(app, &release.plst)?;
+    if let Some(old) = old.filter(|old| old.exists()) {
+        let name = &release.name;
+        new.check_replaces(old).with_context(|| {
+            format!(
+                "{} stays as it is; if the change of developer is expected, run `boy r {name}`, then `boy i {name}`",
+                show(old)
+            )
+        })?;
+    }
+    Ok(new)
+}
+
+/// Copy the checked app into `folder`, replacing the app at `old_path`, and record it. The
+/// signature is checked again on the copy: a disk may be full or broken.
+fn place_app(
+    home: &Home,
+    release: &Release,
+    pinned: bool,
+    opened: &Opened,
     old_path: Option<&Path>,
     folder: &Path,
 ) -> Result<()> {
-    let Release { name, version, .. } = release;
-    let mount = home.temp().join(format!("{name}-{version}.mount"));
-    let check = |app: &Path| {
-        if let Some((_, missing)) = release.bins.iter().find(|(_, f)| !app.join(f).is_file()) {
-            bail!(
-                "`{}` is not in `{}` (check `bins`)",
-                show(missing),
-                release.path
-            );
-        }
-        let _step = Step::new(&release.title(), "checking");
-        let new = apps::Bundle::released(app, &release.plst)?;
-        match old_path {
-            Some(old) if old.exists() => new.check_replaces(old).with_context(|| {
-                format!(
-                    "{} stays as it is; if the change of developer is expected, run `boy r {name}`, then `boy i {name}`",
-                    show(old)
-                )
-            }),
-            _ => Ok(()),
-        }
-    };
-    let _step = Step::new(&release.title(), "copying");
+    let title = release.title();
+    let _step = Step::new(&title, "copying");
     apps::place(
-        part,
-        Form::of(&release.file),
-        &release.path,
-        &mount,
+        opened,
         folder,
         old_path,
-        check,
+        |copy| {
+            let _step = Step::new(&title, "checking");
+            apps::check_intact(copy)
+        },
         |path| record_app(home, release, pinned, path, old_path),
     )
 }
@@ -370,7 +376,7 @@ mod tests {
             ))
             .unwrap();
             let release = Release::of(&def, "2.0").unwrap();
-            let err = place_app(&home, &release, false, &dmg, None, &folder);
+            let err = install_app(&home, &release, false, &dmg, None, &folder);
             assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
             assert!(!home.lock().exists());
             err.unwrap_err().to_string()
