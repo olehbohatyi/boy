@@ -57,9 +57,11 @@ impl Entry {
 /// An entry as it is written in `lock.toml`: an app has `kind = "app"` and `path`.
 #[derive(Serialize, Deserialize)]
 struct Raw {
-    version: String,
-    /// `pinned` before boy 0.8.7.
-    #[serde(default, alias = "pinned")]
+    /// `version` before boy 0.9.0.
+    #[serde(alias = "version")]
+    vers: String,
+    /// Written only when it is true. `pinned` before boy 0.8.7.
+    #[serde(default, alias = "pinned", skip_serializing_if = "std::ops::Not::not")]
     keep: bool,
     file: String,
     bins: Vec<String>,
@@ -83,7 +85,7 @@ impl TryFrom<Raw> for Entry {
             _ => Place::Pkgs,
         };
         Ok(Self {
-            version: raw.version,
+            version: raw.vers,
             keep: raw.keep,
             file: raw.file,
             bins: raw.bins,
@@ -99,7 +101,7 @@ impl From<Entry> for Raw {
             Place::App(path) => (Some(Kind::App), Some(path)),
         };
         Self {
-            version: entry.version,
+            vers: entry.version,
             keep: entry.keep,
             file: entry.file,
             bins: entry.bins,
@@ -122,9 +124,13 @@ impl Lock {
     fn parse(text: &str) -> Result<Self> {
         let table: toml::Table = toml::from_str(text)?;
         // The old form has one table `pkgs` holding the programs; a program named
-        // `pkgs` in the new form has its own `version`.
-        let old =
-            matches!(table.get("pkgs"), Some(toml::Value::Table(t)) if !t.contains_key("version"));
+        // `pkgs` in the new form has its own version.
+        let is_program = |t: &toml::Table| {
+            ["vers", "version"]
+                .iter()
+                .any(|key| t.get(*key).is_some_and(|v| v.is_str()))
+        };
+        let old = matches!(table.get("pkgs"), Some(toml::Value::Table(t)) if !is_program(t));
         let pkgs = if old {
             toml::from_str::<Old>(text)?.pkgs
         } else {
@@ -216,14 +222,24 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("pkgs") && !text.contains("pinned"), "{text}");
+        assert!(
+            text.contains("vers = \"1.7.1\"") && !text.contains("version"),
+            "{text}"
+        );
+        // `keep` is there only for the program that is kept.
+        assert_eq!(text.matches("keep").count(), 1, "{text}");
         assert_eq!(Lock::load(&path).unwrap().pkgs, lock.pkgs);
     }
 
     #[test]
     fn a_program_named_pkgs_is_not_the_old_form() {
-        let text = "[pkgs]\nversion = \"1\"\nfile = \"x\"\nbins = []\n";
-        let lock = Lock::parse(text).unwrap();
-        assert_eq!(lock.pkgs["pkgs"].version, "1");
+        for key in ["vers", "version"] {
+            let text = format!("[pkgs]\n{key} = \"1\"\nfile = \"x\"\nbins = []\n");
+            assert_eq!(Lock::parse(&text).unwrap().pkgs["pkgs"].version, "1");
+        }
+        // The old form with a program named `vers`.
+        let text = "[pkgs.vers]\nversion = \"1\"\nfile = \"x\"\nbins = []\n";
+        assert_eq!(Lock::parse(text).unwrap().pkgs["vers"].version, "1");
     }
 
     #[test]

@@ -57,25 +57,24 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - The default location on first install is `~/.boy`.
 - **One boy at a time:** a command that changes the home (`i`, `r`, `u`, and the first `s`, which fetches the registry) locks the home folder until it ends. Another one prints `waiting for another boy to finish` and waits. The system lets go of the lock however boy ends. `boy l` and `boy s` only read and do not wait.
 - Under the lock nobody else uses `temp/`, so boy first deletes what a killed boy left there, and unmounts an image it left mounted. A program that was set aside there stays: it may be the only copy.
-- `lock.toml` records each package in a table of its own name: version, `keep` (whether boy keeps this version, section 8), the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over:
+- `lock.toml` records each package in a table of its own name: `vers`, the version, `keep = true` when boy keeps this version (section 8; without it boy updates the program), the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over:
 
   ```toml
   [jq]
-  version = "1.7.1"
+  vers = "1.7.1"
   keep = true
   file = "jq-macos-amd64"
   bins = ["jq"]
 
   [zed]
-  version = "1.33.0"
-  keep = false
+  vers = "1.33.0"
   file = "Zed-x86_64.dmg"
   bins = ["zed"]
   kind = "app"
   path = "/Applications/Zed.app"
   ```
 
-  boy 0.8.6 and older wrote `[pkgs.<name>]` tables and `pinned` instead of `keep`. boy still reads that form, and the next insert, update or remove writes the file in the form above. A boy older than 0.8.7 does not read the new form: it sees nothing installed.
+  boy 0.8.6 and older wrote `[pkgs.<name>]` tables and `pinned` instead of `keep`. boy still reads that form, and the next insert, update or remove writes the file in the form above. A boy older than 0.8.7 does not read the new form: it sees nothing installed. boy 0.8.7 to 0.8.12 wrote `version` instead of `vers`, and `keep = false` too; boy still reads that, but those versions cannot read `vers`.
 - The one place outside the boy folder boy ever writes is `/Applications`, and only for `kind = "app"`. Besides that app, boy removes only the traces a definition lists in `[data]` (section 6.6), only when the user says yes, and moves them to `~/.Trash`, which is the other place outside the boy folder it writes to.
 
 ## 6. Registry
