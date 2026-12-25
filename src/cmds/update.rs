@@ -14,6 +14,7 @@ use crate::http;
 use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::rels::Release;
+use crate::stop;
 use crate::sync;
 use crate::talk::{self, show};
 
@@ -34,6 +35,7 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     // 1. Refresh the registry. Offline, the local copy still lets boy check versions.
     eprintln!("updating the registry");
     if let Err(e) = sync::refresh(home) {
+        stop::check()?;
         warn!("{e:#} (using the local copy)");
     }
 
@@ -46,6 +48,7 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     if let Some(line) = status(&updated, &failed, &unchecked) {
         println!("{line}");
     }
+    stop::check()?;
 
     // Whatever was updated, `init.sh` must match what is installed. This also makes
     // it after an update by a boy that did not write it yet.
@@ -114,6 +117,11 @@ fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> U
             continue;
         }
         match upgrade(home, name, entry, folder) {
+            // Not a failure of this program; what was updated before it stays.
+            Err(_) if stop::asked() => {
+                done.unchecked.push(name.clone());
+                break;
+            }
             Ok(Some(change)) => done.updated.push(change),
             Ok(None) => {}
             // The retries already said which host is down; say it once, not per program.

@@ -16,6 +16,7 @@ mod pack;
 mod page;
 mod pick;
 mod rels;
+mod stop;
 mod sums;
 mod sync;
 mod undo;
@@ -46,6 +47,7 @@ fn help(folder: &str) -> String {
 }
 
 fn main() -> ExitCode {
+    stop::listen();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
@@ -59,6 +61,11 @@ fn main() -> ExitCode {
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
+        // Whatever the step that was stopped says about it. 130 is what a shell gives.
+        Err(_) if stop::asked() => {
+            say_error("stopped");
+            ExitCode::from(130)
+        }
         Err(e) => {
             say_error(&format!("{e:#}"));
             ExitCode::FAILURE
@@ -72,6 +79,15 @@ fn say_error(text: &str) {
 
 fn run(cmd: &str, args: &[&str]) -> Result<()> {
     let home = home::Home::discover()?;
+    // Held until the command ends: one boy at a time changes the home.
+    let _held = match (cmd, args) {
+        ("i", [_]) => {
+            home.ensure()?;
+            home.hold()?
+        }
+        ("r", [_]) | ("u", [] | [_]) => home.hold()?,
+        _ => None,
+    };
     match (cmd, args) {
         ("i", [arg]) => match arg.split_once('@') {
             Some((name, version)) => insert::insert(&home, name, Some(version)),

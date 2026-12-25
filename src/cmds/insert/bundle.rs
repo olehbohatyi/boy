@@ -15,6 +15,7 @@ use crate::line::Step;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{Form, Opened};
 use crate::rels::Release;
+use crate::stop;
 use crate::talk::{self, show};
 use crate::undo::Undo;
 
@@ -227,7 +228,8 @@ fn place_app(
         old_path,
         |copy| {
             let _step = Step::new(&title, "checking");
-            apps::check_intact(copy)
+            apps::check_intact(copy)?;
+            stop::check()
         },
         |path| record_app(home, release, pinned, path, old_path),
     )
