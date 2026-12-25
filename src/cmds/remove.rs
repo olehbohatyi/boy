@@ -100,6 +100,7 @@ fn remove_app(
 ) -> Result<()> {
     let mut undo = Undo::default();
     let aside = if apps::check_removable(folder, path)? {
+        apps::check_not_running(path)?;
         Some(apps::set_aside(path, &mut undo)?)
     } else {
         None
@@ -371,6 +372,19 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, ["Mine.app"]);
+    }
+
+    #[test]
+    fn a_running_app_is_not_removed() {
+        let (dir, home) = setup();
+        let (folder, app) = app_inserted(dir.path(), &home);
+        let _running = apps::tests::Running::in_app(&app);
+
+        let err = remove_from(&home, "zed", &folder).unwrap_err().to_string();
+
+        assert!(err.contains("quit it"), "{err}");
+        assert!(app.is_dir());
+        assert!(recorded(&home));
     }
 
     #[test]

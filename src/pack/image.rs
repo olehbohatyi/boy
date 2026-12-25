@@ -312,8 +312,12 @@ fn read_aside(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHand
 pub mod tests {
     use super::*;
     use crate::pack::tests::app;
-    use crate::pack::{Form, How, copy_app, copy_with, run, with_app};
-    use anyhow::bail;
+    use crate::pack::tests::copy_app;
+    use crate::pack::{Form, How, Opened, run};
+
+    fn copy_with(how: How, file: &Path, app: &str, mount: &Path, dest: &Path) -> Result<()> {
+        Opened::with(how, file, app, mount)?.copy(dest)
+    }
 
     /// A `.dmg` with the content `fill` puts in its root.
     pub fn image(dir: &Path, fill: impl FnOnce(&Path)) -> std::path::PathBuf {
@@ -518,18 +522,14 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dmg = image(dir.path(), app);
         let mount = dir.path().join("mount");
-        let seen = with_app(&dmg, Form::Dmg, "Test.app", &mount, |at| {
-            Ok(at.join("Contents/MacOS/test").is_file())
-        })
-        .unwrap();
-        assert!(seen);
+        let opened = Opened::new(&dmg, Form::Dmg, "Test.app", &mount).unwrap();
+        assert!(opened.app().join("Contents/MacOS/test").is_file());
+        // Looked at and copied while it is mounted once.
+        opened.copy(&dir.path().join("Out.app")).unwrap();
+        assert!(opened.app().is_dir());
+        drop(opened);
         assert_unmounted(&mount, &dmg);
-        assert!(with_app(&dmg, Form::Dmg, "Other.app", &mount, |_| Ok(())).is_err());
-        assert_unmounted(&mount, &dmg);
-        let err = with_app(&dmg, Form::Dmg, "Test.app", &mount, |_| -> Result<()> {
-            bail!("odd")
-        });
-        assert_eq!(err.unwrap_err().to_string(), "odd");
+        assert!(Opened::new(&dmg, Form::Dmg, "Other.app", &mount).is_err());
         assert_unmounted(&mount, &dmg);
     }
 
