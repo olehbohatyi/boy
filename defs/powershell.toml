@@ -11,6 +11,9 @@ sums = "hashes.sha256"
 json = "https://aka.ms/pwsh-buildinfo-lts"
 pick = '.ReleaseTag | ltrimstr("v")'
 
+[init]
+note = "the first start may take a minute: macOS checks the new files"
+
 # What pwsh leaves under the home: the profile, history and the user's modules, cache.
 [data]
 dirs = [
