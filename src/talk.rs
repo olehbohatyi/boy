@@ -1,6 +1,77 @@
-//! Questions to the user.
+//! Talking to the user: questions, colour, and paths as the user writes them.
 
-use std::io::BufRead;
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+/// Print a warning: something was left out or left alone, and boy goes on.
+macro_rules! warn {
+    ($($arg:tt)*) => {
+        eprintln!(
+            "{} {}",
+            $crate::talk::Color::Yellow.on_stderr("warning:"),
+            format_args!($($arg)*)
+        )
+    };
+}
+
+/// A colour for a word on a terminal. In a file or a pipe, and with `NO_COLOR` set, the
+/// word stays plain.
+#[derive(Clone, Copy)]
+pub enum Color {
+    Red,
+    Green,
+    Yellow,
+}
+
+impl Color {
+    pub fn on_stderr(self, text: &str) -> String {
+        self.paint(text, wanted(std::io::stderr().is_terminal()))
+    }
+
+    /// `text` in this colour, or as it is without `color`.
+    pub fn paint(self, text: &str, color: bool) -> String {
+        let code = match self {
+            Self::Red => 31,
+            Self::Green => 32,
+            Self::Yellow => 33,
+        };
+        if color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+}
+
+/// Whether what boy prints on stdout gets colours.
+pub fn color() -> bool {
+    wanted(std::io::stdout().is_terminal())
+}
+
+fn wanted(terminal: bool) -> bool {
+    terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+}
+
+/// Print without panicking when the reader is gone (`boy s | head`).
+pub fn print(text: &str) {
+    let _ = std::io::stdout().write_all(text.as_bytes());
+}
+
+/// A path as the user writes it: `~/...` inside the user's home.
+pub fn show(path: &Path) -> String {
+    tilde(path, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+}
+
+fn tilde(path: &Path, home: Option<&Path>) -> String {
+    let inside = home
+        .filter(|home| home.is_absolute())
+        .and_then(|home| path.strip_prefix(home).ok());
+    match inside {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
 
 /// Ask a yes/no question. An empty answer means `default`; no answer at all (closed
 /// input) always means no, so a script never says yes by accident.
@@ -23,6 +94,24 @@ pub fn ask(question: &str, default: bool, input: &mut impl BufRead) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_in_the_home_folder_starts_with_a_tilde() {
+        let home = Some(Path::new("/Users/me"));
+        let shown = |path: &str| tilde(Path::new(path), home);
+        assert_eq!(shown("/Users/me/.boy"), "~/.boy");
+        assert_eq!(shown("/Users/me"), "~");
+        assert_eq!(shown("/Users/me2/.boy"), "/Users/me2/.boy");
+        assert_eq!(shown("bin/jq"), "bin/jq");
+        assert_eq!(tilde(Path::new("/x"), None), "/x");
+        assert_eq!(tilde(Path::new("/x"), Some(Path::new(""))), "/x");
+    }
+
+    #[test]
+    fn colour_only_when_wanted() {
+        assert_eq!(Color::Green.paint("1.8.2", false), "1.8.2");
+        assert_eq!(Color::Green.paint("1.8.2", true), "\x1b[32m1.8.2\x1b[0m");
+    }
 
     #[test]
     fn an_empty_answer_is_the_default_and_closed_input_is_no() {

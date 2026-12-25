@@ -8,6 +8,7 @@ use crate::defs::Def;
 use crate::home::Home;
 use crate::lock::Lock;
 use crate::sync;
+use crate::talk::{self, Color, show};
 
 pub fn search(home: &Home, query: Option<&str>) -> Result<()> {
     // Only the very first search fetches the registry; after that it works offline.
@@ -25,7 +26,7 @@ pub fn search(home: &Home, query: Option<&str>) -> Result<()> {
         }
         return Ok(());
     }
-    print!("{}", render(&found, &lock));
+    talk::print(&render(&found, &lock, talk::color()));
     Ok(())
 }
 
@@ -38,7 +39,7 @@ fn has_definitions(dir: &Path) -> bool {
 /// Every definition in the folder, sorted by name. A broken file is skipped with a warning.
 fn load_all(dir: &Path) -> Result<Vec<Def>> {
     let mut all = Vec::new();
-    for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", show(dir)))? {
         let path = entry?.path();
         let Some(name) = path
             .file_name()
@@ -49,7 +50,7 @@ fn load_all(dir: &Path) -> Result<Vec<Def>> {
         };
         match Def::load(dir, name) {
             Ok(def) => all.push(def),
-            Err(e) => eprintln!("warning: skipping {}: {e:#}", path.display()),
+            Err(e) => warn!("skipping {}: {e:#}", show(&path)),
         }
     }
     all.sort_by(|a, b| a.main.name.cmp(&b.main.name));
@@ -66,28 +67,51 @@ fn matches(def: &Def, query: Option<&str>) -> bool {
         || def.commands().any(|b| b.to_lowercase().contains(&q))
 }
 
-/// One line per program, aligned; installed ones are marked with their version:
+/// The most characters of a version `boy s` shows; `boy l` shows all of it.
+const VERSION: usize = 12;
+
+/// One line per program, aligned, installed ones with their version. With names of up to
+/// 12 characters and descriptions of up to 50, as the registry has, a line fits into 80:
 ///
 /// ```text
-/// hyperfine  Command-line benchmarking tool
-/// jq         Command-line JSON processor      inserted 1.8.2
+/// hyperfine         Command-line benchmarking tool
+/// jq         1.8.2  Command-line JSON processor
 /// ```
-fn render(found: &[&Def], lock: &Lock) -> String {
-    let name_w = found.iter().map(|d| d.main.name.len()).max().unwrap_or(0);
-    let info_w = found.iter().map(|d| d.main.info.len()).max().unwrap_or(0);
+fn render(found: &[&Def], lock: &Lock, color: bool) -> String {
+    let rows: Vec<(&str, String, &str)> = found
+        .iter()
+        .map(|def| {
+            let name = def.main.name.as_str();
+            let version = lock.pkgs.get(name).map(|e| short(&e.version));
+            (name, version.unwrap_or_default(), def.main.info.as_str())
+        })
+        .collect();
+    let name_w = rows.iter().map(|(n, ..)| n.len()).max().unwrap_or(0);
+    let ver_w = rows.iter().map(|(_, v, _)| v.chars().count()).max();
+    let ver_w = ver_w.unwrap_or(0);
     let mut out = String::new();
-    for def in found {
-        let line = match lock.pkgs.get(&def.main.name) {
-            Some(e) => format!(
-                "{:name_w$}  {:info_w$}  inserted {}",
-                def.main.name, def.main.info, e.version
-            ),
-            None => format!("{:name_w$}  {}", def.main.name, def.main.info),
-        };
-        out.push_str(line.trim_end());
+    for (name, version, info) in rows {
+        out.push_str(&format!("{name:name_w$}  "));
+        // Nothing of these is installed: no empty column.
+        if ver_w > 0 {
+            // Padded first: the codes of a colour have no width on the screen.
+            let version = format!("{version:ver_w$}");
+            out.push_str(&Color::Green.paint(&version, color));
+            out.push_str("  ");
+        }
+        out.push_str(info);
         out.push('\n');
     }
     out
+}
+
+/// A long version cut to `VERSION` characters, such as `0.2026.12.1…`.
+fn short(version: &str) -> String {
+    if version.chars().count() <= VERSION {
+        return version.to_string();
+    }
+    let start: String = version.chars().take(VERSION - 1).collect();
+    format!("{start}…")
 }
 
 #[cfg(test)]
@@ -113,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_aligned_with_inserted_marker() {
+    fn renders_aligned_with_the_installed_version() {
         let jq = def("jq", "Command-line JSON processor", &["jq"]);
         let hf = def(
             "hyperfine",
@@ -132,10 +156,22 @@ mod tests {
             },
         );
         assert_eq!(
-            render(&[&hf, &jq], &lock),
-            "hyperfine  Command-line benchmarking tool\n\
-             jq         Command-line JSON processor     inserted 1.8.2\n"
+            render(&[&hf, &jq], &lock, false),
+            "hyperfine         Command-line benchmarking tool\n\
+             jq         1.8.2  Command-line JSON processor\n"
         );
+        // None of them installed: no column for the version.
+        assert_eq!(
+            render(&[&jq], &Lock::default(), false),
+            "jq  Command-line JSON processor\n"
+        );
+    }
+
+    #[test]
+    fn a_long_version_is_cut() {
+        assert_eq!(short("1.8.2"), "1.8.2");
+        assert_eq!(short("123456789012"), "123456789012");
+        assert_eq!(short("0.2026.12.16.08.18.00"), "0.2026.12.1…");
     }
 
     #[test]
@@ -208,10 +244,13 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_definitions_all_have_a_description() {
+    fn the_registry_definitions_all_have_a_short_description() {
         let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
         for def in load_all(&defs).unwrap() {
             assert!(!def.main.info.is_empty(), "{} has no `info`", def.main.name);
+            // Longer ones do not fit into the 80 characters of a line of `boy s`.
+            let long = def.main.name.len() > 12 || def.main.info.chars().count() > 50;
+            assert!(!long, "{}: a name over 12 or `info` over 50", def.main.name);
         }
     }
 

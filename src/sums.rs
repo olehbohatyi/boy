@@ -13,6 +13,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use crate::page::Page;
+use crate::talk::show;
 
 /// The variables of a checksum query.
 pub const VARS: [&str; 3] = ["$version", "$part", "$file"];
@@ -181,7 +182,7 @@ fn is_hex(s: &str, len: usize) -> bool {
 
 fn hash_file<D: Digest>(path: &Path) -> Result<String> {
     let mut file =
-        std::fs::File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+        std::fs::File::open(path).with_context(|| format!("cannot read {}", show(path)))?;
     let mut hasher = D::new();
     let mut buf = vec![0; 64 * 1024];
     loop {

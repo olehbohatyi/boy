@@ -1,6 +1,6 @@
 [main]
 name = "copilot-cli"
-info = "GitHub Copilot in the terminal, an agentic coding tool"
+info = "GitHub Copilot, a coding agent in the terminal"
 repo = "github/copilot-cli"
 bins = ["copilot"]
 sums = "SHA256SUMS.txt"

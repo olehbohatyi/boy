@@ -21,6 +21,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/defs.rs`: program definitions (`defs/<name>.toml`), tag patterns, platform keys.
 - `src/rels.rs`: `Release`, a definition with its version filled in: link, file, paths, commands, checksum. The only place that fills placeholders for an install; the code after it sees no templates.
 - `src/lock.rs`: `lock.toml`.
+- `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macro `warn!` for every warning.
 - `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
 - `src/init.rs`: writing `<home>/init.sh` from the `[init]` tables of the installed programs (PRD §6.4).
 - `src/from.rs`: where the version comes from: a GitHub tag or `[vers]`.

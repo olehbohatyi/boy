@@ -4,10 +4,11 @@ use anyhow::Result;
 
 use crate::home::Home;
 use crate::lock::Lock;
+use crate::talk::{self, Color};
 
 pub fn listed(home: &Home) -> Result<()> {
     let lock = Lock::load(&home.lock())?;
-    print!("{}", render(&lock));
+    talk::print(&render(&lock, talk::color()));
     Ok(())
 }
 
@@ -18,7 +19,7 @@ pub fn listed(home: &Home) -> Result<()> {
 /// jq         1.7.1   keep
 /// just       1.59.0
 /// ```
-fn render(lock: &Lock) -> String {
+fn render(lock: &Lock, color: bool) -> String {
     if lock.pkgs.is_empty() {
         return "nothing inserted\n".into();
     }
@@ -32,7 +33,11 @@ fn render(lock: &Lock) -> String {
     let mut out = String::new();
     for (name, entry) in &lock.pkgs {
         let line = if entry.keep {
-            format!("{name:name_w$}  {:ver_w$}  keep", entry.version)
+            format!(
+                "{name:name_w$}  {:ver_w$}  {}",
+                entry.version,
+                Color::Yellow.paint("keep", color)
+            )
         } else {
             format!("{name:name_w$}  {}", entry.version)
         };
@@ -59,7 +64,7 @@ mod tests {
 
     #[test]
     fn empty() {
-        assert_eq!(render(&Lock::default()), "nothing inserted\n");
+        assert_eq!(render(&Lock::default(), false), "nothing inserted\n");
     }
 
     #[test]
@@ -69,7 +74,7 @@ mod tests {
         lock.pkgs.insert("jq".into(), entry("1.7.1", true));
         lock.pkgs.insert("hyperfine".into(), entry("2.0.0", false));
         assert_eq!(
-            render(&lock),
+            render(&lock, false),
             "hyperfine  2.0.0\n\
              jq         1.7.1   keep\n\
              just       1.59.0\n"

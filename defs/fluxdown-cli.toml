@@ -1,6 +1,6 @@
 [main]
 name = "fluxdown-cli"
-info = "Command line for the FluxDown download manager (fluxdown)"
+info = "Command line of the FluxDown download manager"
 repo = "zerx-lab/FluxDown"
 tags = "v{version}"
 bins = ["fluxdown"]

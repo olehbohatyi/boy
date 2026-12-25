@@ -1,6 +1,6 @@
 [main]
 name = "tern"
-info = "Terminal and workspace whose sessions outlive the window"
+info = "Terminal whose sessions outlive the window"
 repo = "stencil-hq/tern"
 kind = "app"
 bins = [{ tern = "Contents/MacOS/tern" }]

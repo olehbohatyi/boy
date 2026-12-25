@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::talk;
+use crate::talk::{self, show};
 
 /// The `[data]` table.
 #[derive(Debug, Deserialize)]
@@ -96,7 +96,7 @@ fn found(user: &Path, root: &Path, dirs: &[String]) -> Vec<Trace> {
             .zip(real.as_ref())
             .is_some_and(|(root, real)| root.starts_with(real) || real.starts_with(root));
         if !inside || overlaps {
-            eprintln!("warning: `{shown}` is not touched: it is outside your home or holds boy");
+            warn!("`{shown}` is not touched: it is outside your home or holds boy");
             continue;
         }
         traces.push(Trace {
@@ -134,7 +134,7 @@ fn show_size(bytes: u64) -> String {
 
 /// Move `path` into `trash`; a name that is already there gets a number.
 fn trash(trash: &Path, path: &Path) -> Result<PathBuf> {
-    std::fs::create_dir_all(trash).with_context(|| format!("cannot create {}", trash.display()))?;
+    std::fs::create_dir_all(trash).with_context(|| format!("cannot create {}", show(trash)))?;
     let name = path
         .file_name()
         .context("a trace has no name")?
@@ -147,7 +147,7 @@ fn trash(trash: &Path, path: &Path) -> Result<PathBuf> {
         n += 1;
     }
     std::fs::rename(path, &target)
-        .with_context(|| format!("cannot move {} to the Trash", path.display()))?;
+        .with_context(|| format!("cannot move {} to the Trash", show(path)))?;
     Ok(target)
 }
 
@@ -192,7 +192,7 @@ pub fn offer(
             Ok(_) => println!("moved {} to the Trash", t.shown),
             Err(e) => {
                 failed += 1;
-                eprintln!("warning: {e:#}");
+                warn!("{e:#}");
             }
         }
     }

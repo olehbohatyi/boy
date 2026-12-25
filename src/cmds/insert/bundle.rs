@@ -14,7 +14,7 @@ use crate::home::Home;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
 use crate::rels::Release;
-use crate::talk;
+use crate::talk::{self, show};
 use crate::undo::Undo;
 
 /// Take over the app at `path`, which boy did not put there: only one installed by
@@ -34,7 +34,7 @@ pub(super) fn take_over(
     let not_mine = || {
         format!(
             "{} already exists and boy did not put it there; remove or move it, then run this again",
-            path.display()
+            show(path)
         )
     };
     // Only a real app folder: a link, such as one into a Homebrew Caskroom, is not
@@ -46,11 +46,11 @@ pub(super) fn take_over(
     match apps::owner(path, &rooms) {
         Some(apps::Owner::Homebrew(cask)) => bail!(
             "{} was installed by Homebrew, so boy leaves it alone; to have it from boy, run `brew uninstall --cask {cask}`, then `boy i {name}`",
-            path.display()
+            show(path)
         ),
         Some(apps::Owner::AppStore) => bail!(
             "{} is from the App Store, so boy leaves it alone; to have it from boy, move it to the Trash, then run `boy i {name}`",
-            path.display()
+            show(path)
         ),
         None => {}
     }
@@ -64,8 +64,8 @@ pub(super) fn take_over(
     if let Some((_, missing)) = installed.bins.iter().find(|(_, f)| !path.join(f).is_file()) {
         bail!(
             "`{}` is not in {} (check `bins`); {}",
-            missing.display(),
-            path.display(),
+            show(missing),
+            show(path),
             not_mine()
         );
     }
@@ -93,11 +93,11 @@ pub(super) fn take_over(
     let question = if replace {
         format!(
             "take over {} {} and replace it with {version}? [y/N] ",
-            path.display(),
+            show(path),
             mine.version
         )
     } else {
-        format!("take over {} {}? [y/N] ", path.display(), mine.version)
+        format!("take over {} {}? [y/N] ", show(path), mine.version)
     };
     // A running app cannot be replaced: say so before asking.
     if replace && let Err(e) = apps::check_not_running(path) {
@@ -195,7 +195,7 @@ fn place_app(
         if let Some((_, missing)) = release.bins.iter().find(|(_, f)| !app.join(f).is_file()) {
             bail!(
                 "`{}` is not in `{}` (check `bins`)",
-                missing.display(),
+                show(missing),
                 release.path
             );
         }
@@ -204,7 +204,7 @@ fn place_app(
             Some(old) if old.exists() => new.check_replaces(old).with_context(|| {
                 format!(
                     "{} stays as it is; if the change of developer is expected, run `boy r {name}`, then `boy i {name}`",
-                    old.display()
+                    show(old)
                 )
             }),
             _ => Ok(()),

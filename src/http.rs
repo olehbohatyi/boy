@@ -14,6 +14,8 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use ureq::Agent;
 
+use crate::talk::show;
+
 const USER_AGENT: &str = concat!("boy/", env!("CARGO_PKG_VERSION"));
 
 /// The waits before each new try: four tries after the first.
@@ -222,7 +224,7 @@ pub fn download(url: &str, dest: &Path) -> Result<()> {
     send(url, || {
         let mut resp = agent(10).get(url).call()?;
         let mut file = std::fs::File::create(dest)
-            .map_err(|e| Failure::local(e, format!("cannot create {}", dest.display())))?;
+            .map_err(|e| Failure::local(e, format!("cannot create {}", show(dest))))?;
         let mut sink = Sink {
             file: &mut file,
             failed: false,
@@ -230,15 +232,12 @@ pub fn download(url: &str, dest: &Path) -> Result<()> {
         match std::io::copy(&mut resp.body_mut().as_reader(), &mut sink) {
             Ok(_) => {}
             Err(e) if sink.failed => {
-                return Err(Failure::local(
-                    e,
-                    format!("cannot write {}", dest.display()),
-                ));
+                return Err(Failure::local(e, format!("cannot write {}", show(dest))));
             }
             Err(e) => return Err(ureq::Error::Io(e).into()),
         }
         file.flush()
-            .map_err(|e| Failure::local(e, format!("cannot write {}", dest.display())))
+            .map_err(|e| Failure::local(e, format!("cannot write {}", show(dest))))
     })
 }
 

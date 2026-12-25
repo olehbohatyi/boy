@@ -1,6 +1,6 @@
 [main]
 name = "beekeeper"
-info = "Database GUI and SQL client for MySQL, Postgres, SQLite, SQL Server and more"
+info = "Database app for MySQL, Postgres, SQLite and more"
 repo = "beekeeper-studio/beekeeper-studio"
 kind = "app"
 bins = [{ beekeeper = "Contents/MacOS/Beekeeper Studio" }]

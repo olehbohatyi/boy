@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use crate::defs;
 use crate::home::Home;
 use crate::http;
+use crate::talk::show;
 
 /// The boy repository as one archive, by direct link (no API).
 pub const ARCHIVE: &str = "https://github.com/olehbohatyi/boy/archive/refs/heads/main.tar.gz";
@@ -42,7 +43,7 @@ pub fn refresh(home: &Home) -> Result<usize> {
 /// Copy `<root>/defs/<name>.toml` entries of a GitHub repository archive into `dest`.
 /// Everything else in the archive is ignored.
 fn extract_defs(archive: &Path, dest: &Path) -> Result<usize> {
-    let file = File::open(archive).with_context(|| format!("cannot read {}", archive.display()))?;
+    let file = File::open(archive).with_context(|| format!("cannot read {}", show(archive)))?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(BufReader::new(file)));
     let mut count = 0;
     for entry in tar.entries().context("cannot read the registry archive")? {
@@ -88,7 +89,7 @@ fn swap(current: &Path, fresh: &Path, old: &Path) -> Result<()> {
         if had_current {
             let _ = std::fs::rename(old, current);
         }
-        return Err(e).with_context(|| format!("cannot replace {}", current.display()));
+        return Err(e).with_context(|| format!("cannot replace {}", show(current)));
     }
     if had_current {
         let _ = std::fs::remove_dir_all(old);

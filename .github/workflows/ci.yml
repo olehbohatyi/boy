@@ -50,7 +50,7 @@ jobs:
           mkdir -p "$home" && touch "$home/.zshrc"
           HOME="$home" SHELL=/bin/zsh sh install.sh </dev/null 2>"$RUNNER_TEMP/out"
           cat "$RUNNER_TEMP/out"
-          "$home/.boy/bins/boy" | head -1 | grep -q '^boy '
+          "$home/.boy/bins/boy" | head -1 | grep -Eq '^(stable: )?boy '
           "$home/.boy/bins/boy" l | grep -q '^boy '
           grep -qF 'source "$HOME/.boy/init.sh"' "$RUNNER_TEMP/out"
           [ -f "$home/.boy/init.sh" ]

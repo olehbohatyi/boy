@@ -1,6 +1,6 @@
 [main]
 name = "handy"
-info = "Offline speech-to-text: speak, and the text is typed for you"
+info = "Offline speech-to-text: speak, and it types"
 repo = "cjpais/Handy"
 kind = "app"
 bins = [{ handy = "Contents/MacOS/handy" }]
