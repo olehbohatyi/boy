@@ -25,10 +25,16 @@ pick = 'capture("(?m)^version = .(?<v>[0-9.]+)").v'
 [init]
 note = "boy updates rustup: run `rustup set auto-self-update disable` once, then `rustup default stable` for Rust itself"
 
-# Only the toolchains. ~/.cargo also holds programs from `cargo install` and the login to
-# crates.io, so boy leaves it.
+# What rustup keeps, the toolchains above all. ~/.cargo also holds programs from
+# `cargo install` and the login to crates.io, so boy leaves it.
 [data]
-dirs = ["~/.rustup"]
+dirs = [
+  "~/.rustup/toolchains",
+  "~/.rustup/update-hashes",
+  "~/.rustup/downloads",
+  "~/.rustup/tmp",
+  "~/.rustup/settings.toml",
+]
 
 [plat]
 macos-amd64 = { part = "x86_64-apple-darwin", file = "rustup-init", path = "rustup-init" }
