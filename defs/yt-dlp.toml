@@ -1,0 +1,22 @@
+[main]
+name = "yt-dlp"
+info = "Video and audio downloader for many sites"
+repo = "yt-dlp/yt-dlp"
+tags = "{version}"
+bins = [{ yt-dlp = "yt-dlp_macos" }]
+sums = "SHA2-256SUMS"
+
+[init]
+note = "YouTube also needs `deno`, and joining video with sound needs `ffmpeg`"
+
+[data]
+dirs = [
+  "~/.config/yt-dlp",
+  "~/.cache/yt-dlp",
+]
+
+# One build for both kinds of Mac. The unpacked one: it starts faster than the single
+# file yt-dlp_macos and does not update itself.
+[plat]
+macos-amd64 = { file = "yt-dlp_macos.zip", path = "yt-dlp_macos" }
+macos-arm64 = { file = "yt-dlp_macos.zip", path = "yt-dlp_macos" }
