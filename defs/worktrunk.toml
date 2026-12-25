@@ -1,0 +1,20 @@
+[main]
+name = "worktrunk"
+info = "Git worktrees for parallel AI agents (wt)"
+repo = "max-sixty/worktrunk"
+bins = ["wt", "git-wt"]
+sums = "{file}.sha256"
+
+# Without this `wt switch` cannot change the folder of the shell.
+[init]
+eval = "wt config shell init {shell}"
+note = "needs Git 2.43 or later; with an older Git run `boy i worktrunk@0.74.0`"
+
+[data]
+dirs = ["~/.config/worktrunk"]
+
+# 0.75.0 and later refuse the Git 2.39.2 of Apple's tools on macOS 13; 0.74.0 works with
+# it (seen on 2026-12-25).
+[plat]
+macos-amd64 = { file = "worktrunk-x86_64-apple-darwin.tar.xz", path = "worktrunk-x86_64-apple-darwin/wt" }
+macos-arm64 = { file = "worktrunk-aarch64-apple-darwin.tar.xz", path = "worktrunk-aarch64-apple-darwin/wt" }
