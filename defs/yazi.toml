@@ -1,0 +1,17 @@
+[main]
+name = "yazi"
+info = "Fast terminal file manager with previews"
+repo = "sxyazi/yazi"
+bins = ["yazi", "ya"]
+
+[data]
+dirs = [
+  "~/.config/yazi",
+  "~/.local/state/yazi",
+  "~/.cache/yazi",
+]
+
+# The release has no checksum file.
+[plat]
+macos-amd64 = { file = "yazi-x86_64-apple-darwin.zip", path = "yazi-x86_64-apple-darwin/yazi" }
+macos-arm64 = { file = "yazi-aarch64-apple-darwin.zip", path = "yazi-aarch64-apple-darwin/yazi" }
