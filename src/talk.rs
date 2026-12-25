@@ -6,12 +6,20 @@ use std::path::{Path, PathBuf};
 /// Print a warning: something was left out or left alone, and boy goes on.
 macro_rules! warn {
     ($($arg:tt)*) => {
-        eprintln!(
+        note!(
             "{} {}",
             $crate::talk::Color::Yellow.on_stderr("warning:"),
             format_args!($($arg)*)
         )
     };
+}
+
+/// Print a message on stderr, in place of the line that says what boy is doing.
+macro_rules! note {
+    ($($arg:tt)*) => {{
+        $crate::line::clear();
+        eprintln!($($arg)*)
+    }};
 }
 
 /// A colour for a word on a terminal. In a file or a pipe, and with `NO_COLOR` set, the
@@ -25,7 +33,7 @@ pub enum Color {
 
 impl Color {
     pub fn on_stderr(self, text: &str) -> String {
-        self.paint(text, wanted(std::io::stderr().is_terminal()))
+        self.paint(text, color_stderr())
     }
 
     /// `text` in this colour, or as it is without `color`.
@@ -46,6 +54,11 @@ impl Color {
 /// Whether what boy prints on stdout gets colours.
 pub fn color() -> bool {
     wanted(std::io::stdout().is_terminal())
+}
+
+/// `color` for stderr.
+pub fn color_stderr() -> bool {
+    wanted(std::io::stderr().is_terminal())
 }
 
 fn wanted(terminal: bool) -> bool {

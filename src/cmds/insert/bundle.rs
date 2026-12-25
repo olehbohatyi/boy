@@ -11,6 +11,7 @@ use crate::apps;
 use crate::defs::{self, Def};
 use crate::from;
 use crate::home::Home;
+use crate::line::Step;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
 use crate::rels::Release;
@@ -74,6 +75,7 @@ pub(super) fn take_over(
     let version = &release.version;
     let part = fetch(home, &release)?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
+    let step = Step::new(&release.title(), "checking");
     let decided = pack::with_app(
         &part,
         Form::of(&release.file),
@@ -82,6 +84,7 @@ pub(super) fn take_over(
         |app| apps::Bundle::released(app, def.plst()),
     )
     .and_then(|theirs| plan_take_over(&mine, &theirs, version, pin.is_some()));
+    drop(step);
     let replace = match decided {
         Ok(replace) => replace,
         Err(e) => {
@@ -199,6 +202,7 @@ fn place_app(
                 release.path
             );
         }
+        let _step = Step::new(&release.title(), "checking");
         let new = apps::Bundle::released(app, &release.plst)?;
         match old_path {
             Some(old) if old.exists() => new.check_replaces(old).with_context(|| {
@@ -210,6 +214,7 @@ fn place_app(
             _ => Ok(()),
         }
     };
+    let _step = Step::new(&release.title(), "copying");
     apps::place(
         part,
         Form::of(&release.file),

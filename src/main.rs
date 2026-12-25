@@ -1,4 +1,4 @@
-// First, for its macro `warn!`.
+// First, for its macros `warn!` and `note!`.
 #[macro_use]
 mod talk;
 
@@ -10,6 +10,7 @@ mod from;
 mod home;
 mod http;
 mod init;
+mod line;
 mod lock;
 mod pack;
 mod page;

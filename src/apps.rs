@@ -778,7 +778,7 @@ pub mod tests {
                 link.replace("{version}", &version)
             };
             let part = dir.path().join("app.part");
-            crate::http::download(&url, &part).unwrap();
+            crate::http::download(&url, &part, None).unwrap();
             let folder = dir.path().join("Applications");
             std::fs::create_dir(&folder).unwrap();
             let mut seen = None;

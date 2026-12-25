@@ -108,7 +108,7 @@ impl Image {
     fn attach_either(dmg: &Path, mount: &Path, limit: Duration) -> Result<Self> {
         match Self::attach_with(dmg, mount, Tool::Diskutil, limit) {
             Err(e) if e.is::<Stuck>() => {
-                eprintln!("diskutil does not open the .dmg; trying hdiutil");
+                note!("diskutil does not open the .dmg; trying hdiutil");
                 Self::attach_with(dmg, mount, Tool::Hdiutil, OPEN)
             }
             other => other,

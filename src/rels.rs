@@ -52,6 +52,11 @@ pub enum Check {
 }
 
 impl Release {
+    /// The name and the version, for a line about it.
+    pub fn title(&self) -> String {
+        format!("{} {}", self.name, self.version)
+    }
+
     /// `version` of the program for the platform boy is running on. Nothing is asked of
     /// the network, so the release may not exist.
     pub fn of(def: &Def, version: &str) -> Result<Self> {
