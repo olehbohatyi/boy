@@ -24,7 +24,7 @@ remove old versions (jq 1.7.1)? [Y/n]
 
 It installs prebuilt programs, command line tools and desktop apps alike, straight from where their authors publish them. Nothing is compiled, and it needs no `sudo`, no account and no token.
 
-I made it for myself and use it on a Mac with an Intel processor, so that is the only ready binary for now. Where it goes from here, we'll see.
+I made it for myself and use it on a Mac with an Intel processor, so that is the only ready binary for now. More is planned, see [Under development](#under-development).
 
 ## Install
 
@@ -38,16 +38,21 @@ The [script](install.sh) downloads the latest release, checks its SHA-256 and pu
 source "$HOME/.boy/init.sh"
 ```
 
-Open a new terminal, and `boy` is there. For another folder, set `BOY_HOME` for the script: `curl ... | BOY_HOME=~/tools sh`.
+Open a new terminal, and `boy` is there.
+
+For now `boy` installs for one user, into your home folder. An install for the whole system is planned.
 
 ## Commands
 
 ```
-boy i <name>[@version]  insert
-boy r <name>            remove
-boy l                   listed
-boy s [query]           search
-boy u [name]            update
+$ boy
+boy 0.8.11
+
+  i <name>[@version]  insert
+  r <name>            remove
+  l                   listed
+  s [query]           search
+  u [name]            update
 ```
 
 | Command | Does |
@@ -65,21 +70,23 @@ A kept version stays until you name it. So `boy i jq@1.7.1` is also the way back
 
 ## Programs
 
-`boy s` shows them all, and each one is a file in [defs/](defs). Some of them:
+```
+$ boy s json
+jq  Command-line JSON processor
+yq  Command-line YAML, JSON and XML processor
+```
+
+`boy s` alone shows the whole list, and each program is a file in [defs/](defs). Some of them, all open source and downloaded from GitHub:
 
 | For | Programs |
 |---|---|
 | Terminal | `ripgrep` `fd` `bat` `fzf` `zoxide` `jq` `yq` `just` `hyperfine` |
 | Shell | `nushell` `powershell` `starship` |
-| Editors | `neovim` `helix` `zed` `vscode` `sublime` |
+| Editors | `neovim` `helix` and `zed`, a desktop app |
 | Git | `gh` `lazygit` |
 | Python | `python` `uv` `ruff` `ty` |
-| Java and Scala | `jdk` `scala` `scala-cli` `sbt` `mill` `coursier` |
-| Containers | `helm` `kind` |
-| Agents | `claude` `copilot-cli` |
-| Apps | `warp` `telegram` `transmission` `beekeeper` `dbx` `handy` |
-
-And [moy](https://github.com/olehbohatyi/moy), my dotfiles manager.
+| Scala | `scala` `scala-cli` `sbt` `scalafmt` `coursier` |
+| Dotfiles | [`moy`](https://github.com/olehbohatyi/moy), my other tool |
 
 ## One file per program
 
@@ -133,12 +140,18 @@ Every release is kept whole, so a program finds the files that come with it. The
 
 So you can move the whole folder, and it keeps working. Only the `source` line in your shell startup file needs the new path.
 
-## Shell setup
-
-Some programs need more than a command: `jdk` wants `JAVA_HOME`, `zoxide` and `starship` want a line in your `.zshrc`. `boy` writes all of it into one file, `~/.boy/init.sh`:
+To start with another folder, set `BOY_HOME` for the install script:
 
 ```sh
-export JAVA_HOME="$boy_home/pkgs/jdk/home"
+curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | BOY_HOME=~/tools sh
+```
+
+## Shell setup
+
+Some programs need more than a command: `starship`, `zoxide` and `fzf` want a line in your `.zshrc`, others want a variable. `boy` writes all of it into one file, `~/.boy/init.sh`:
+
+```sh
+eval "$("$boy_home/bins/starship" init "$boy_shell")"
 eval "$("$boy_home/bins/zoxide" init "$boy_shell")"
 ```
 
@@ -213,7 +226,17 @@ The program is `target/release/boy`. To try it without touching your `~/.boy`, g
 BOY_HOME=/tmp/boy target/release/boy i jq
 ```
 
-On Apple Silicon you can build it the same way, but I do not test it there. Linux is planned.
+On Apple Silicon you can build it the same way, but I do not test it there.
+
+## Under development
+
+`boy` is young, and things still change. Planned:
+
+- an install for the whole system, next to the one for a single user
+- ready binaries for Linux and for Macs with Apple Silicon
+- more programs in the registry
+
+And small improvements all the time. How it works in detail, and why, is in [docs/prd.md](docs/prd.md).
 
 ## License
 
