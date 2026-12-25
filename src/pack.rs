@@ -158,48 +158,83 @@ impl How {
     }
 }
 
-/// The folder that holds the app of a release file while boy looks at it: a mounted
-/// image, unmounted when dropped, or an unpacked `.zip`, deleted when dropped.
-struct Opened {
-    root: std::path::PathBuf,
-    _image: Option<Image>,
-    unpacked: bool,
+/// An app in its release file, open for everything boy does with it: a mounted image,
+/// unmounted when dropped, or an unpacked `.zip`, deleted when dropped.
+pub struct Opened {
+    /// The name of the app, such as `Zed.app`, and its path, with no links left in it.
+    name: String,
+    app: std::path::PathBuf,
+    what: &'static str,
+    _held: Held,
 }
 
-impl Drop for Opened {
+/// What must be cleaned up after an opened release file.
+enum Held {
+    Image(#[allow(dead_code)] Image),
+    Unpacked(std::path::PathBuf),
+}
+
+impl Drop for Held {
     fn drop(&mut self) {
-        if self.unpacked {
-            let _ = std::fs::remove_dir_all(&self.root);
+        if let Held::Unpacked(dir) = self {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }
 
 impl Opened {
-    /// Open `file` on the folder `mount` inside `temp/` and find `app` in it, a real
-    /// folder whose links all stay inside it.
-    fn new(how: How, file: &Path, app: &str, mount: &Path) -> Result<(Self, std::path::PathBuf)> {
+    /// Open the release `file` (a `.dmg` or a `.zip`, as `form` says) on the folder
+    /// `mount` in `temp/` and find `app` in it, a name such as `Zed.app`: a real folder
+    /// whose links all stay inside it.
+    pub fn new(file: &Path, form: Form, app: &str, mount: &Path) -> Result<Self> {
+        Self::with(How::of(file, form, mount)?, file, app, mount)
+    }
+
+    fn with(how: How, file: &Path, app: &str, mount: &Path) -> Result<Self> {
         if app.contains('/') || app.starts_with('.') || !app.ends_with(".app") {
             bail!("`{app}` is not an app name such as `Zed.app` (check `path`)");
         }
-        let opened = match how {
-            How::Image(tool) => {
-                let image = Image::attach(file, mount, tool)?;
-                Opened {
-                    root: image.mount.clone(),
-                    _image: Some(image),
-                    unpacked: false,
-                }
-            }
+        let held = match how {
+            How::Image(tool) => Held::Image(Image::attach(file, mount, tool)?),
             How::Zip => unzip_app(file, mount)?,
         };
-        let source = opened.root.join(app);
+        let what = how.what();
+        let source = mount.join(app);
         // A real folder: an image may hold a link of that name to anywhere.
         if !std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir()) {
-            bail!("there is no `{app}` in the {} (check `path`)", how.what());
+            bail!("there is no `{app}` in the {what} (check `path`)");
         }
-        let root = source.canonicalize()?;
-        check_links(&root, &root, how.what())?;
-        Ok((opened, root))
+        let name = app.to_string();
+        let app = source.canonicalize()?;
+        check_links(&app, &app, what)?;
+        Ok(Self {
+            name,
+            app,
+            what,
+            _held: held,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Where the app is while the file is open.
+    pub fn app(&self) -> &Path {
+        &self.app
+    }
+
+    /// Copy the app to `dest`, which must not exist yet. On an error nothing is left there.
+    pub fn copy(&self, dest: &Path) -> Result<()> {
+        if std::fs::symlink_metadata(dest).is_ok() {
+            bail!("{} already exists", show(dest));
+        }
+        // `ditto` keeps the signature, links, permissions and attributes of an app.
+        let copied = run(Command::new("/usr/bin/ditto").arg(&self.app).arg(dest)).map(drop);
+        if copied.is_err() {
+            let _ = std::fs::remove_dir_all(dest);
+        }
+        copied.with_context(|| format!("cannot copy `{}` out of the {}", self.name, self.what))
     }
 }
 
@@ -207,23 +242,19 @@ impl Opened {
 /// and attributes of an app: unpacked any other way, an app such as Sublime Text's
 /// fails its signature check. `ditto` is not trusted with paths: the entries are read
 /// first, and an archive with an entry outside `dest` or one inside a link is refused.
-fn unzip_app(zip: &Path, dest: &Path) -> Result<Opened> {
+fn unzip_app(zip: &Path, dest: &Path) -> Result<Held> {
     check_zip_names(zip)?;
     // Only boy uses this name: it is left over from a run that was killed.
     if std::fs::symlink_metadata(dest).is_ok() {
         std::fs::remove_dir_all(dest).with_context(|| format!("cannot delete {}", show(dest)))?;
     }
-    let opened = Opened {
-        root: dest.to_path_buf(),
-        _image: None,
-        unpacked: true,
-    };
+    let held = Held::Unpacked(dest.to_path_buf());
     run(Command::new("/usr/bin/ditto")
         .args(["-x", "-k"])
         .arg(zip)
         .arg(dest))
     .context("cannot unpack the .zip; the download may be damaged")?;
-    Ok(opened)
+    Ok(held)
 }
 
 /// Every entry of the `.zip` stays inside the folder it is unpacked into: no absolute
@@ -264,43 +295,6 @@ fn check_zip_names(zip: &Path) -> Result<()> {
 /// name, so a link `X` holds an entry `x/evil` too.
 fn folded(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
-}
-
-/// Copy `app` (a name such as `Zed.app`) out of the release `file` (a `.dmg` or a
-/// `.zip`, as `form` says) to `dest`, which must not exist yet. The file is opened on
-/// the folder `mount` in `temp/`, and closed again whatever happens. On an error
-/// nothing is left at `dest`.
-pub fn copy_app(file: &Path, form: Form, app: &str, mount: &Path, dest: &Path) -> Result<()> {
-    copy_with(How::of(file, form, mount)?, file, app, mount, dest)
-}
-
-fn copy_with(how: How, file: &Path, app: &str, mount: &Path, dest: &Path) -> Result<()> {
-    if app.contains('/') || app.starts_with('.') || !app.ends_with(".app") {
-        bail!("`{app}` is not an app name such as `Zed.app` (check `path`)");
-    }
-    if std::fs::symlink_metadata(dest).is_ok() {
-        bail!("{} already exists", show(dest));
-    }
-    let (_opened, root) = Opened::new(how, file, app, mount)?;
-    // `ditto` keeps the signature, links, permissions and attributes of an app.
-    let copied = run(Command::new("/usr/bin/ditto").arg(&root).arg(dest)).map(drop);
-    if copied.is_err() {
-        let _ = std::fs::remove_dir_all(dest);
-    }
-    copied.with_context(|| format!("cannot copy `{app}` out of the {}", how.what()))
-}
-
-/// Open the release `file` (a `.dmg` or a `.zip`) on `mount`, call `look` with the path
-/// of `app` inside it, and close it again whatever happens.
-pub fn with_app<T>(
-    file: &Path,
-    form: Form,
-    app: &str,
-    mount: &Path,
-    look: impl FnOnce(&Path) -> Result<T>,
-) -> Result<T> {
-    let (_opened, root) = Opened::new(How::of(file, form, mount)?, file, app, mount)?;
-    look(&root)
 }
 
 /// Check every link below `dir`, a folder of the app at `root`, which came out of a
@@ -359,6 +353,11 @@ pub mod tests {
     pub use super::image::tests::image;
     use super::*;
     use std::io::Write;
+
+    /// Open `file`, copy the app to `dest` and close it again.
+    pub fn copy_app(file: &Path, form: Form, app: &str, mount: &Path, dest: &Path) -> Result<()> {
+        Opened::new(file, form, app, mount)?.copy(dest)
+    }
 
     #[test]
     fn detects_kinds() {
@@ -663,15 +662,16 @@ pub mod tests {
         assert_eq!(link, Path::new("test"), "a link stays a link");
         assert!(!mount.exists());
 
-        let seen = with_app(&part, Form::Zip, "Test.app", &mount, |at| {
-            Ok(at.join("Contents/MacOS/test").is_file())
-        })
-        .unwrap();
-        assert!(seen);
+        // Open for more than one thing, gone when dropped.
+        let opened = Opened::new(&part, Form::Zip, "Test.app", &mount).unwrap();
+        assert!(opened.app().join("Contents/MacOS/test").is_file());
+        assert!(opened.copy(&dest).is_err(), "never over something");
+        opened.copy(&dir.join("Second.app")).unwrap();
+        drop(opened);
         assert!(!mount.exists());
         // Left over from a run that was killed.
         std::fs::create_dir_all(mount.join("old")).unwrap();
-        assert!(with_app(&part, Form::Zip, "Other.app", &mount, |_| Ok(())).is_err());
+        assert!(Opened::new(&part, Form::Zip, "Other.app", &mount).is_err());
         assert!(!mount.exists());
     }
 

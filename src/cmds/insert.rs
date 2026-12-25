@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use crate::apps;
 use crate::defs::{self, Def, Kind};
 use crate::from;
-use crate::home::{self, Home};
+use crate::home::{self, Home, Part};
 use crate::http;
 use crate::init;
 use crate::line::Step;
@@ -143,7 +143,7 @@ fn put_version(home: &Home, release: &Release, pinned: bool) -> Result<()> {
     let staged = stage_release(&part, &stage, release)
         .and_then(|()| check_home(&stage, release.home.as_deref(), &release.file));
     drop(step);
-    let _ = std::fs::remove_file(&part);
+    drop(part);
     if let Err(e) = staged {
         let _ = std::fs::remove_dir_all(&stage);
         return Err(e);
@@ -314,17 +314,14 @@ fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bo
 }
 
 /// Download one release file into `temp/` and verify it, so that nothing else ever
-/// holds a half or wrong file. Returns where it is.
-fn fetch(home: &Home, release: &Release) -> Result<PathBuf> {
+/// holds a half or wrong file.
+fn fetch(home: &Home, release: &Release) -> Result<Part> {
     let part = home
         .temp()
         .join(format!("{}-{}.part", release.name, release.version));
-    let fetched = http::download(&release.link, &part, Some(&release.title()))
-        .and_then(|()| check_sums(home, release, &part));
-    if let Err(e) = fetched {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
+    let part = Part(part);
+    http::download(&release.link, &part, Some(&release.title()))?;
+    check_sums(home, release, &part)?;
     Ok(part)
 }
 
@@ -375,7 +372,7 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
                 Kind::Cli => {
                     warn!("`{name}` has no checksum file; inserting unverified")
                 }
-                // `place_app` checks it.
+                // `check_app` checks it.
                 Kind::App => eprintln!("`{name}` has no checksum file; checking its signature"),
             }
             Ok(())
