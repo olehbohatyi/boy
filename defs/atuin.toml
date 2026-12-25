@@ -1,0 +1,24 @@
+[main]
+name = "atuin"
+info = "Searchable shell history, on Ctrl+R"
+repo = "atuinsh/atuin"
+bins = ["atuin"]
+sums = "{file}.sha256"
+
+[init]
+eval = "atuin init {shell}"
+note = "run `atuin import auto` to bring in your old shell history"
+
+# The history, its key and the logs. Older versions kept them in ~/.local/share/atuin and
+# ~/.config/atuin.
+[data]
+dirs = [
+  "~/.atuin/config.toml",
+  "~/.atuin/data",
+  "~/.atuin/logs",
+]
+
+# The Intel build needs macOS 13.3 or later.
+[plat]
+macos-amd64 = { file = "atuin-x86_64-apple-darwin.tar.gz", path = "atuin-x86_64-apple-darwin/atuin" }
+macos-arm64 = { file = "atuin-aarch64-apple-darwin.tar.gz", path = "atuin-aarch64-apple-darwin/atuin" }
