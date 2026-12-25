@@ -1,18 +1,20 @@
 //! HTTP shared by the sources: a blocking client, downloads, and what to do when a
 //! request fails. A failure that may pass (no connection, a timeout, a busy server) is
 //! tried again after 1, 2, 4 and 8 seconds. A host that stays unreachable is not asked
-//! again in the same run, so one dead connection costs one wait, not one per program.
+//! again in the same run, so one dead connection costs one wait, not one per program. All
+//! requests share one client, which keeps the connection to a host open for the next one.
 
 #[cfg(test)]
 pub mod fake;
 
 use std::io::Write;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use ureq::Agent;
+use ureq::typestate::WithoutBody;
+use ureq::{Agent, RequestBuilder};
 
 use crate::talk::show;
 
@@ -29,16 +31,41 @@ const WAITS: [Duration; 4] = [
 /// Hosts that did not answer after all the tries.
 static DOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Every request, redirects included, must be `https`.
-pub fn agent(max_redirects: u32) -> Agent {
+/// How long a server may be silent in the middle of an answer. A slow download that still
+/// moves has no limit.
+const SILENCE: Duration = Duration::from_secs(30);
+
+/// How many redirects a request follows, unless it wants to see the redirect itself.
+const REDIRECTS: u32 = 10;
+
+/// The one client of a run.
+static AGENT: LazyLock<Agent> = LazyLock::new(|| client(SILENCE, true));
+
+/// Every request, redirects included, must be `https`; only a test with a server of its
+/// own goes without.
+fn client(silence: Duration, https_only: bool) -> Agent {
     let config = Agent::config_builder()
         .user_agent(USER_AGENT)
-        .https_only(true)
-        .max_redirects(max_redirects)
-        .timeout_connect(Some(Duration::from_secs(15)));
+        .https_only(https_only)
+        .max_redirects(REDIRECTS)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(silence));
     #[cfg(test)]
     let config = config.middleware(fake::answer);
     config.build().into()
+}
+
+/// A request that gives a redirect to the caller and does not follow it.
+pub fn stay(request: RequestBuilder<WithoutBody>) -> RequestBuilder<WithoutBody> {
+    request.config().max_redirects(0).build()
+}
+
+pub fn get(url: &str) -> RequestBuilder<WithoutBody> {
+    AGENT.get(url)
+}
+
+pub fn head(url: &str) -> RequestBuilder<WithoutBody> {
+    AGENT.head(url)
 }
 
 /// The error for a host that cannot be reached; callers find it with `unreachable_host`.
@@ -205,14 +232,12 @@ fn final_error(url: &str, error: &ureq::Error) -> anyhow::Error {
 
 /// The body of `url` as text.
 pub fn text(url: &str) -> Result<String> {
-    send(url, || {
-        Ok(agent(10).get(url).call()?.body_mut().read_to_string()?)
-    })
+    send(url, || Ok(get(url).call()?.body_mut().read_to_string()?))
 }
 
 /// Whether `url` answers with success; a 404 means no.
 pub fn exists(url: &str) -> Result<bool> {
-    send(url, || match agent(10).head(url).call() {
+    send(url, || match head(url).call() {
         Ok(resp) => Ok(resp.status().is_success()),
         Err(ureq::Error::StatusCode(404)) => Ok(false),
         Err(e) => Err(e.into()),
@@ -221,24 +246,28 @@ pub fn exists(url: &str) -> Result<bool> {
 
 /// Download `url` into `dest`, streaming to disk. An interrupted download starts again.
 pub fn download(url: &str, dest: &Path) -> Result<()> {
-    send(url, || {
-        let mut resp = agent(10).get(url).call()?;
-        let mut file = std::fs::File::create(dest)
-            .map_err(|e| Failure::local(e, format!("cannot create {}", show(dest))))?;
-        let mut sink = Sink {
-            file: &mut file,
-            failed: false,
-        };
-        match std::io::copy(&mut resp.body_mut().as_reader(), &mut sink) {
-            Ok(_) => {}
-            Err(e) if sink.failed => {
-                return Err(Failure::local(e, format!("cannot write {}", show(dest))));
-            }
-            Err(e) => return Err(ureq::Error::Io(e).into()),
+    send(url, || save(get(url), dest))
+}
+
+/// Send `request` and write the body of the answer into `dest`.
+fn save(request: RequestBuilder<WithoutBody>, dest: &Path) -> Result<(), Failure> {
+    let mut resp = request.call()?;
+    let mut file = std::fs::File::create(dest)
+        .map_err(|e| Failure::local(e, format!("cannot create {}", show(dest))))?;
+    let mut sink = Sink {
+        file: &mut file,
+        failed: false,
+    };
+    match std::io::copy(&mut resp.body_mut().as_reader(), &mut sink) {
+        Ok(_) => {}
+        Err(e) if sink.failed => {
+            return Err(Failure::local(e, format!("cannot write {}", show(dest))));
         }
-        file.flush()
-            .map_err(|e| Failure::local(e, format!("cannot write {}", show(dest))))
-    })
+        // `from` finds a timeout inside the error; `Io` alone would hide it.
+        Err(e) => return Err(ureq::Error::from(e).into()),
+    }
+    file.flush()
+        .map_err(|e| Failure::local(e, format!("cannot write {}", show(dest))))
 }
 
 /// A writer that notes when the failure is on this computer, not on the network.
@@ -260,6 +289,56 @@ impl Write for Sink<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server on this computer that gives `answer` to every request, then stays silent.
+    /// Returns its link and how many connections it got.
+    fn server(answer: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::Read;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let count = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                seen.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    // Each request here is small and comes in one piece.
+                    while stream.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {
+                        stream.write_all(answer.as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+        (url, count)
+    }
+
+    #[test]
+    fn a_server_that_goes_silent_is_not_waited_for_without_end() {
+        let (url, _) = server("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf");
+        let dir = tempfile::tempdir().unwrap();
+        let agent = client(Duration::from_millis(200), false);
+        match save(agent.get(&url), &dir.path().join("f")) {
+            Err(Failure::Request(e)) => {
+                assert_eq!(classify(&e), Kind::Offline { timed_out: true }, "{e}");
+            }
+            Err(Failure::Local(e)) => panic!("not a local problem: {e:#}"),
+            Ok(()) => panic!("half a file is not a download"),
+        }
+    }
+
+    #[test]
+    fn requests_share_one_connection() {
+        let (url, count) =
+            server("HTTP/1.1 302 Found\r\nLocation: /x\r\nContent-Length: 0\r\n\r\n");
+        let agent = client(SILENCE, false);
+        for _ in 0..3 {
+            let answer = stay(agent.get(&url)).call().unwrap();
+            assert_eq!(answer.status(), 302);
+        }
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
     use std::cell::{Cell, RefCell};
 
     /// ureq applies this to every hop, so a redirect cannot leave `https` either.
