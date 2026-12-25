@@ -1,0 +1,21 @@
+[main]
+name = "rtk"
+info = "Shortens command output to save AI agents tokens"
+repo = "rtk-ai/rtk"
+bins = ["rtk"]
+sums = "checksums.txt"
+
+# rtk changes nothing until it is set up for an agent.
+[init]
+note = "run `rtk init -g` to set it up for your agent; undo that before `boy r rtk`"
+
+# Settings and the record of saved tokens. What `rtk init` writes into the settings of an
+# agent (~/.claude and others) is not here: rtk takes it back itself.
+[data]
+dirs = ["~/Library/Application Support/rtk"]
+
+# The usual build; its engine is under the Business Source License, free to use.
+# `rtk-oss-...` in the same release is the build without the engine.
+[plat]
+macos-amd64 = { file = "rtk-x86_64-apple-darwin.tar.gz", path = "rtk" }
+macos-arm64 = { file = "rtk-aarch64-apple-darwin.tar.gz", path = "rtk" }
