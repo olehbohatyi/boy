@@ -18,6 +18,7 @@ use crate::pack::{self, Form};
 use crate::rels::{self, Check, Release};
 use crate::sums;
 use crate::sync;
+use crate::talk::show;
 use crate::undo::{Undo, link};
 
 /// Install the latest release of `name`, or with `pin` that exact version, pinned.
@@ -175,9 +176,9 @@ fn place(home: &Home, release: &Release, pinned: bool, stage: PathBuf) -> Result
     // Only boy uses this name: it is left over from a run that was killed.
     if aside.exists() {
         std::fs::remove_dir_all(&aside)
-            .with_context(|| format!("cannot delete {}", aside.display()))?;
+            .with_context(|| format!("cannot delete {}", show(&aside)))?;
     }
-    std::fs::create_dir_all(&pkg).with_context(|| format!("cannot create {}", pkg.display()))?;
+    std::fs::create_dir_all(&pkg).with_context(|| format!("cannot create {}", show(&pkg)))?;
     undo.add(move || {
         // Goes only when it is empty, after a first insert.
         let _ = std::fs::remove_dir(pkg);
@@ -185,10 +186,10 @@ fn place(home: &Home, release: &Release, pinned: bool, stage: PathBuf) -> Result
     let replaced = pkg_dir.exists();
     if replaced {
         undo.rename(&pkg_dir, &aside)
-            .with_context(|| format!("cannot replace {}", pkg_dir.display()))?;
+            .with_context(|| format!("cannot replace {}", show(&pkg_dir)))?;
     }
     undo.rename(&stage, &pkg_dir)
-        .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
+        .with_context(|| format!("cannot move into {}", show(&pkg_dir)))?;
 
     let mut linked = Vec::new();
     for (bin, rel) in &release.bins {
@@ -253,7 +254,7 @@ pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
         Some(&inside),
         &format!("{} {version}", def.main.name),
     ) {
-        eprintln!("warning: {e:#}; insert `{}` again", def.main.name);
+        warn!("{e:#}; insert `{}` again", def.main.name);
         return Ok(());
     }
     link(&home_target(version, &inside), &at)
@@ -268,15 +269,12 @@ fn check_home(stage: &Path, inside: Option<&Path>, file: &str) -> Result<()> {
     if !dir.is_dir() {
         bail!(
             "`{}` is not a folder in `{file}` (check `home`)",
-            inside.display()
+            show(inside)
         );
     }
     // It may be reached through a symlink inside the release, but must not leave it.
     if !dir.canonicalize()?.starts_with(stage.canonicalize()?) {
-        bail!(
-            "`{}` in `{file}` points outside the package",
-            inside.display()
-        );
+        bail!("`{}` in `{file}` points outside the package", show(inside));
     }
     Ok(())
 }
@@ -306,9 +304,9 @@ fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bo
     });
     let whose = match owner {
         Some((other, _)) => format!("belongs to `{other}`"),
-        None => format!("points to {}", target.display()),
+        None => format!("points to {}", show(&target)),
     };
-    eprintln!("warning: `{command}` already {whose}; left as it is, `{name}` does not provide it");
+    warn!("`{command}` already {whose}; left as it is, `{name}` does not provide it");
     false
 }
 
@@ -348,12 +346,12 @@ fn stage_release(part: &Path, stage: &Path, release: &Release) -> Result<()> {
         if !path.is_file() {
             bail!(
                 "`{}` is not in `{file}` (check `path` and `bins`)",
-                rel.display()
+                show(rel)
             );
         }
         // A command may be a symlink inside the release, but never to a file outside it.
         if !path.canonicalize()?.starts_with(&root) {
-            bail!("`{}` in `{file}` points outside the package", rel.display());
+            bail!("`{}` in `{file}` points outside the package", show(rel));
         }
         make_executable(&path)?;
     }
@@ -372,7 +370,7 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
         None => {
             match release.kind {
                 Kind::Cli => {
-                    eprintln!("warning: `{name}` has no checksum file; inserting unverified")
+                    warn!("`{name}` has no checksum file; inserting unverified")
                 }
                 // `place_app` checks it.
                 Kind::App => eprintln!("`{name}` has no checksum file; checking its signature"),
@@ -411,7 +409,7 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
 fn make_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .with_context(|| format!("cannot make {} executable", path.display()))
+        .with_context(|| format!("cannot make {} executable", show(path)))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 [main]
 name = "dbx"
-info = "Database client for MySQL, PostgreSQL, SQLite, Redis, MongoDB and many more"
+info = "Database client for SQL databases, Redis, MongoDB"
 repo = "t8y2/dbx"
 kind = "app"
 bins = [{ dbx = "Contents/MacOS/dbx" }]

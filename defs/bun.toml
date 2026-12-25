@@ -1,6 +1,6 @@
 [main]
 name = "bun"
-info = "JavaScript runtime, bundler, test runner and package manager"
+info = "JavaScript runtime, bundler and package manager"
 repo = "oven-sh/bun"
 tags = "bun-v{version}"
 bins = ["bun"]

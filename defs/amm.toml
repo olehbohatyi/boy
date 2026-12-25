@@ -1,6 +1,6 @@
 [main]
 name = "amm"
-info = "Ammonite, a Scala REPL and script runner (needs Java)"
+info = "Ammonite, a Scala REPL (needs Java)"
 repo = "com-lihaoyi/Ammonite"
 tags = "{version}"
 bins = ["amm"]

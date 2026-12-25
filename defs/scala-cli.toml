@@ -1,6 +1,6 @@
 [main]
 name = "scala-cli"
-info = "Command-line tool to run, test and package Scala code"
+info = "Tool to run, test and package Scala code"
 repo = "VirtusLab/scala-cli"
 bins = ["scala-cli"]
 

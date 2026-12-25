@@ -13,18 +13,24 @@ fn no_arguments_prints_the_five_commands() {
     assert!(out.status.success());
 
     let text = String::from_utf8(out.stdout).unwrap();
-    for cmd in ["i <name>", "r <name>", "l ", "s [query]", "u [name]"] {
+    for cmd in [
+        "boy i [name]",
+        "boy r [name]",
+        "boy l ",
+        "boy s [name]",
+        "boy u [name]",
+    ] {
         assert!(text.contains(cmd), "missing `{cmd}` in:\n{text}");
     }
 }
 
 #[test]
-fn unknown_command_fails_with_help() {
+fn unknown_command_fails_and_points_to_the_help() {
     let out = boy(&["x"]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(
-        String::from_utf8(out.stderr)
-            .unwrap()
-            .contains("unknown command")
+    // Not a terminal, so no colour.
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "boy: unknown command `x`, run `boy` for help\n"
     );
 }

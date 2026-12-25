@@ -11,6 +11,7 @@ use crate::defs::Def;
 use crate::home::{self, Home};
 use crate::init;
 use crate::lock::{Entry, Lock};
+use crate::talk::show;
 use crate::undo::Undo;
 
 pub fn remove(home: &Home, name: &str) -> Result<()> {
@@ -71,7 +72,7 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     let moved = match undo.rename(&pkg_dir, &trash) {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(e).with_context(|| format!("cannot remove {}", pkg_dir.display())),
+        Err(e) => return Err(e).with_context(|| format!("cannot remove {}", show(&pkg_dir))),
     };
 
     let ours = Path::new("..").join("pkgs").join(name);
@@ -110,7 +111,7 @@ fn remove_app(
 
     match aside {
         Some(aside) => home::discard(&aside),
-        None => println!("{} was already deleted", path.display()),
+        None => println!("{} was already deleted", show(path)),
     }
     println!("removed {name} {}", entry.version);
     Ok(())
@@ -130,15 +131,9 @@ fn unlink_and_forget(
         let link = home.bins().join(bin);
         match std::fs::read_link(&link) {
             Ok(target) if target.starts_with(ours) => undo.unlink(&link)?,
-            Ok(_) => eprintln!(
-                "warning: {} points elsewhere; left in place",
-                link.display()
-            ),
+            Ok(_) => warn!("{} points elsewhere; left in place", show(&link)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => eprintln!(
-                "warning: {} is not a symlink; left in place",
-                link.display()
-            ),
+            Err(_) => warn!("{} is not a symlink; left in place", show(&link)),
         }
     }
     lock.pkgs.remove(name);

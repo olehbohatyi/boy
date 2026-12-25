@@ -1,6 +1,6 @@
 [main]
 name = "ripgrep-all"
-info = "ripgrep that also searches PDFs, e-books, Office documents, archives"
+info = "ripgrep for PDFs, e-books, documents, archives"
 repo = "phiresky/ripgrep-all"
 bins = ["rga", "rga-preproc", "rga-fzf", "rga-fzf-open"]
 

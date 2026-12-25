@@ -15,7 +15,7 @@ use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::rels::Release;
 use crate::sync;
-use crate::talk;
+use crate::talk::{self, show};
 
 pub fn update(home: &Home, only: Option<&str>) -> Result<()> {
     update_with(home, only, &mut std::io::stdin().lock())
@@ -34,7 +34,7 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     // 1. Refresh the registry. Offline, the local copy still lets boy check versions.
     eprintln!("updating the registry");
     if let Err(e) = sync::refresh(home) {
-        eprintln!("warning: {e:#} (using the local copy)");
+        warn!("{e:#} (using the local copy)");
     }
 
     // 2. Upgrade.
@@ -50,7 +50,7 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     // Whatever was updated, `init.sh` must match what is installed. This also makes
     // it after an update by a boy that did not write it yet.
     if let Err(e) = refresh_init(home) {
-        eprintln!("warning: cannot write {}: {e:#}", home.init().display());
+        warn!("cannot write {}: {e:#}", show(&home.init()));
     }
 
     // 3. Clear old versions, including ones kept by an earlier `n`.
@@ -83,7 +83,7 @@ fn refresh_init(home: &Home) -> Result<()> {
         if let Ok(Some(def)) = Def::find(&home.defs(), name)
             && let Err(e) = insert::ensure_home(home, &def, &entry.version)
         {
-            eprintln!("warning: cannot make the `home` link of {name}: {e:#}");
+            warn!("cannot make the `home` link of {name}: {e:#}");
         }
     }
     let pending = init::prepare(home, &lock)?;
@@ -119,7 +119,7 @@ fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> U
             // The retries already said which host is down; say it once, not per program.
             Err(e) if http::unreachable_host(&e).is_some() => done.unchecked.push(name.clone()),
             Err(e) => {
-                eprintln!("warning: cannot update {name}: {e:#}");
+                warn!("cannot update {name}: {e:#}");
                 done.failed.push(name.clone());
             }
         }
@@ -204,7 +204,7 @@ fn upgrade_app(
     if std::fs::symlink_metadata(path).is_err() {
         bail!(
             "{} is gone; run `boy i {name}` to put it back, or `boy r {name}` to forget it",
-            path.display()
+            show(path)
         );
     }
     let installed = apps::version_of(path, def.plst())?;

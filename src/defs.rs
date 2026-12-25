@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::sums::Sums;
+use crate::talk::show;
 
 /// A definition, table by table as in its file (PRD section 6.2).
 #[derive(Debug, Deserialize)]
@@ -88,9 +89,9 @@ fn warn_unknown(file: &Path, unknown: &[String]) {
         return;
     }
     for key in unknown {
-        eprintln!(
-            "warning: {}: unknown key `{key}`, ignored (check the spelling, or update boy with `boy u boy`)",
-            file.display()
+        warn!(
+            "{}: unknown key `{key}`, ignored (check the spelling, or update boy with `boy u boy`)",
+            show(file)
         );
     }
 }
@@ -446,7 +447,7 @@ impl Def {
     /// warning that ends with `skipped`, saying what is left out.
     pub fn find_or_warn(defs: &Path, name: &str, skipped: &str) -> Option<Self> {
         Self::find(defs, name).unwrap_or_else(|e| {
-            eprintln!("warning: {e:#}; {skipped}");
+            warn!("{e:#}; {skipped}");
             None
         })
     }
@@ -458,13 +459,13 @@ impl Def {
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", show(&file))),
         };
         let (def, unknown) =
-            Self::read(&text).with_context(|| format!("bad definition {}", file.display()))?;
+            Self::read(&text).with_context(|| format!("bad definition {}", show(&file)))?;
         warn_unknown(&file, &unknown);
         if def.main.name != name {
-            bail!("{} says its name is `{}`", file.display(), def.main.name);
+            bail!("{} says its name is `{}`", show(&file), def.main.name);
         }
         Ok(Some(def))
     }

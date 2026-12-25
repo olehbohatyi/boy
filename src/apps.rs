@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::home;
 use crate::pack;
+use crate::talk::show;
 use crate::undo::Undo;
 
 /// Where apps go. Passed around, so that tests use a folder of their own.
@@ -18,7 +19,7 @@ pub fn check_free(folder: &Path, app: &str) -> Result<()> {
     if std::fs::symlink_metadata(&path).is_ok() {
         bail!(
             "{} already exists and boy did not put it there; remove or move it, then run this again",
-            path.display()
+            show(&path)
         );
     }
     Ok(())
@@ -35,18 +36,18 @@ pub fn check_removable(folder: &Path, path: &Path) -> Result<bool> {
     if !named || path.parent() != Some(folder) {
         bail!(
             "`{}` is not an app in {} (check `path` in lock.toml); nothing was removed",
-            path.display(),
-            folder.display()
+            show(path),
+            show(folder)
         );
     }
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(true),
         Ok(_) => bail!(
             "{} is not the app boy put there; remove or move it, then run this again",
-            path.display()
+            show(path)
         ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", show(path))),
     }
 }
 
@@ -58,10 +59,10 @@ pub fn set_aside(path: &Path, undo: &mut Undo) -> Result<PathBuf> {
     // Only boy uses this name: it is left over from a run that was killed.
     if aside.exists() {
         std::fs::remove_dir_all(&aside)
-            .with_context(|| format!("cannot delete {}", aside.display()))?;
+            .with_context(|| format!("cannot delete {}", show(&aside)))?;
     }
     undo.rename(path, &aside)
-        .with_context(|| format!("cannot remove {}", path.display()))?;
+        .with_context(|| format!("cannot remove {}", show(path)))?;
     Ok(aside)
 }
 
@@ -80,7 +81,7 @@ pub fn check_not_running(path: &Path) -> Result<()> {
         .lines()
         .any(|line| line.starts_with(&inside));
     if running {
-        bail!("{} is running; quit it and run this again", path.display());
+        bail!("{} is running; quit it and run this again", show(path));
     }
     Ok(())
 }
@@ -202,7 +203,7 @@ fn info(app: &Path, key: &str) -> Result<String> {
     if !out.status.success() || value.is_empty() {
         bail!(
             "cannot read `{key}` of {} (check that it is an app)",
-            app.display()
+            show(app)
         );
     }
     Ok(value)
@@ -216,7 +217,7 @@ fn team_of(app: &Path, verify: &[&str]) -> Result<String> {
         if !out.status.success() {
             bail!(
                 "the signature of {} is not valid: {}",
-                app.display(),
+                show(app),
                 String::from_utf8_lossy(&out.stderr).trim()
             );
         }
@@ -236,7 +237,7 @@ fn shown_team(app: &Path) -> Result<String> {
     // `codesign -dv` writes what it found to stderr.
     let shown = codesign(&["-dv"], app)?;
     team_in(&String::from_utf8_lossy(&shown.stderr))
-        .with_context(|| format!("{} is signed without a Team ID", app.display()))
+        .with_context(|| format!("{} is signed without a Team ID", show(app)))
 }
 
 fn codesign(args: &[&str], app: &Path) -> Result<std::process::Output> {
@@ -287,7 +288,7 @@ pub fn place(
     // Only boy uses this name: it is left over from a run that was killed.
     if staged.exists() {
         std::fs::remove_dir_all(&staged)
-            .with_context(|| format!("cannot delete {}", staged.display()))?;
+            .with_context(|| format!("cannot delete {}", show(&staged)))?;
     }
     pack::copy_app(file, form, app, mount, &staged)?;
     let mut undo = Undo::default();
@@ -307,7 +308,7 @@ pub fn place(
     };
     check_free(folder, app)?;
     undo.rename(&staged, &path)
-        .with_context(|| format!("cannot create {}", path.display()))?;
+        .with_context(|| format!("cannot create {}", show(&path)))?;
     record(&path)?;
     undo.keep();
     if let Some(aside) = &aside {

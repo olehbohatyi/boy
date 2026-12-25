@@ -1,6 +1,6 @@
 [main]
 name = "delta"
-info = "Syntax-highlighting pager for git, diff and grep output"
+info = "Syntax-highlighting pager for git, diff and grep"
 repo = "dandavison/delta"
 tags = "{version}"
 bins = ["delta"]

@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::talk::show;
+
 pub struct Home {
     root: PathBuf,
 }
@@ -55,7 +57,7 @@ impl Home {
     pub fn ensure(&self) -> Result<()> {
         for dir in [self.bins(), self.pkgs(), self.defs(), self.temp()] {
             std::fs::create_dir_all(&dir)
-                .with_context(|| format!("cannot create {}", dir.display()))?;
+                .with_context(|| format!("cannot create {}", show(&dir)))?;
         }
         Ok(())
     }
@@ -85,7 +87,7 @@ impl Home {
 /// Delete a folder nothing needs any more; a failure only leaves clutter, so it warns.
 pub fn discard(dir: &Path) {
     if let Err(e) = std::fs::remove_dir_all(dir) {
-        eprintln!("warning: cannot delete {}: {e}", dir.display());
+        warn!("cannot delete {}: {e}", show(dir));
     }
 }
 

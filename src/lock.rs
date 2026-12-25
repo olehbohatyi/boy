@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::defs::Kind;
+use crate::talk::show;
 
 /// Each program in a table of its own name, `[jq]`.
 #[derive(Debug, Clone, Default)]
@@ -111,9 +112,9 @@ impl From<Entry> for Raw {
 impl Lock {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).with_context(|| format!("bad {}", path.display())),
+            Ok(text) => Self::parse(&text).with_context(|| format!("bad {}", show(path))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", show(path))),
         }
     }
 
@@ -136,8 +137,8 @@ impl Lock {
     pub fn save(&self, path: &Path) -> Result<()> {
         let tmp = path.with_extension("toml.tmp");
         std::fs::write(&tmp, toml::to_string_pretty(&self.pkgs)?)
-            .with_context(|| format!("cannot write {}", tmp.display()))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
+            .with_context(|| format!("cannot write {}", show(&tmp)))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", show(path)))
     }
 }
 

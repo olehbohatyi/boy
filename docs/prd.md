@@ -14,7 +14,7 @@ The user types `boy i jq` and never needs to know where the program comes from o
 
 ## 3. Principles
 
-- KISS: simple enough that I never need to open the documentation. Running `boy` with no arguments prints the five commands.
+- KISS: simple enough that I never need to open the documentation. Running `boy` with no arguments prints its version, its folder and the five commands.
 - boy answers for the whole program: it puts the program on the machine and, when asked, takes it off again, with everything the program wrote on its own (settings, caches, logs). It is not the program's fault that it keeps files elsewhere, and not the user's job to hunt for them: the definition lists them (section 6.6), and boy asks before it removes them.
 - Prebuilt binaries only: no compilation on the user's machine, no Xcode, no Command Line Tools.
 - Curated, not guessed: every supported program has a hand-written definition that has been tested. No heuristics for picking files.
@@ -108,7 +108,7 @@ Keys of `[main]`:
 | Key | Required | Meaning |
 |---|---|---|
 | `name` | yes | Program name, used in `boy i <name>`. Matches the file name. |
-| `info` | yes | One-line description, shown and searched by `boy s`. |
+| `info` | yes | One-line description of up to 50 characters, shown and searched by `boy s`. |
 | `kind` | no | What the program is: `cli` (default), a command-line program linked in `bins/`, or `app`, a macOS desktop app copied to `/Applications` (section 6.5). |
 | `repo` | yes, unless `[vers]` | The GitHub repository the version comes from, for example `jqlang/jq`. With `[vers]` it is not used. |
 | `tags` | no | Release tag pattern. Default `v{version}`. Only for a version from GitHub. |
@@ -525,6 +525,25 @@ Because none of this goes through the API, there is no rate limit to worry about
 
 The help and the README name each command with a six-letter word, on purpose: `i` insert, `r` remove, `l` listed, `s` search, `u` update. boy's messages use the same words (`inserted`, `nothing inserted`); the text below still says install and list where it describes what happens.
 
+`boy` alone prints the help. Every line has 19 characters when the version has five; only the folder has its own length:
+
+```
+stable: boy @ 0.9.0
+folder: ~/.boy
+
+boy i [name] insert
+boy r [name] remove
+boy l        listed
+boy s [name] search
+boy u [name] update
+
+boy i [name]@[vers]
+```
+
+An unknown command prints one line that points to it and exits with 2. There is no `--help` and no `--version`.
+
+**Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` and `warning:` are yellow, and the `boy:` of an error is red. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
+
 | Command | Behavior |
 |---|---|
 | `boy i <name>` | Install the latest version and record it in `lock.toml`. |
@@ -543,12 +562,12 @@ jq         1.7.1   keep
 just       1.59.0
 ```
 
-`boy s` prints one line per program, sorted by name, with its description; installed programs are marked with their version. With no match it prints ``nothing found for `<query>` ``.
+`boy s` prints one line per program, sorted by name, with its description; installed programs have their version after the name, cut to 12 characters (`boy l` shows all of it). When none of the programs found is installed, there is no column for it. In the registry a name has at most 12 characters and `info` at most 50, so a line fits into 80. With no match it prints ``nothing found for `<query>` ``.
 
 ```
-hyperfine  Command-line benchmarking tool
-jq         Command-line JSON processor      inserted 1.8.2
-just       Command runner for project tasks
+hyperfine         Command-line benchmarking tool
+jq         1.8.2  Command-line JSON processor
+just              Command runner for project tasks
 ```
 
 `boy u` does three steps: refresh the registry, upgrade the packages, clear old versions. Upgrading extracts the new version next to the old one and switches the symlinks. At the end boy asks one question for everything it updated:

@@ -11,6 +11,8 @@ use anyhow::{Context, Result, bail};
 
 use image::{Image, Tool};
 
+use crate::talk::show;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Form {
     /// The release file is the executable itself.
@@ -41,7 +43,7 @@ impl Form {
 /// Unpack `archive` into the existing folder `dest`. Entries that would land
 /// outside `dest` (`..`, absolute paths) are refused by both readers.
 pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
-    let file = File::open(archive).with_context(|| format!("cannot read {}", archive.display()))?;
+    let file = File::open(archive).with_context(|| format!("cannot read {}", show(archive)))?;
     let reader = BufReader::new(file);
     match form {
         Form::TarGz => {
@@ -71,7 +73,7 @@ pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
                     // The real folder the link goes in: its own path may hold links.
                     check_link(&root, &parent.canonicalize()?, &rel, &target, ".zip")?;
                     std::os::unix::fs::symlink(&target, &out)
-                        .with_context(|| format!("cannot create {}", out.display()))?;
+                        .with_context(|| format!("cannot create {}", show(&out)))?;
                     continue;
                 }
                 let mut f = File::create(&out)?;
@@ -91,7 +93,7 @@ pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
             let tar_path = std::path::PathBuf::from(tar_path);
             let result = unxz(reader, &tar_path).and_then(|()| {
                 let file = File::open(&tar_path)
-                    .with_context(|| format!("cannot read {}", tar_path.display()))?;
+                    .with_context(|| format!("cannot read {}", show(&tar_path)))?;
                 let mut tar = tar::Archive::new(BufReader::new(file));
                 tar.set_preserve_permissions(true);
                 tar.unpack(dest).context("cannot unpack .tar.xz")
@@ -110,12 +112,7 @@ pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
 /// through it does too. Checking the text alone would not be enough: `a/b -> ..`
 /// followed by `c -> a/b/..` leaves `root`.
 fn check_link(root: &Path, parent: &Path, link: &Path, target: &str, what: &str) -> Result<()> {
-    let outside = || {
-        anyhow::anyhow!(
-            "`{}` in the {what} points outside the package",
-            link.display()
-        )
-    };
+    let outside = || anyhow::anyhow!("`{}` in the {what} points outside the package", show(link));
     let mut depth = parent
         .strip_prefix(root)
         .map_err(|_| outside())?
@@ -214,8 +211,7 @@ fn unzip_app(zip: &Path, dest: &Path) -> Result<Opened> {
     check_zip_names(zip)?;
     // Only boy uses this name: it is left over from a run that was killed.
     if std::fs::symlink_metadata(dest).is_ok() {
-        std::fs::remove_dir_all(dest)
-            .with_context(|| format!("cannot delete {}", dest.display()))?;
+        std::fs::remove_dir_all(dest).with_context(|| format!("cannot delete {}", show(dest)))?;
     }
     let opened = Opened {
         root: dest.to_path_buf(),
@@ -234,7 +230,7 @@ fn unzip_app(zip: &Path, dest: &Path) -> Result<Opened> {
 /// path, no `..`, and none below an entry that is a link, through which `ditto` would
 /// write anywhere.
 fn check_zip_names(zip: &Path) -> Result<()> {
-    let file = File::open(zip).with_context(|| format!("cannot read {}", zip.display()))?;
+    let file = File::open(zip).with_context(|| format!("cannot read {}", show(zip)))?;
     let mut zip = zip::ZipArchive::new(BufReader::new(file)).context("cannot open .zip")?;
     let mut names = Vec::new();
     let mut links = std::collections::BTreeSet::new();
@@ -256,8 +252,8 @@ fn check_zip_names(zip: &Path) -> Result<()> {
         {
             bail!(
                 "`{}` in the .zip is inside the link `{}`",
-                name.display(),
-                link.display()
+                show(name),
+                show(link)
             );
         }
     }
@@ -283,7 +279,7 @@ fn copy_with(how: How, file: &Path, app: &str, mount: &Path, dest: &Path) -> Res
         bail!("`{app}` is not an app name such as `Zed.app` (check `path`)");
     }
     if std::fs::symlink_metadata(dest).is_ok() {
-        bail!("{} already exists", dest.display());
+        bail!("{} already exists", show(dest));
     }
     let (_opened, root) = Opened::new(how, file, app, mount)?;
     // `ditto` keeps the signature, links, permissions and attributes of an app.
@@ -310,8 +306,7 @@ pub fn with_app<T>(
 /// Check every link below `dir`, a folder of the app at `root`, which came out of a
 /// `what` (`.dmg` or `.zip`).
 fn check_links(root: &Path, dir: &Path, what: &str) -> Result<()> {
-    let entries =
-        std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?;
+    let entries = std::fs::read_dir(dir).with_context(|| format!("cannot read {}", show(dir)))?;
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
@@ -350,7 +345,7 @@ fn printed(tool: &str, out: &Output) -> Result<String> {
 
 /// Decompress an xz stream into the file `out`.
 fn unxz(mut reader: impl std::io::BufRead, out: &Path) -> Result<()> {
-    let file = File::create(out).with_context(|| format!("cannot write {}", out.display()))?;
+    let file = File::create(out).with_context(|| format!("cannot write {}", show(out)))?;
     let mut writer = std::io::BufWriter::new(file);
     lzma_rs::xz_decompress(&mut reader, &mut writer)
         .map_err(|e| anyhow::anyhow!("{e:?}"))

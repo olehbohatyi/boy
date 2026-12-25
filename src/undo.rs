@@ -4,6 +4,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
+use crate::talk::show;
+
 /// The way back from the steps done so far. Dropped without `keep`, such as by a `?`,
 /// it takes them back, the last one first.
 #[derive(Default)]
@@ -26,10 +28,10 @@ impl Undo {
         let (from, to) = (from.to_path_buf(), to.to_path_buf());
         self.add(move || {
             if let Err(e) = std::fs::rename(&to, &from) {
-                eprintln!(
-                    "warning: cannot put {} back ({e}); it is in {}",
-                    from.display(),
-                    to.display()
+                warn!(
+                    "cannot put {} back ({e}); it is in {}",
+                    show(&from),
+                    show(&to)
                 );
             }
         });
@@ -55,7 +57,7 @@ impl Undo {
         let Ok(before) = std::fs::read_link(at) else {
             return Ok(());
         };
-        std::fs::remove_file(at).with_context(|| format!("cannot remove {}", at.display()))?;
+        std::fs::remove_file(at).with_context(|| format!("cannot remove {}", show(at)))?;
         let at = at.to_path_buf();
         self.add(move || {
             let _ = link(&before, &at);
@@ -77,13 +79,13 @@ pub fn link(target: &Path, link: &Path) -> Result<()> {
     if let Ok(meta) = std::fs::symlink_metadata(link)
         && !meta.file_type().is_symlink()
     {
-        bail!("{} exists and is not a boy symlink", link.display());
+        bail!("{} exists and is not a boy symlink", show(link));
     }
     let tmp = link.with_extension("boy-tmp");
     let _ = std::fs::remove_file(&tmp);
     std::os::unix::fs::symlink(target, &tmp)
-        .with_context(|| format!("cannot create {}", tmp.display()))?;
-    std::fs::rename(&tmp, link).with_context(|| format!("cannot create {}", link.display()))
+        .with_context(|| format!("cannot create {}", show(&tmp)))?;
+    std::fs::rename(&tmp, link).with_context(|| format!("cannot create {}", show(link)))
 }
 
 #[cfg(test)]

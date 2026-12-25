@@ -46,13 +46,16 @@ For now `boy` installs for one user, into your home folder. An install for the w
 
 ```
 $ boy
-boy 0.8.11
+stable: boy @ 0.9.0
+folder: ~/.boy
 
-  i <name>[@version]  insert
-  r <name>            remove
-  l                   listed
-  s [query]           search
-  u [name]            update
+boy i [name] insert
+boy r [name] remove
+boy l        listed
+boy s [name] search
+boy u [name] update
+
+boy i [name]@[vers]
 ```
 
 | Command | Does |
@@ -72,8 +75,8 @@ A kept version stays until you name it. So `boy i jq@1.7.1` is also the way back
 
 ```
 $ boy s json
-jq  Command-line JSON processor
-yq  Command-line YAML, JSON and XML processor
+jq  1.8.2  Command-line JSON processor
+yq         Command-line YAML, JSON and XML processor
 ```
 
 `boy s` alone shows the whole list, and each program is a file in [defs/](defs). Some of them, all open source and downloaded from GitHub:

@@ -1,6 +1,6 @@
 [main]
 name = "python"
-info = "Python interpreter and pip (python-build-standalone)"
+info = "Python interpreter and pip"
 bins = ["python3", "python", "pip3", "pip"]
 site = "https://github.com/astral-sh/python-build-standalone/releases/download/{build}/{file}"
 sums = "SHA256SUMS"

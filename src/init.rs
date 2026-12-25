@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use crate::defs::{self, Def};
 use crate::home::Home;
 use crate::lock::Lock;
+use crate::talk::show;
 use crate::undo::Undo;
 
 /// Finds the boy folder from the file's own location, in zsh and in bash.
@@ -50,8 +51,8 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
             let at = home.pkgs().join(name).join(defs::HOME);
             if std::fs::symlink_metadata(at).is_err() {
                 // The definition got `[init]` after this version was inserted.
-                eprintln!(
-                    "warning: `{name}` has no `home` link yet; \
+                warn!(
+                    "`{name}` has no `home` link yet; \
                      its variables are left out until it is inserted again"
                 );
             } else {
@@ -109,10 +110,10 @@ pub fn prepare(home: &Home, lock: &Lock) -> Result<Pending> {
     let old = match std::fs::read(&file) {
         Ok(old) => Some(old),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", show(&file))),
     };
     let staged = home.temp().join("init.sh.new");
-    std::fs::write(&staged, &text).with_context(|| format!("cannot write {}", staged.display()))?;
+    std::fs::write(&staged, &text).with_context(|| format!("cannot write {}", show(&staged)))?;
     Ok(Pending {
         staged,
         file,
@@ -136,7 +137,7 @@ impl Pending {
             return Ok(());
         }
         std::fs::rename(&self.staged, &self.file)
-            .with_context(|| format!("cannot write {}", self.file.display()))?;
+            .with_context(|| format!("cannot write {}", show(&self.file)))?;
         let (file, old) = (self.file.clone(), self.old.clone());
         undo.add(move || match old {
             Some(old) => {
@@ -158,7 +159,7 @@ impl Pending {
             println!(
                 "created {}; in your shell startup file, replace the PATH line for boy with:\n  \
                  source \"{}\"",
-                self.file.display(),
+                show(&self.file),
                 shown(&home.init())
             );
         }

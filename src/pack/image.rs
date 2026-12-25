@@ -10,6 +10,8 @@ use anyhow::{Context, Result};
 
 use super::printed;
 
+use crate::talk::show;
+
 /// The system tool that mounts disk images.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Tool {
@@ -114,8 +116,7 @@ impl Image {
     }
 
     fn attach_with(dmg: &Path, mount: &Path, tool: Tool, limit: Duration) -> Result<Self> {
-        std::fs::create_dir_all(mount)
-            .with_context(|| format!("cannot create {}", mount.display()))?;
+        std::fs::create_dir_all(mount).with_context(|| format!("cannot create {}", show(mount)))?;
         let mut command = match tool {
             Tool::Diskutil => {
                 let mut c = Command::new(DISKUTIL);
@@ -193,7 +194,7 @@ impl Image {
 impl Drop for Image {
     fn drop(&mut self) {
         if let Err(e) = self.detach() {
-            eprintln!("warning: cannot unmount {}: {e:#}", self.mount.display());
+            warn!("cannot unmount {}: {e:#}", show(&self.mount));
         }
         // Only when empty, so never anything that is still mounted.
         let _ = std::fs::remove_dir(&self.mount);
@@ -338,7 +339,7 @@ pub mod tests {
 
     /// Nothing is mounted on `mount`, and the image `dmg` is not attached either.
     fn assert_unmounted(mount: &Path, dmg: &Path) {
-        assert!(!mount.exists(), "{} is left", mount.display());
+        assert!(!mount.exists(), "{} is left", show(mount));
         let info = Command::new(HDIUTIL).arg("info").output().unwrap();
         let info = String::from_utf8_lossy(&info.stdout).into_owned();
         let dmg = dmg.canonicalize().unwrap();
