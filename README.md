@@ -67,7 +67,7 @@ A kept version stays until you name it. So `boy i jq@1.7.1` is also the way back
 
 `boy s` shows them all, and each one is a file in [defs/](defs). Some of them:
 
-| | |
+| For | Programs |
 |---|---|
 | Terminal | `ripgrep` `fd` `bat` `fzf` `zoxide` `jq` `yq` `just` `hyperfine` |
 | Shell | `nushell` `powershell` `starship` |
