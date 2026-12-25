@@ -1,0 +1,25 @@
+[main]
+name = "opencode"
+info = "Open source coding agent in the terminal"
+repo = "anomalyco/opencode"
+bins = ["opencode"]
+sums = "SHA256SUMS"
+
+# boy updates it.
+[init]
+envs = { OPENCODE_DISABLE_AUTOUPDATE = "1" }
+
+# Settings, sessions and logins, state, cache.
+[data]
+dirs = [
+  "~/.config/opencode",
+  "~/.local/share/opencode",
+  "~/.local/state/opencode",
+  "~/.cache/opencode",
+]
+
+# Needs macOS 13 or later. An Intel Mac without AVX2 (before 2013) needs
+# opencode-darwin-x64-baseline.zip instead.
+[plat]
+macos-amd64 = { file = "opencode-darwin-x64.zip", path = "opencode" }
+macos-arm64 = { file = "opencode-darwin-arm64.zip", path = "opencode" }
