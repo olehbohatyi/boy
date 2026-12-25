@@ -25,6 +25,8 @@ ureq = "~3.5.2"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [profile.release]
+# No paths of the machine that built it in the binary.
+trim-paths = "object"
 strip = true
 lto = true
 codegen-units = 1
