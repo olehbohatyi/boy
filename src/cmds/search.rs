@@ -13,6 +13,8 @@ use crate::talk::{self, Color, show};
 pub fn search(home: &Home, query: Option<&str>) -> Result<()> {
     // Only the very first search fetches the registry; after that it works offline.
     if !has_definitions(&home.defs()) {
+        home.ensure()?;
+        let _held = home.hold()?;
         eprintln!("updating the registry");
         sync::refresh(home)?;
     }

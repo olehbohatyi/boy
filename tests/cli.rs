@@ -34,3 +34,51 @@ fn unknown_command_fails_and_points_to_the_help() {
         "boy: unknown command `x`, run `boy` for help\n"
     );
 }
+
+/// A second boy waits for the first one, and Ctrl+C ends it while it waits.
+#[test]
+fn one_boy_at_a_time_and_ctrl_c_ends_the_wait() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("temp")).unwrap();
+    let left = home.path().join("temp/zed-1.0.part");
+    std::fs::write(&left, "half").unwrap();
+    // The test is the first boy.
+    let first = std::fs::File::open(home.path()).unwrap();
+    first.lock().unwrap();
+    let start = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_boy"))
+            .args(["r", "zed"])
+            .env("BOY_HOME", home.path())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        said.read_line(&mut line).unwrap();
+        assert_eq!(line, "waiting for another boy to finish\n");
+        (child, said)
+    };
+    let rest = |mut said: BufReader<std::process::ChildStderr>| {
+        let mut text = String::new();
+        said.read_to_string(&mut text).unwrap();
+        text
+    };
+
+    let (mut child, said) = start();
+    let kill = Command::new("/bin/kill")
+        .args(["-INT", &child.id().to_string()])
+        .status();
+    assert!(kill.unwrap().success());
+    assert_eq!(rest(said), "boy: stopped\n");
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert!(left.exists(), "the home was not its own to sweep");
+
+    let (mut child, said) = start();
+    drop(first);
+    assert_eq!(rest(said), "boy: `zed` is not inserted\n");
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(!left.exists(), "left by a boy that was killed");
+}

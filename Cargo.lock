@@ -65,6 +65,7 @@ dependencies = [
  "jaq-core",
  "jaq-json",
  "jaq-std",
+ "libc",
  "lzma-rs",
  "serde",
  "serde_ignored",

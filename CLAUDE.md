@@ -17,12 +17,13 @@ cargo test -- --ignored   # tests that hit the network
 ## Layout
 
 - `src/main.rs`: command dispatch (`i`, `r`, `l`, `s`, `u`).
-- `src/home.rs`: the boy home (`BOY_HOME`, else found from the boy binary, else `~/.boy`) and its folders `bins/`, `pkgs/`, `defs/`, `temp/`, `lock.toml`.
+- `src/home.rs`: the boy home (`BOY_HOME`, else found from the boy binary, else `~/.boy`) and its folders `bins/`, `pkgs/`, `defs/`, `temp/`, `lock.toml`; `hold` locks it for one boy at a time.
 - `src/defs.rs`: program definitions (`defs/<name>.toml`), tag patterns, platform keys.
 - `src/rels.rs`: `Release`, a definition with its version filled in: link, file, paths, commands, checksum. The only place that fills placeholders for an install; the code after it sees no templates.
 - `src/lock.rs`: `lock.toml`.
 - `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macros `warn!` for every warning and `note!` for any other message that may come while a line is drawn.
 - `src/line.rs`: the line that says what boy is doing: the download bar and the word for a slow step.
+- `src/stop.rs`: Ctrl+C: noted, then checked between steps and while reading or downloading, so the undo guard takes everything back.
 - `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
 - `src/init.rs`: writing `<home>/init.sh` from the `[init]` tables of the installed programs (PRD §6.4).
 - `src/from.rs`: where the version comes from: a GitHub tag or `[vers]`.

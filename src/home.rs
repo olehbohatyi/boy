@@ -1,9 +1,12 @@
 //! The boy home folder and its layout.
 
+use std::fs::{File, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::pack;
 use crate::talk::show;
 
 pub struct Home {
@@ -60,6 +63,56 @@ impl Home {
                 .with_context(|| format!("cannot create {}", show(&dir)))?;
         }
         Ok(())
+    }
+
+    /// Hold the home for a command that changes it, until the result is dropped: another
+    /// boy waits. Then nobody else uses `temp/`, so what a killed boy left there goes.
+    /// `None` when there is no home yet, or its disk knows no locks.
+    pub fn hold(&self) -> Result<Option<File>> {
+        // The folder itself is locked, so there is no extra file, and the system lets go
+        // of the lock when boy ends in any way.
+        let root = match File::open(&self.root) {
+            Ok(root) => root,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("cannot open {}", show(&self.root))),
+        };
+        let locked = match root.try_lock() {
+            Err(TryLockError::WouldBlock) => {
+                note!("waiting for another boy to finish");
+                root.lock()
+            }
+            Err(TryLockError::Error(e)) => Err(e),
+            Ok(()) => Ok(()),
+        };
+        match locked {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::Unsupported => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("cannot lock {}", show(&self.root))),
+        }
+        self.sweep();
+        Ok(Some(root))
+    }
+
+    /// Delete downloads, unpacked files and mounts from `temp/`. A program that was set
+    /// aside (`.old`, `.removing`) stays: it may be the only copy.
+    fn sweep(&self) {
+        let Ok(left) = std::fs::read_dir(self.temp()) else {
+            return;
+        };
+        for entry in left.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".old") && name != "defs.old" || name.ends_with(".removing") {
+                continue;
+            }
+            if name.ends_with(".mount") {
+                pack::close_left(&path);
+            }
+            let _ = match entry.file_type() {
+                Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            };
+        }
     }
 
     /// Remove the links in `bins/` that point into `dir` (as they were made: relative

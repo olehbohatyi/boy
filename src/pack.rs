@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 
 use image::{Image, Tool};
 
+use crate::stop;
 use crate::talk::show;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,7 +21,7 @@ pub enum Form {
     TarGz,
     TarXz,
     Zip,
-    /// A disk image with a macOS app; see `copy_app`. An app may also come in a `.zip`.
+    /// A disk image with a macOS app; see `Opened`. An app may also come in a `.zip`.
     Dmg,
 }
 
@@ -44,7 +45,7 @@ impl Form {
 /// outside `dest` (`..`, absolute paths) are refused by both readers.
 pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
     let file = File::open(archive).with_context(|| format!("cannot read {}", show(archive)))?;
-    let reader = BufReader::new(file);
+    let reader = BufReader::new(stop::Reader(file));
     match form {
         Form::TarGz => {
             let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(reader));
@@ -94,7 +95,7 @@ pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
             let result = unxz(reader, &tar_path).and_then(|()| {
                 let file = File::open(&tar_path)
                     .with_context(|| format!("cannot read {}", show(&tar_path)))?;
-                let mut tar = tar::Archive::new(BufReader::new(file));
+                let mut tar = tar::Archive::new(BufReader::new(stop::Reader(file)));
                 tar.set_preserve_permissions(true);
                 tar.unpack(dest).context("cannot unpack .tar.xz")
             });
@@ -295,6 +296,11 @@ fn check_zip_names(zip: &Path) -> Result<()> {
 /// name, so a link `X` holds an entry `x/evil` too.
 fn folded(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
+}
+
+/// Unmount what a killed boy left mounted on `mount`, if anything is.
+pub fn close_left(mount: &Path) {
+    image::close_left(mount);
 }
 
 /// Check every link below `dir`, a folder of the app at `root`, which came out of a
