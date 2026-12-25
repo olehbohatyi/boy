@@ -546,6 +546,12 @@ An unknown command prints one line that points to it and exits with 2. There is 
 
 **Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` and `warning:` are yellow, and the `boy:` of an error is red. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
 
+**Progress:** while a release file comes down, one line on the terminal shows how far it is. After it a word names each slow step: `checking`, `unpacking`, `copying`. The line is drawn over itself and gone when the step ends, so only the results stay. A download without a known size shows only what has come and the speed. Without a terminal nothing of this is printed.
+
+```
+zed 1.33.0  ━━━━━━━━━━━━────────   62%   74 / 119 MB  8.2 MB/s
+```
+
 | Command | Behavior |
 |---|---|
 | `boy i <name>` | Install the latest version and record it in `lock.toml`. |

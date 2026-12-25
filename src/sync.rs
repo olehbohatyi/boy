@@ -25,7 +25,7 @@ pub fn refresh(home: &Home) -> Result<usize> {
     }
     std::fs::create_dir_all(&fresh)?;
 
-    let count = http::download(ARCHIVE, &part).and_then(|()| extract_defs(&part, &fresh));
+    let count = http::download(ARCHIVE, &part, None).and_then(|()| extract_defs(&part, &fresh));
     let _ = std::fs::remove_file(&part);
     let count = match count {
         Ok(0) => Err(anyhow::anyhow!("the registry archive has no definitions")),

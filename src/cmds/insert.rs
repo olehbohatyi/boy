@@ -13,6 +13,7 @@ use crate::from;
 use crate::home::{self, Home};
 use crate::http;
 use crate::init;
+use crate::line::Step;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
 use crate::rels::{self, Check, Release};
@@ -138,8 +139,10 @@ fn put_version(home: &Home, release: &Release, pinned: bool) -> Result<()> {
 
     // Unpack into a staging folder in temp/, then move it into pkgs/ in one step.
     let stage = home.temp().join(format!("{name}-{version}.d"));
+    let step = Step::new(&release.title(), "unpacking");
     let staged = stage_release(&part, &stage, release)
         .and_then(|()| check_home(&stage, release.home.as_deref(), &release.file));
+    drop(step);
     let _ = std::fs::remove_file(&part);
     if let Err(e) = staged {
         let _ = std::fs::remove_dir_all(&stage);
@@ -316,8 +319,8 @@ fn fetch(home: &Home, release: &Release) -> Result<PathBuf> {
     let part = home
         .temp()
         .join(format!("{}-{}.part", release.name, release.version));
-    let fetched =
-        http::download(&release.link, &part).and_then(|()| check_sums(home, release, &part));
+    let fetched = http::download(&release.link, &part, Some(&release.title()))
+        .and_then(|()| check_sums(home, release, &part));
     if let Err(e) = fetched {
         let _ = std::fs::remove_file(&part);
         return Err(e);
@@ -385,6 +388,7 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
             let hash = page
                 .read(link, &vars)
                 .with_context(|| format!("no checksum of `{file}` (check `sums`)"))?;
+            let _step = Step::new(&release.title(), "checking");
             sums::verify_hash(part, &hash, file)
         }
         Some(Check::File {
@@ -393,7 +397,7 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
             link,
         }) => {
             let sums_path = home.temp().join(format!("{name}-{version}.sums"));
-            let text = http::download(link, &sums_path).and_then(|()| {
+            let text = http::download(link, &sums_path, None).and_then(|()| {
                 std::fs::read(&sums_path)
                     .map_err(Into::into)
                     .and_then(|bytes| sums::decode(&bytes))
@@ -401,7 +405,9 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
             });
             // Also after a download that broke halfway.
             let _ = std::fs::remove_file(&sums_path);
-            sums.verify(part, &text?, file)
+            let text = text?;
+            let _step = Step::new(&release.title(), "checking");
+            sums.verify(part, &text, file)
         }
     }
 }

@@ -16,6 +16,7 @@ use anyhow::{Result, anyhow};
 use ureq::typestate::WithoutBody;
 use ureq::{Agent, RequestBuilder};
 
+use crate::line::Bar;
 use crate::talk::show;
 
 const USER_AGENT: &str = concat!("boy/", env!("CARGO_PKG_VERSION"));
@@ -196,7 +197,7 @@ fn attempt<T>(
             return Err(give_up(host, kind));
         };
         tried += 1;
-        eprintln!(
+        note!(
             "{problem}; trying again in {} s ({tried} of {})",
             wait.as_secs(),
             waits.len()
@@ -245,18 +246,24 @@ pub fn exists(url: &str) -> Result<bool> {
 }
 
 /// Download `url` into `dest`, streaming to disk. An interrupted download starts again.
-pub fn download(url: &str, dest: &Path) -> Result<()> {
-    send(url, || save(get(url), dest))
+/// With a `title`, such as `zed 1.33.0`, a bar shows how far it is.
+pub fn download(url: &str, dest: &Path, title: Option<&str>) -> Result<()> {
+    send(url, || save(get(url), dest, title))
 }
 
 /// Send `request` and write the body of the answer into `dest`.
-fn save(request: RequestBuilder<WithoutBody>, dest: &Path) -> Result<(), Failure> {
+fn save(
+    request: RequestBuilder<WithoutBody>,
+    dest: &Path,
+    title: Option<&str>,
+) -> Result<(), Failure> {
     let mut resp = request.call()?;
     let mut file = std::fs::File::create(dest)
         .map_err(|e| Failure::local(e, format!("cannot create {}", show(dest))))?;
     let mut sink = Sink {
         file: &mut file,
         failed: false,
+        bar: title.map(|title| Bar::new(title, resp.body().content_length())),
     };
     match std::io::copy(&mut resp.body_mut().as_reader(), &mut sink) {
         Ok(_) => {}
@@ -266,19 +273,27 @@ fn save(request: RequestBuilder<WithoutBody>, dest: &Path) -> Result<(), Failure
         // `from` finds a timeout inside the error; `Io` alone would hide it.
         Err(e) => return Err(ureq::Error::from(e).into()),
     }
-    file.flush()
+    sink.flush()
         .map_err(|e| Failure::local(e, format!("cannot write {}", show(dest))))
 }
 
-/// A writer that notes when the failure is on this computer, not on the network.
+/// A writer that notes when the failure is on this computer, not on the network, and
+/// moves the bar.
 struct Sink<'a> {
     file: &'a mut std::fs::File,
     failed: bool,
+    bar: Option<Bar<'a>>,
 }
 
 impl Write for Sink<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.file.write(buf).inspect_err(|_| self.failed = true)
+        let written = self.file.write(buf);
+        match (&written, &mut self.bar) {
+            (Ok(n), Some(bar)) => bar.add(*n),
+            (Ok(_), None) => {}
+            (Err(_), _) => self.failed = true,
+        }
+        written
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -319,7 +334,7 @@ mod tests {
         let (url, _) = server("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf");
         let dir = tempfile::tempdir().unwrap();
         let agent = client(Duration::from_millis(200), false);
-        match save(agent.get(&url), &dir.path().join("f")) {
+        match save(agent.get(&url), &dir.path().join("f"), None) {
             Err(Failure::Request(e)) => {
                 assert_eq!(classify(&e), Kind::Offline { timed_out: true }, "{e}");
             }
@@ -353,7 +368,7 @@ mod tests {
     #[test]
     fn a_failed_download_says_what_failed_without_a_wrapper() {
         let dir = tempfile::tempdir().unwrap();
-        let err = download("http://127.0.0.1:1/file", &dir.path().join("f")).unwrap_err();
+        let err = download("http://127.0.0.1:1/file", &dir.path().join("f"), None).unwrap_err();
         assert!(err.chain().count() == 1, "{err:#}");
         assert_eq!(
             send_not_found("https://site.invalid/f").to_string(),
