@@ -12,7 +12,6 @@ use serde::{Deserialize, Deserializer};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-use crate::defs;
 use crate::page::Page;
 
 /// The variables of a checksum query.
@@ -71,16 +70,12 @@ impl From<String> for Sums {
 
 impl Sums {
     /// The template as written in the definition; for a page its link.
+    #[cfg(test)]
     pub fn template(&self) -> &str {
         match self {
             Self::List(t) | Self::Sha256(t) | Self::Sha1(t) => t,
             Self::Page(page) => page.link(),
         }
-    }
-
-    /// The checksum file's name for the release file `file` of `version`.
-    pub fn name(&self, version: &str, file: &str) -> String {
-        defs::expand(self.template(), version).replace("{file}", file)
     }
 
     /// Check that `path` (downloaded as `file`) matches its hash in `text`, the
@@ -226,15 +221,6 @@ mod tests {
         let f = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(f.path(), content).unwrap();
         f
-    }
-
-    #[test]
-    fn names_the_checksum_file_of_a_release_file() {
-        let file = "rg-1.0.0.tar.gz";
-        let list = Sums::from("tool_{version}_checksums.txt".to_string());
-        assert_eq!(list.name("1.0.0", file), "tool_1.0.0_checksums.txt");
-        assert_eq!(sha256().name("1.0.0", file), "rg-1.0.0.tar.gz.sha256");
-        assert_eq!(sha1().name("1.0.0", file), "rg-1.0.0.tar.gz.sha1");
     }
 
     #[test]

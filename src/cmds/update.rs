@@ -13,6 +13,7 @@ use crate::home::Home;
 use crate::http;
 use crate::init;
 use crate::lock::{Entry, Lock};
+use crate::rels::Release;
 use crate::sync;
 use crate::talk;
 
@@ -162,12 +163,18 @@ fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Opti
     if let Some(path) = entry.app() {
         return upgrade_app(home, &def, entry, path, folder);
     }
-    let (tag, version) = Source::of(&def).latest(&def)?;
+    let version = Source::of(&def).latest(&def)?;
     if version == entry.version {
         unpin(home, name, entry)?;
         return Ok(None);
     }
-    insert::put(home, &def, &tag, &version, false, Some(entry), folder)?;
+    insert::put(
+        home,
+        &Release::of(&def, &version)?,
+        false,
+        Some(entry),
+        folder,
+    )?;
     Ok(Some(format!("{name} {} -> {version}", entry.version)))
 }
 
@@ -201,20 +208,26 @@ fn upgrade_app(
         );
     }
     let installed = apps::version_of(path, def.plst())?;
-    let (tag, latest) = Source::of(def).latest(def)?;
+    let latest = Source::of(def).latest(def)?;
     let plan = plan_app(&entry.version, &installed, &latest)?;
 
     let mut entry = entry.clone();
     let mut said = None;
     if plan.correct {
         entry.version = installed.clone();
-        entry.file = def.expand(&def.current_plat()?.file, &installed);
+        entry.file = Release::of(def, &installed)?.file;
         let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(name.to_string(), entry.clone());
         lock.save(&home.lock())?;
     }
     if plan.replace {
-        insert::put(home, def, &tag, &latest, false, Some(&entry), folder)?;
+        insert::put(
+            home,
+            &Release::of(def, &latest)?,
+            false,
+            Some(&entry),
+            folder,
+        )?;
         said = Some(format!("{name} {} -> {latest}", entry.version));
     } else {
         unpin(home, name, &entry)?;

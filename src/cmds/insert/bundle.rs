@@ -2,17 +2,18 @@
 //! its record, and taking over one installed by hand (PRD section 6.5).
 
 use std::io::BufRead;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
 use super::{fetch, is_ours_to_link};
 use crate::apps;
 use crate::defs::{self, Def};
-use crate::from::Source;
+use crate::from;
 use crate::home::Home;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
+use crate::rels::Release;
 use crate::talk;
 use crate::undo::Undo;
 
@@ -59,13 +60,8 @@ pub(super) fn take_over(
     };
     let mine = apps::Bundle::installed(path, def.plst())
         .with_context(|| format!("cannot take over; {}", not_mine()))?;
-    let plat = def.current_plat()?;
-    let files: Vec<PathBuf> = def
-        .files(Path::new(""), &mine.version)
-        .into_iter()
-        .map(|(_, f)| f)
-        .collect();
-    if let Some(missing) = files.iter().find(|f| !path.join(f).is_file()) {
+    let installed = Release::of(def, &mine.version)?;
+    if let Some((_, missing)) = installed.bins.iter().find(|(_, f)| !path.join(f).is_file()) {
         bail!(
             "`{}` is not in {} (check `bins`); {}",
             missing.display(),
@@ -74,22 +70,18 @@ pub(super) fn take_over(
         );
     }
 
-    let source = Source::of(def);
-    let (tag, version) = match pin {
-        Some(version) => source.pinned(def, version, &def.expand(&plat.file, version))?,
-        None => source.latest(def)?,
-    };
-    let file = def.expand(&plat.file, &version);
-    let part = fetch(home, def, source, &tag, &version, &file)?;
+    let release = from::release(def, pin)?;
+    let version = &release.version;
+    let part = fetch(home, &release)?;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
     let decided = pack::with_app(
         &part,
-        pack::Form::of(&plat.file),
-        &plat.path,
+        Form::of(&release.file),
+        &release.path,
         &mount,
         |app| apps::Bundle::released(app, def.plst()),
     )
-    .and_then(|theirs| plan_take_over(&mine, &theirs, &version, pin.is_some()));
+    .and_then(|theirs| plan_take_over(&mine, &theirs, version, pin.is_some()));
     let replace = match decided {
         Ok(replace) => replace,
         Err(e) => {
@@ -120,25 +112,9 @@ pub(super) fn take_over(
 
     let pinned = pin.is_some();
     let done = if replace {
-        place_app(
-            home,
-            def,
-            &version,
-            pinned,
-            &part,
-            &file,
-            Some(path),
-            folder,
-        )
+        place_app(home, &release, pinned, &part, Some(path), folder)
     } else {
-        let entry = Entry {
-            version: mine.version.clone(),
-            keep: pinned,
-            file: def.expand(&plat.file, &mine.version),
-            bins: def.commands().cloned().collect(),
-            place: Place::App(path.to_path_buf()),
-        };
-        record_app(home, def, path, None, entry)
+        record_app(home, &installed, pinned, path, None)
     };
     let _ = std::fs::remove_file(&part);
     done?;
@@ -178,16 +154,11 @@ fn plan_take_over(
 /// `old` is the record of the version it replaces.
 pub(super) fn put_app(
     home: &Home,
-    def: &Def,
-    tag: &str,
-    version: &str,
+    release: &Release,
     pinned: bool,
     old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
-    let source = Source::of(def);
-    let plat = def.current_plat()?;
-    let file = def.expand(&plat.file, version);
     let old_path = old.and_then(Entry::app);
     // Fail early, before the download.
     if let Some(path) = old_path
@@ -196,12 +167,12 @@ pub(super) fn put_app(
         apps::check_not_running(path)?;
     }
 
-    let part = fetch(home, def, source, tag, version, &file)?;
-    let placed = place_app(home, def, version, pinned, &part, &file, old_path, folder);
+    let part = fetch(home, release)?;
+    let placed = place_app(home, release, pinned, &part, old_path, folder);
     let _ = std::fs::remove_file(&part);
     placed?;
     if let Some(old) = old {
-        let commands: Vec<String> = def.commands().cloned().collect();
+        let commands: Vec<String> = release.bins.iter().map(|(name, _)| name.clone()).collect();
         drop_old_links(home, old, &commands);
     }
     Ok(())
@@ -210,31 +181,25 @@ pub(super) fn put_app(
 /// Copy the app out of the downloaded `.dmg` or `.zip` at `part` into `folder`, replacing the
 /// app at `old_path`, and record it. The copy must be validly signed, and by the same
 /// developer as the app it replaces.
-#[allow(clippy::too_many_arguments)]
 fn place_app(
     home: &Home,
-    def: &Def,
-    version: &str,
+    release: &Release,
     pinned: bool,
     part: &Path,
-    file: &str,
     old_path: Option<&Path>,
     folder: &Path,
 ) -> Result<()> {
-    let name = def.main.name.as_str();
-    let plat = def.current_plat()?;
+    let Release { name, version, .. } = release;
     let mount = home.temp().join(format!("{name}-{version}.mount"));
-    // An app has pairs only, so the files do not depend on `path`.
-    let files: Vec<String> = def
-        .files(Path::new(""), version)
-        .into_iter()
-        .map(|(_, file)| file.to_string_lossy().into_owned())
-        .collect();
     let check = |app: &Path| {
-        if let Some(missing) = files.iter().find(|file| !app.join(file).is_file()) {
-            bail!("`{missing}` is not in `{}` (check `bins`)", plat.path);
+        if let Some((_, missing)) = release.bins.iter().find(|(_, f)| !app.join(f).is_file()) {
+            bail!(
+                "`{}` is not in `{}` (check `bins`)",
+                missing.display(),
+                release.path
+            );
         }
-        let new = apps::Bundle::released(app, def.plst())?;
+        let new = apps::Bundle::released(app, &release.plst)?;
         match old_path {
             Some(old) if old.exists() => new.check_replaces(old).with_context(|| {
                 format!(
@@ -247,22 +212,13 @@ fn place_app(
     };
     apps::place(
         part,
-        Form::of(&plat.file),
-        &plat.path,
+        Form::of(&release.file),
+        &release.path,
         &mount,
         folder,
         old_path,
         check,
-        |path| {
-            let entry = Entry {
-                version: version.to_string(),
-                keep: pinned,
-                file: file.to_string(),
-                bins: def.commands().cloned().collect(),
-                place: Place::App(path.to_path_buf()),
-            };
-            record_app(home, def, path, old_path, entry)
-        },
+        |path| record_app(home, release, pinned, path, old_path),
     )
 }
 
@@ -271,24 +227,31 @@ fn place_app(
 /// On an error the links are left as they were.
 fn record_app(
     home: &Home,
-    def: &Def,
+    release: &Release,
+    pinned: bool,
     path: &Path,
     old: Option<&Path>,
-    mut entry: Entry,
 ) -> Result<()> {
     // Links into the app, the replaced one too, are this program's.
     let ours: Vec<&Path> = [Some(path), old].into_iter().flatten().collect();
-    entry.bins.clear();
+    let mut linked = Vec::new();
     let mut undo = Undo::default();
-    for (command, file) in def.files(Path::new(""), &entry.version) {
-        if !is_ours_to_link(home, &command, &def.main.name, &ours) {
+    for (command, file) in &release.bins {
+        if !is_ours_to_link(home, command, &release.name, &ours) {
             continue;
         }
-        undo.link(&path.join(file), &home.bins().join(&command))?;
-        entry.bins.push(command);
+        undo.link(&path.join(file), &home.bins().join(command))?;
+        linked.push(command.clone());
     }
+    let entry = Entry {
+        version: release.version.clone(),
+        keep: pinned,
+        file: release.file.clone(),
+        bins: linked,
+        place: Place::App(path.to_path_buf()),
+    };
     let mut lock = Lock::load(&home.lock())?;
-    lock.pkgs.insert(def.main.name.clone(), entry);
+    lock.pkgs.insert(release.name.clone(), entry);
     lock.save(&home.lock())?;
     undo.keep();
     Ok(())
@@ -303,6 +266,8 @@ fn drop_old_links(home: &Home, old: &Entry, new: &[String]) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::cmds::insert::insert_into;
     use crate::undo::link;
@@ -399,7 +364,8 @@ mod tests {
                 defs::platform_key()
             ))
             .unwrap();
-            let err = place_app(&home, &def, "2.0", false, &dmg, "T.dmg", None, &folder);
+            let release = Release::of(&def, "2.0").unwrap();
+            let err = place_app(&home, &release, false, &dmg, None, &folder);
             assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
             assert!(!home.lock().exists());
             err.unwrap_err().to_string()
@@ -518,6 +484,7 @@ mod tests {
              [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
         ))
         .unwrap();
+        let release = Release::of(&def, "2.0").unwrap();
         let old = Entry {
             version: "1.0".into(),
             keep: false,
@@ -526,7 +493,7 @@ mod tests {
             place: Place::App(app.to_path_buf()),
         };
 
-        let err = put_app(&home, &def, "v2.0", "2.0", false, Some(&old), &folder)
+        let err = put_app(&home, &release, false, Some(&old), &folder)
             .unwrap_err()
             .to_string();
 
@@ -535,18 +502,20 @@ mod tests {
     }
 
     /// An app whose commands are `links`, written as `a = "file", b = "file"`.
-    fn app_def(links: &str) -> Def {
+    fn app_release(links: &str) -> Release {
         let pairs: Vec<String> = links
             .split(", ")
             .filter(|p| !p.is_empty())
             .map(|p| format!("{{ {p} }}"))
             .collect();
-        Def::parse(&format!(
+        let def = Def::parse(&format!(
             "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\nrepo = \"a/zed\"\n\
-             bins = [{}]\n[plat]\n",
-            pairs.join(", ")
+             bins = [{}]\n[plat]\n{} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n",
+            pairs.join(", "),
+            defs::platform_key()
         ))
-        .unwrap()
+        .unwrap();
+        Release::of(&def, "1.0").unwrap()
     }
 
     fn app_entry(app: &Path, commands: &[&str]) -> Entry {
@@ -575,9 +544,9 @@ mod tests {
     #[test]
     fn a_command_links_into_the_app_and_goes_with_it() {
         let (_dir, home, folder, app) = app_setup();
-        let def = app_def("zed = \"Contents/cli\"");
+        let release = app_release("zed = \"Contents/cli\"");
 
-        record_app(&home, &def, &app, None, app_entry(&app, &["zed"])).unwrap();
+        record_app(&home, &release, false, &app, None).unwrap();
 
         let at = home.bins().join("zed");
         assert_eq!(std::fs::read_link(&at).unwrap(), app.join("Contents/cli"));
@@ -591,13 +560,13 @@ mod tests {
     #[test]
     fn links_are_put_back_when_the_app_cannot_be_recorded() {
         let (_dir, home, _folder, app) = app_setup();
-        let def = app_def("a = \"Contents/cli\", b = \"Contents/other\"");
+        let release = app_release("a = \"Contents/cli\", b = \"Contents/other\"");
         let before = app.join("Contents/other");
         link(&before, &home.bins().join("a")).unwrap();
         // `b` cannot be linked: a file is in the way.
         std::fs::write(home.bins().join("b"), "mine").unwrap();
 
-        assert!(record_app(&home, &def, &app, None, app_entry(&app, &["a", "b"])).is_err());
+        assert!(record_app(&home, &release, false, &app, None).is_err());
 
         let a = std::fs::read_link(home.bins().join("a")).unwrap();
         assert_eq!(a, before);
@@ -611,11 +580,11 @@ mod tests {
     #[test]
     fn a_command_of_another_program_is_not_taken_over() {
         let (_dir, home, _folder, app) = app_setup();
-        let def = app_def("zed = \"Contents/cli\", other = \"Contents/other\"");
+        let release = app_release("zed = \"Contents/cli\", other = \"Contents/other\"");
         let theirs = Path::new("../pkgs/foo/1.0/zed");
         link(theirs, &home.bins().join("zed")).unwrap();
 
-        record_app(&home, &def, &app, None, app_entry(&app, &[])).unwrap();
+        record_app(&home, &release, false, &app, None).unwrap();
 
         assert_eq!(std::fs::read_link(home.bins().join("zed")).unwrap(), theirs);
         // The rest is linked, and only that is recorded.
@@ -629,13 +598,14 @@ mod tests {
     #[test]
     fn a_command_the_new_version_dropped_loses_its_link() {
         let (_dir, home, _folder, app) = app_setup();
-        let def = app_def("a = \"Contents/cli\", b = \"Contents/other\", c = \"Contents/cli\"");
-        record_app(&home, &def, &app, None, app_entry(&app, &["a", "b", "c"])).unwrap();
+        let release =
+            app_release("a = \"Contents/cli\", b = \"Contents/other\", c = \"Contents/cli\"");
+        record_app(&home, &release, false, &app, None).unwrap();
         // `c` was taken over by something else since.
         link(Path::new("elsewhere"), &home.bins().join("c")).unwrap();
 
-        let new = app_def("a = \"Contents/cli\"");
-        let commands: Vec<String> = new.commands().cloned().collect();
+        let new = app_release("a = \"Contents/cli\"");
+        let commands: Vec<String> = new.bins.iter().map(|(name, _)| name.clone()).collect();
         drop_old_links(&home, &app_entry(&app, &["a", "b", "c"]), &commands);
 
         let there = |name: &str| std::fs::symlink_metadata(home.bins().join(name)).is_ok();
