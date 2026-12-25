@@ -255,15 +255,6 @@ impl Def {
         text
     }
 
-    /// A whole link for `file` on the current platform, every placeholder filled in.
-    pub fn link(&self, template: &str, version: &str, file: &str) -> Result<String> {
-        let part = self.current_plat()?.part.as_deref().unwrap_or_default();
-        Ok(self
-            .expand(template, version)
-            .replace("{part}", part)
-            .replace("{file}", file))
-    }
-
     /// `site` is the whole link: it must lead to the asked version, and every placeholder
     /// in it must have a value on every platform.
     fn check_site(&self) -> Result<()> {
@@ -446,30 +437,6 @@ impl Def {
         })
     }
 
-    /// Each command with its file inside the package. A pair says where the file is. A
-    /// name lies next to `exe`, the expanded `path`, and is `exe` itself when it is the only
-    /// name, so a single command may have another file name. A pair may use `{version}`.
-    pub fn files(&self, exe: &Path, version: &str) -> Vec<(String, PathBuf)> {
-        let names = self
-            .main
-            .bins
-            .iter()
-            .filter(|b| matches!(b, Bin::Name(_)))
-            .count();
-        self.main
-            .bins
-            .iter()
-            .flat_map(|bin| match bin {
-                Bin::Name(name) if names == 1 => vec![(name.clone(), exe.to_path_buf())],
-                Bin::Name(name) => vec![(name.clone(), exe.with_file_name(name))],
-                Bin::Pair(pair) => pair
-                    .iter()
-                    .map(|(name, file)| (name.clone(), PathBuf::from(self.expand(file, version))))
-                    .collect(),
-            })
-            .collect()
-    }
-
     /// Load `<defs>/<name>.toml`.
     pub fn load(defs: &Path, name: &str) -> Result<Self> {
         Self::find(defs, name)?.with_context(|| format!("`{name}` is not in the registry"))
@@ -623,6 +590,7 @@ impl TagPattern {
 mod tests {
     use super::*;
     use crate::from::Source;
+    use crate::rels::Release;
 
     const JQ: &str = r#"
         [main]
@@ -1040,28 +1008,6 @@ mod tests {
         assert!(link.ends_with("/download/20261215/{file}"), "{link}");
     }
 
-    /// `docs/example.toml` shows every key, so it must stay a definition boy accepts.
-    #[test]
-    fn the_example_is_a_definition() {
-        let def = Def::parse(include_str!("../docs/example.toml")).unwrap();
-        let version = "4.2+1207";
-        let plat = &def.plat["macos-amd64"];
-        assert_eq!(
-            def.files(Path::new(&def.expand(&plat.path, version)), version),
-            [
-                (
-                    "example".to_string(),
-                    PathBuf::from("example-4.2+1207/bin/example")
-                ),
-                (
-                    "exhelper".to_string(),
-                    PathBuf::from("example-4.2+1207/libexec/helper")
-                ),
-            ]
-        );
-        assert!(def.vers.is_some() && def.init.is_some() && def.data.is_some());
-    }
-
     const JDK_NEW: &str = r#"
         [main]
         name = "jdk"
@@ -1100,21 +1046,21 @@ mod tests {
         let jdk = Def::parse(JDK_NEW).unwrap();
         assert!(matches!(Source::of(&jdk), Source::Site(_)));
         assert_eq!(jdk.main.repo, "");
-        let file = jdk.expand(&jdk.plat["macos-amd64"].file, "27.0.1.1");
         assert_eq!(
-            Source::of(&jdk).url(&jdk, "27.0.1.1", &file).unwrap(),
+            Release::of(&jdk, "27.0.1.1").unwrap().link,
             "https://download.oracle.com/java/27/archive/jdk-27.0.1.1_macos-x64_bin.tar.gz"
         );
 
         let python = Def::parse(PYTHON_NEW).unwrap();
         let version = "3.15.3+20261215";
-        let file = python.expand(&python.plat["macos-amd64"].file, version);
+        let release = Release::of(&python, version).unwrap();
+        let file = &release.file;
         assert_eq!(
             file,
             "cpython-3.15.3+20261215-x86_64-apple-darwin-install_only.tar.gz"
         );
         assert_eq!(
-            Source::of(&python).url(&python, version, &file).unwrap(),
+            release.link,
             format!(
                 "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/{file}"
             )
@@ -1123,7 +1069,7 @@ mod tests {
             python.expand("{python} {build} {other}", version),
             "3.15.3 20261215 {other}"
         );
-        // A version that does not fit `form` is left alone; `pinned` refuses it first.
+        // A version that does not fit `form` is left alone; `from::release` refuses it.
         assert_eq!(python.expand("{build}", "3.15.3"), "{build}");
     }
 
@@ -1422,35 +1368,6 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("only for an app"), "{err}");
-    }
-
-    #[test]
-    fn names_and_pairs_can_be_mixed_in_bins() {
-        let def = Def::parse(&JQ.replace(
-            "bins = [\"jq\"]",
-            "bins = [\"jq\", { jq-x = \"jq-{version}/libexec/x\" }, \"jqq\"]",
-        ))
-        .unwrap();
-        assert_eq!(def.commands().collect::<Vec<_>>(), ["jq", "jq-x", "jqq"]);
-        // Names lie next to `path`, a pair is where it says, with the version filled in.
-        assert_eq!(
-            def.files(Path::new("dir/jq"), "1.8.1"),
-            [
-                ("jq".to_string(), PathBuf::from("dir/jq")),
-                ("jq-x".to_string(), PathBuf::from("jq-1.8.1/libexec/x")),
-                ("jqq".to_string(), PathBuf::from("dir/jqq")),
-            ]
-        );
-        // The only name is `path` itself, whatever the file is called.
-        let one =
-            Def::parse(&JQ.replace("bins = [\"jq\"]", "bins = [\"jq\", { x = \"y/x\" }]")).unwrap();
-        assert_eq!(
-            one.files(Path::new("dir/jq-macos"), "1.8.1"),
-            [
-                ("jq".to_string(), PathBuf::from("dir/jq-macos")),
-                ("x".to_string(), PathBuf::from("y/x")),
-            ]
-        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/main.rs`: command dispatch (`i`, `r`, `l`, `s`, `u`).
 - `src/home.rs`: the boy home (`BOY_HOME`, else found from the boy binary, else `~/.boy`) and its folders `bins/`, `pkgs/`, `defs/`, `temp/`, `lock.toml`.
 - `src/defs.rs`: program definitions (`defs/<name>.toml`), tag patterns, platform keys.
+- `src/rels.rs`: `Release`, a definition with its version filled in: link, file, paths, commands, checksum. The only place that fills placeholders for an install; the code after it sees no templates.
 - `src/lock.rs`: `lock.toml`.
 - `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
 - `src/init.rs`: writing `<home>/init.sh` from the `[init]` tables of the installed programs (PRD §6.4).

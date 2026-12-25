@@ -9,13 +9,14 @@ use anyhow::{Context, Result, bail};
 
 use crate::apps;
 use crate::defs::{self, Def, Kind};
-use crate::from::Source;
+use crate::from;
 use crate::home::{self, Home};
 use crate::http;
 use crate::init;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
-use crate::sums::{self, Sums};
+use crate::rels::{self, Check, Release};
+use crate::sums;
 use crate::sync;
 use crate::undo::{Undo, link};
 
@@ -49,7 +50,6 @@ fn insert_into(
             Def::load(&home.defs(), name)?
         }
     };
-    let source = Source::of(&def);
     // Fail early, before any network, when this system has no release file.
     let plat = def.current_plat()?;
 
@@ -88,20 +88,9 @@ fn insert_into(
         None => {}
     }
 
-    let (tag, version) = match pin {
-        Some(version) => source.pinned(&def, version, &def.expand(&plat.file, version))?,
-        None => source.latest(&def)?,
-    };
-
-    put(
-        home,
-        &def,
-        &tag,
-        &version,
-        pin.is_some(),
-        previous.as_ref(),
-        folder,
-    )?;
+    let release = from::release(&def, pin)?;
+    put(home, &release, pin.is_some(), previous.as_ref(), folder)?;
+    let version = &release.version;
 
     let pinned = if pin.is_some() { " (keep)" } else { "" };
     let note = def.init.as_ref().and_then(|init| init.note.clone());
@@ -125,84 +114,55 @@ fn insert_into(
 /// installed version, which an app replaces in `folder`.
 pub fn put(
     home: &Home,
-    def: &Def,
-    tag: &str,
-    version: &str,
+    release: &Release,
     pinned: bool,
     old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
-    match def.main.kind {
-        Kind::Cli => put_version(home, def, tag, version, pinned),
-        Kind::App => bundle::put_app(home, def, tag, version, pinned, old, folder),
+    match release.kind {
+        Kind::Cli => put_version(home, release, pinned),
+        Kind::App => bundle::put_app(home, release, pinned, old, folder),
     }
 }
 
 /// Download, verify and unpack one version into `pkgs/<name>/<version>/`, point the
 /// links at it and record it in the lock. Other versions in `pkgs/<name>/` stay.
-fn put_version(home: &Home, def: &Def, tag: &str, version: &str, pinned: bool) -> Result<()> {
-    let name = def.main.name.as_str();
-    let source = Source::of(def);
-    let plat = def.current_plat()?;
-    let file = def.expand(&plat.file, version);
-    let exe = safe_relative(&def.expand(&plat.path, version))?;
-    let form = Form::of(&file);
+fn put_version(home: &Home, release: &Release, pinned: bool) -> Result<()> {
+    let Release { name, version, .. } = release;
     if version == defs::HOME {
         bail!("`{version}` is not a valid version");
     }
-    let inside = home_inside(def, version)?;
 
-    let part = fetch(home, def, source, tag, version, &file)?;
+    let part = fetch(home, release)?;
 
     // Unpack into a staging folder in temp/, then move it into pkgs/ in one step.
     let stage = home.temp().join(format!("{name}-{version}.d"));
-    let staged = stage_release(&part, form, &stage, &exe, &def.files(&exe, version), &file)
-        .and_then(|()| check_home(&stage, inside.as_deref(), &file));
+    let staged = stage_release(&part, &stage, release)
+        .and_then(|()| check_home(&stage, release.home.as_deref(), &release.file));
     let _ = std::fs::remove_file(&part);
     if let Err(e) = staged {
         let _ = std::fs::remove_dir_all(&stage);
         return Err(e);
     }
-
-    let staged = Staged {
-        stage,
-        file,
-        exe,
-        inside,
-    };
-    place(home, def, version, pinned, staged)
+    place(home, release, pinned, stage)
 }
 
-/// A release unpacked in `temp/`, ready to go into `pkgs/`.
-struct Staged {
-    stage: PathBuf,
-    /// The release file it came from.
-    file: String,
-    /// `path` of the definition, expanded.
-    exe: PathBuf,
-    /// The folder `home` points to inside the version folder; see `home_inside`.
-    inside: Option<PathBuf>,
-}
-
-/// Move a staged release into `pkgs/<name>/<version>/` and make it the installed one:
-/// links, `home`, `init.sh` and the lock change together. On an error the links and
-/// `home` go back to where they pointed, `init.sh` to what it held, a version folder
-/// that was there before comes back, and nothing of the release is left.
-fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) -> Result<()> {
-    let name = def.main.name.as_str();
-    let Staged {
-        stage,
-        file,
-        exe,
-        inside,
-    } = staged;
+/// Move a release unpacked in `stage`, in `temp/`, into `pkgs/<name>/<version>/` and make
+/// it the installed one: links, `home`, `init.sh` and the lock change together. On an
+/// error the links and `home` go back to where they pointed, `init.sh` to what it held, a
+/// version folder that was there before comes back, and nothing of the release is left.
+fn place(home: &Home, release: &Release, pinned: bool, stage: PathBuf) -> Result<()> {
+    let Release { name, version, .. } = release;
     let pkg = home.pkgs().join(name);
     let pkg_dir = pkg.join(version);
     // Where a folder of this version that is already there waits until all is done.
     let aside = home.temp().join(format!("{name}-{version}.old"));
 
     let ours = Path::new("..").join("pkgs").join(name);
-    let link_to = inside.map(|inside| home_target(version, &inside));
+    let link_to = release
+        .home
+        .as_ref()
+        .map(|inside| home_target(version, inside));
     let home_link = pkg.join(defs::HOME);
 
     let mut undo = Undo::default();
@@ -231,13 +191,13 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
         .with_context(|| format!("cannot move into {}", pkg_dir.display()))?;
 
     let mut linked = Vec::new();
-    for (bin, rel) in def.files(&exe, version) {
-        if !is_ours_to_link(home, &bin, name, &[&ours]) {
+    for (bin, rel) in &release.bins {
+        if !is_ours_to_link(home, bin, name, &[&ours]) {
             continue;
         }
         let target = ours.join(version).join(rel);
-        undo.link(&target, &home.bins().join(&bin))?;
-        linked.push(bin);
+        undo.link(&target, &home.bins().join(bin))?;
+        linked.push(bin.clone());
     }
     match &link_to {
         Some(target) => undo.link(target, &home_link)?,
@@ -251,7 +211,7 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
         Entry {
             version: version.to_string(),
             keep: pinned,
-            file,
+            file: release.file.clone(),
             bins: linked,
             place: Place::Pkgs,
         },
@@ -268,18 +228,6 @@ fn place(home: &Home, def: &Def, version: &str, pinned: bool, staged: Staged) ->
     Ok(())
 }
 
-/// Where `pkgs/<name>/home` points inside the version folder: the `home` of `[init]`
-/// (empty for the folder itself). `None` for a program without `[init]`.
-fn home_inside(def: &Def, version: &str) -> Result<Option<PathBuf>> {
-    let Some(init) = &def.init else {
-        return Ok(None);
-    };
-    match &init.home {
-        Some(home) => safe_relative(&def.expand(home, version)).map(Some),
-        None => Ok(Some(PathBuf::new())),
-    }
-}
-
 /// What `pkgs/<name>/home` points to, relative to its folder.
 fn home_target(version: &str, inside: &Path) -> PathBuf {
     if inside.as_os_str().is_empty() {
@@ -293,10 +241,10 @@ fn home_target(version: &str, inside: &Path) -> PathBuf {
 /// make it for the installed version. A folder the version does not have is only said.
 pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
     let pkg = home.pkgs().join(&def.main.name);
-    let Some(inside) = home_inside(def, version)? else {
+    let at = pkg.join(defs::HOME);
+    let Some(inside) = rels::home(def, version)? else {
         return Ok(());
     };
-    let at = pkg.join(defs::HOME);
     if std::fs::symlink_metadata(&at).is_ok() {
         return Ok(());
     }
@@ -366,19 +314,12 @@ fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bo
 
 /// Download one release file into `temp/` and verify it, so that nothing else ever
 /// holds a half or wrong file. Returns where it is.
-fn fetch(
-    home: &Home,
-    def: &Def,
-    source: Source,
-    tag: &str,
-    version: &str,
-    file: &str,
-) -> Result<PathBuf> {
+fn fetch(home: &Home, release: &Release) -> Result<PathBuf> {
     let part = home
         .temp()
-        .join(format!("{}-{version}.part", def.main.name));
-    let fetched = http::download(&source.url(def, tag, file)?, &part)
-        .and_then(|()| check_sums(home, def, source, tag, version, file, &part));
+        .join(format!("{}-{}.part", release.name, release.version));
+    let fetched =
+        http::download(&release.link, &part).and_then(|()| check_sums(home, release, &part));
     if let Err(e) = fetched {
         let _ = std::fs::remove_file(&part);
         return Err(e);
@@ -387,27 +328,22 @@ fn fetch(
 }
 
 /// Put the release into `stage` and check every command is where the definition says.
-fn stage_release(
-    part: &Path,
-    form: Form,
-    stage: &Path,
-    exe: &Path,
-    files: &[(String, PathBuf)],
-    file: &str,
-) -> Result<()> {
+fn stage_release(part: &Path, stage: &Path, release: &Release) -> Result<()> {
+    let file = &release.file;
+    let form = Form::of(file);
     if stage.exists() {
         std::fs::remove_dir_all(stage)?;
     }
     std::fs::create_dir_all(stage)?;
     if form == Form::Bare {
-        let dest = stage.join(exe);
+        let dest = stage.join(&release.path);
         std::fs::create_dir_all(dest.parent().expect("inside stage"))?;
         std::fs::copy(part, &dest)?;
     } else {
         pack::extract(part, form, stage)?;
     }
     let root = stage.canonicalize()?;
-    for (_, rel) in files {
+    for (_, rel) in &release.bins {
         let path = stage.join(rel);
         if !path.is_file() {
             bail!(
@@ -424,59 +360,52 @@ fn stage_release(
     Ok(())
 }
 
-/// Verify the download against `sums`, or warn when the definition has none.
-fn check_sums(
-    home: &Home,
-    def: &Def,
-    source: Source,
-    tag: &str,
-    version: &str,
-    file: &str,
-    part: &Path,
-) -> Result<()> {
-    let Some(sums) = &def.main.sums else {
-        let name = &def.main.name;
-        match def.main.kind {
-            Kind::Cli => {
-                eprintln!("warning: `{name}` has no checksum file; inserting unverified")
+/// Verify the download against its checksum, or warn when the program publishes none.
+fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
+    let Release {
+        name,
+        version,
+        file,
+        ..
+    } = release;
+    match &release.sums {
+        None => {
+            match release.kind {
+                Kind::Cli => {
+                    eprintln!("warning: `{name}` has no checksum file; inserting unverified")
+                }
+                // `place_app` checks it.
+                Kind::App => eprintln!("`{name}` has no checksum file; checking its signature"),
             }
-            // `place_app` checks it.
-            Kind::App => eprintln!("`{name}` has no checksum file; checking its signature"),
+            Ok(())
         }
-        return Ok(());
-    };
-    if let Sums::Page(page) = sums {
-        let link = def.link(page.link(), version, file)?;
-        let part_name = def.current_plat()?.part.as_deref().unwrap_or_default();
-        let vars = [version, part_name, file];
-        let vars: Vec<(&str, &str)> = sums::VARS.into_iter().zip(vars).collect();
-        let hash = page
-            .read(&link, &vars)
-            .with_context(|| format!("no checksum of `{file}` (check `sums`)"))?;
-        return sums::verify_hash(part, &hash, file);
+        Some(Check::Page { page, link, vars }) => {
+            let vars: Vec<(&str, &str)> = sums::VARS
+                .into_iter()
+                .zip(vars.iter().map(String::as_str))
+                .collect();
+            let hash = page
+                .read(link, &vars)
+                .with_context(|| format!("no checksum of `{file}` (check `sums`)"))?;
+            sums::verify_hash(part, &hash, file)
+        }
+        Some(Check::File {
+            sums,
+            name: sums_file,
+            link,
+        }) => {
+            let sums_path = home.temp().join(format!("{name}-{version}.sums"));
+            let text = http::download(link, &sums_path).and_then(|()| {
+                std::fs::read(&sums_path)
+                    .map_err(Into::into)
+                    .and_then(|bytes| sums::decode(&bytes))
+                    .with_context(|| format!("cannot read `{sums_file}` (check `sums`)"))
+            });
+            // Also after a download that broke halfway.
+            let _ = std::fs::remove_file(&sums_path);
+            sums.verify(part, &text?, file)
+        }
     }
-    let sums_file = def.expand(&sums.name(version, file), version);
-    let sums_path = home
-        .temp()
-        .join(format!("{}-{version}.sums", def.main.name));
-    let text = http::download(&source.url(def, tag, &sums_file)?, &sums_path).and_then(|()| {
-        std::fs::read(&sums_path)
-            .map_err(Into::into)
-            .and_then(|bytes| sums::decode(&bytes))
-            .with_context(|| format!("cannot read `{sums_file}` (check `sums`)"))
-    });
-    // Also after a download that broke halfway.
-    let _ = std::fs::remove_file(&sums_path);
-    let text = text?;
-    sums.verify(part, &text, file)
-}
-
-/// `path` from a definition must stay inside the package folder.
-fn safe_relative(path: &str) -> Result<PathBuf> {
-    if !defs::is_inside(path) {
-        bail!("`path = \"{path}\"` must be a plain relative path");
-    }
-    Ok(PathBuf::from(path))
 }
 
 fn make_executable(path: &Path) -> Result<()> {
@@ -490,25 +419,15 @@ mod tests {
     use super::*;
     use crate::http::fake::{self, Reply, Web};
 
-    /// A definition with the `[init]` table `init`, for `home_inside`.
-    fn with_init(init: &str) -> Def {
-        Def::parse(&format!(
-            "[main]\nname = \"x\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"x\"]\n{init}\n[plat]\n"
+    /// Version 1.0 of `x`, whose definition has the `[init]` table `init`.
+    fn with_init(init: &str) -> Release {
+        let plat = defs::platform_key();
+        let def = Def::parse(&format!(
+            "[main]\nname = \"x\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"x\"]\n{init}\n\
+             [plat]\n{plat} = {{ file = \"x\", path = \"x\" }}\n"
         ))
-        .unwrap()
-    }
-
-    #[test]
-    fn home_is_set_only_for_a_program_with_init() {
-        let none = with_init("");
-        assert_eq!(home_inside(&none, "1.0").unwrap(), None);
-        let whole = with_init("[init]");
-        assert_eq!(home_inside(&whole, "1.0").unwrap(), Some(PathBuf::new()));
-        let inner = with_init("[init]\nhome = \"jdk-{version}.jdk/Contents/Home\"");
-        assert_eq!(
-            home_inside(&inner, "25.0.1").unwrap(),
-            Some(PathBuf::from("jdk-25.0.1.jdk/Contents/Home"))
-        );
+        .unwrap();
+        Release::of(&def, "1.0").unwrap()
     }
 
     #[test]
@@ -539,7 +458,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path());
         home.ensure().unwrap();
-        let def = with_init("[init]\nenvs = { X_HOME = \"{home}\" }");
+        let release = with_init("[init]\nenvs = { X_HOME = \"{home}\" }");
         let pkg = home.pkgs().join("x");
         // Version 0.9 is installed, with its link, `home` and `init.sh`.
         std::fs::create_dir_all(pkg.join("0.9")).unwrap();
@@ -564,14 +483,8 @@ mod tests {
         std::fs::create_dir_all(&stage).unwrap();
         std::fs::write(stage.join("x"), "new").unwrap();
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
-        let staged = Staged {
-            stage,
-            file: "x".into(),
-            exe: PathBuf::from("x"),
-            inside: Some(PathBuf::new()),
-        };
 
-        assert!(place(&home, &def, "1.0", false, staged).is_err());
+        assert!(place(&home, &release, false, stage).is_err());
 
         assert_eq!(
             std::fs::read_link(home.bins().join("x")).unwrap(),
@@ -589,20 +502,14 @@ mod tests {
     }
 
     /// A home where `place` can put version 1.0 of `x`, unpacked in `temp/`.
-    fn ready_to_place() -> (tempfile::TempDir, Home, Staged) {
+    fn ready_to_place() -> (tempfile::TempDir, Home, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path());
         home.ensure().unwrap();
         let stage = home.temp().join("x-1.0.d");
         std::fs::create_dir_all(&stage).unwrap();
         std::fs::write(stage.join("x"), "new").unwrap();
-        let staged = Staged {
-            stage,
-            file: "x".into(),
-            exe: PathBuf::from("x"),
-            inside: None,
-        };
-        (dir, home, staged)
+        (dir, home, stage)
     }
 
     fn count(dir: PathBuf) -> usize {
@@ -618,47 +525,47 @@ mod tests {
             std::fs::write(old.join("x"), "old").unwrap();
             old.join("x")
         };
-        let def = with_init("");
+        let release = with_init("");
 
         // All goes well: the new files are there, and nothing else is left.
-        let (_dir, home, staged) = ready_to_place();
+        let (_dir, home, stage) = ready_to_place();
         let file = old_folder(&home);
-        place(&home, &def, "1.0", false, staged).unwrap();
+        place(&home, &release, false, stage).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
         assert_eq!(count(home.temp()), 0);
 
         // The last step fails: saving the lock.
-        let (_dir, home, staged) = ready_to_place();
+        let (_dir, home, stage) = ready_to_place();
         let file = old_folder(&home);
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
-        assert!(place(&home, &def, "1.0", false, staged).is_err());
+        assert!(place(&home, &release, false, stage).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
         assert_eq!((count(home.temp()), count(home.bins())), (0, 0));
 
         // The move into `pkgs/` fails: there is nothing to move.
-        let (_dir, home, staged) = ready_to_place();
+        let (_dir, home, stage) = ready_to_place();
         let file = old_folder(&home);
-        std::fs::remove_dir_all(&staged.stage).unwrap();
-        assert!(place(&home, &def, "1.0", false, staged).is_err());
+        std::fs::remove_dir_all(&stage).unwrap();
+        assert!(place(&home, &release, false, stage).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
         assert_eq!((count(home.temp()), count(home.bins())), (0, 0));
     }
 
     #[test]
     fn a_failed_first_insert_leaves_nothing_in_pkgs_or_temp() {
-        let def = with_init("");
+        let release = with_init("");
 
         // `pkgs/x` cannot be made: a file has its name.
-        let (_dir, home, staged) = ready_to_place();
+        let (_dir, home, stage) = ready_to_place();
         std::fs::write(home.pkgs().join("x"), "a file").unwrap();
-        assert!(place(&home, &def, "1.0", false, staged).is_err());
+        assert!(place(&home, &release, false, stage).is_err());
         assert_eq!(count(home.temp()), 0);
         assert!(home.pkgs().join("x").is_file());
 
         // The lock cannot be saved: the folder of the program goes too.
-        let (_dir, home, staged) = ready_to_place();
+        let (_dir, home, stage) = ready_to_place();
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
-        assert!(place(&home, &def, "1.0", false, staged).is_err());
+        assert!(place(&home, &release, false, stage).is_err());
         assert_eq!((count(home.temp()), count(home.pkgs())), (0, 0));
     }
 
@@ -913,15 +820,6 @@ mod tests {
     }
 
     #[test]
-    fn path_must_stay_inside_the_package() {
-        assert!(safe_relative("jq").is_ok());
-        assert!(safe_relative("a/b/jq").is_ok());
-        assert!(safe_relative("../jq").is_err());
-        assert!(safe_relative("/usr/bin/jq").is_err());
-        assert!(safe_relative("").is_err());
-    }
-
-    #[test]
     fn staging_refuses_a_command_that_points_outside_the_package() {
         let dir = tempfile::tempdir().unwrap();
         let outside = dir.path().join("outside");
@@ -940,9 +838,12 @@ mod tests {
         tar.into_inner().unwrap().finish().unwrap();
 
         let stage = dir.path().join("stage");
-        let files = vec![("jq".to_string(), PathBuf::from("jq"))];
-        let err =
-            stage_release(&tarball, Form::TarGz, &stage, Path::new("jq"), &files, "f").unwrap_err();
+        let release = Release {
+            file: "x.tar.gz".into(),
+            bins: vec![("jq".into(), "jq".into())],
+            ..with_init("")
+        };
+        let err = stage_release(&tarball, &stage, &release).unwrap_err();
         assert!(err.to_string().contains("outside"), "{err}");
     }
 }

@@ -10,6 +10,7 @@ mod lock;
 mod pack;
 mod page;
 mod pick;
+mod rels;
 mod sums;
 mod sync;
 mod talk;
