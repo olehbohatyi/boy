@@ -17,6 +17,7 @@ use crate::line::Step;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
 use crate::rels::{self, Check, Release};
+use crate::stop;
 use crate::sums;
 use crate::sync;
 use crate::talk::show;
@@ -141,7 +142,8 @@ fn put_version(home: &Home, release: &Release, pinned: bool) -> Result<()> {
     let stage = home.temp().join(format!("{name}-{version}.d"));
     let step = Step::new(&release.title(), "unpacking");
     let staged = stage_release(&part, &stage, release)
-        .and_then(|()| check_home(&stage, release.home.as_deref(), &release.file));
+        .and_then(|()| check_home(&stage, release.home.as_deref(), &release.file))
+        .and_then(|()| stop::check());
     drop(step);
     drop(part);
     if let Err(e) = staged {

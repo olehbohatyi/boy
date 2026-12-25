@@ -43,7 +43,7 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
   bins/       relative symlinks to executables; the only folder added to PATH
   pkgs/       full extracted releases: pkgs/<name>/<version>/
   defs/       local cache of the registry: defs/<name>.toml
-  temp/       downloads in progress
+  temp/       work in progress: downloads, unpacked files, mounted images
   conf.toml   boy settings
   lock.toml   installed packages
   init.sh     shell setup of the installed programs (section 6.4)
@@ -55,6 +55,8 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - Next to the version folders, `pkgs/<name>/home` is a relative symlink into the installed one (section 6.4). `home` is therefore not accepted as a version.
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
+- **One boy at a time:** a command that changes the home (`i`, `r`, `u`, and the first `s`, which fetches the registry) locks the home folder until it ends. Another one prints `waiting for another boy to finish` and waits. The system lets go of the lock however boy ends. `boy l` and `boy s` only read and do not wait.
+- Under the lock nobody else uses `temp/`, so boy first deletes what a killed boy left there, and unmounts an image it left mounted. A program that was set aside there stays: it may be the only copy.
 - `lock.toml` records each package in a table of its own name: version, `keep` (whether boy keeps this version, section 8), the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over:
 
   ```toml
@@ -518,6 +520,8 @@ boy uses no GitHub API and no tokens. It only follows public links.
 All requests, redirects included, must be `https`.
 
 **When the network fails:** a failure that may pass (no connection, a timeout, a busy server answering 5xx or 429) is tried again four times, after 1, 2, 4 and 8 seconds, and boy says so on each try. A server that goes silent for 30 seconds in the middle of an answer counts as a timeout; a slow download that still moves has no limit. A missing file (404) or a refusal is not tried again. If the host still does not answer, boy stops with one line that names it and says to check the internet connection, and does not ask that host again in the same run. Nothing is changed on a failed request.
+
+**Ctrl+C:** boy ends the step it is in, takes back what is not finished, as after an error, prints `boy: stopped` and exits with 130. What `boy u` updated before stays updated. At a question it means no. A second Ctrl+C ends boy at once; the next command that changes the home cleans up `temp/`.
 
 All requests of a run share their connections, so `boy u` does not open a new one for each program.
 

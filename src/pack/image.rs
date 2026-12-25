@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 
 use super::printed;
 
+use crate::stop;
 use crate::talk::show;
 
 /// The system tool that mounts disk images.
@@ -147,6 +148,9 @@ impl Image {
                 Err(e).context("macOS does not open the .dmg; restart the Mac and run this again")
             }
             Err(e) => {
+                if stop::asked() {
+                    detach_stray(dmg);
+                }
                 let _ = std::fs::remove_dir(mount);
                 // `hdiutil` asks to accept a license agreement in plain text, gets no
                 // answer and cancels.
@@ -207,6 +211,19 @@ fn whole_disk(out: &str) -> Option<String> {
     let name = first.strip_prefix("/dev/disk")?;
     let whole = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
     whole.then(|| first.to_string())
+}
+
+/// Unmount the image on `mount`, if there is one: the folder is then on another disk than
+/// the folder it is in.
+pub(super) fn close_left(mount: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let disk = |path: &Path| std::fs::symlink_metadata(path).ok().map(|m| m.dev());
+    if disk(mount).is_some() && disk(mount) != mount.parent().and_then(disk) {
+        let _ = run_within(
+            REST,
+            Command::new(HDIUTIL).arg("detach").arg(mount).arg("-force"),
+        );
+    }
 }
 
 /// After an `attach` that was stopped, the image may be attached all the same, only not

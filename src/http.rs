@@ -10,13 +10,14 @@ pub mod fake;
 use std::io::Write;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use ureq::typestate::WithoutBody;
 use ureq::{Agent, RequestBuilder};
 
 use crate::line::Bar;
+use crate::stop;
 use crate::talk::show;
 
 const USER_AGENT: &str = concat!("boy/", env!("CARGO_PKG_VERSION"));
@@ -162,7 +163,11 @@ fn pause(wait: Duration) {
     if fake::is_on() {
         return;
     }
-    std::thread::sleep(wait);
+    // In small pieces, so that Ctrl+C is seen.
+    let until = Instant::now() + wait;
+    while !stop::asked() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn attempt<T>(
@@ -181,6 +186,7 @@ fn attempt<T>(
     }
     let mut tried = 0;
     loop {
+        stop::check()?;
         let error = match call() {
             Ok(value) => return Ok(value),
             Err(Failure::Local(error)) => return Err(error),
@@ -287,6 +293,10 @@ struct Sink<'a> {
 
 impl Write for Sink<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if stop::asked() {
+            self.failed = true;
+            return Err(std::io::Error::other("stopped"));
+        }
         let written = self.file.write(buf);
         match (&written, &mut self.bar) {
             (Ok(n), Some(bar)) => bar.add(*n),

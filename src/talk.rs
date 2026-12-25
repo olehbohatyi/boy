@@ -3,6 +3,8 @@
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use crate::stop;
+
 /// Print a warning: something was left out or left alone, and boy goes on.
 macro_rules! warn {
     ($($arg:tt)*) => {
@@ -86,17 +88,37 @@ fn tilde(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
+/// A line of input; `None` when there is none, or on Ctrl+C. `BufRead::read_line` would
+/// go on waiting after Ctrl+C.
+fn read_line(input: &mut impl BufRead) -> Option<String> {
+    let mut line = Vec::new();
+    loop {
+        let part = match input.fill_buf() {
+            Ok(part) => part,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted && !stop::asked() => continue,
+            Err(_) => return None,
+        };
+        let end = part.iter().position(|b| *b == b'\n');
+        let used = end.map_or(part.len(), |end| end + 1);
+        line.extend_from_slice(&part[..used]);
+        input.consume(used);
+        if end.is_some() || used == 0 {
+            break;
+        }
+    }
+    (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned())
+}
+
 /// Ask a yes/no question. An empty answer means `default`; no answer at all (closed
 /// input) always means no, so a script never says yes by accident.
 pub fn ask(question: &str, default: bool, input: &mut impl BufRead) -> bool {
     eprint!("{question}");
-    let mut line = String::new();
-    match input.read_line(&mut line) {
-        Ok(0) | Err(_) => {
+    match read_line(input) {
+        None => {
             eprintln!();
             false
         }
-        Ok(_) => match line.trim().to_lowercase().as_str() {
+        Some(line) => match line.trim().to_lowercase().as_str() {
             "" => default,
             "y" | "yes" => true,
             _ => false,
