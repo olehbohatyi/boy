@@ -18,7 +18,9 @@ cargo test -- --ignored   # tests that hit the network
 
 - `src/main.rs`: command dispatch (`i`, `r`, `l`, `s`, `u`).
 - `src/home.rs`: the boy home (`BOY_HOME`, else found from the boy binary, else `~/.boy`) and its folders `bins/`, `pkgs/`, `defs/`, `temp/`, `lock.toml`; `hold` locks it for one boy at a time.
-- `src/defs.rs`: program definitions (`defs/<name>.toml`), tag patterns, platform keys.
+- `src/defs.rs`: program definitions (`defs/<name>.toml`): the tables and reading them.
+  - `src/defs/rule.rs`: what a definition must obey, checked when it is read.
+  - `src/defs/name.rs`: names, versions, platform keys and tag patterns.
 - `src/rels.rs`: `Release`, a definition with its version filled in: link, file, paths, commands, checksum. The only place that fills placeholders for an install; the code after it sees no templates.
 - `src/lock.rs`: `lock.toml`.
 - `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macros `warn!` for every warning and `note!` for any other message that may come while a line is drawn.
@@ -54,7 +56,7 @@ cargo test -- --ignored   # tests that hit the network
 - **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved (only a command inside an app is absolute).
 - **Four-letter names** for folders and definition keys (`bins`, `pkgs`, `defs`, `temp`, `main`, `name`, `info`, `repo`, `tags`, `sums`, `site`, `vers`, `json`, `text`, `pick`, `form`, `plat`, `file`, `path`, `part`). Unknown keys in a definition: boy warns and leaves them out; a registry test fails on any, so `defs/` has none.
 - **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing. Without `[vers]` the version is a GitHub tag; `site` is the whole download link (`{version}`, `{part}`, `{file}`, the parts of `form`) when the files are not in the GitHub release, and required with `[vers]`.
-- **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/` and `src/http/`, five in `src/pack/`, six in `src/from/`, `src/cmds/` and `src/cmds/insert/`.
+- **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, `src/http/` and `src/defs/`, five in `src/pack/`, six in `src/from/`, `src/cmds/` and `src/cmds/insert/`.
 - Unit tests live next to the code (`#[cfg(test)]`); tests that need the network are `#[ignore]`. A bug fix comes with a test.
 - Error messages are lowercase, start without `error:` (main adds `boy:`), and say what to check.
 

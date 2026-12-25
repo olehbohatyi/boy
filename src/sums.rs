@@ -99,11 +99,15 @@ impl Sums {
             Self::Sha1(_) => hash_file::<Sha1>(path)?,
             _ => hash_file::<Sha256>(path)?,
         };
-        if !actual.eq_ignore_ascii_case(expected) {
-            bail!("checksum mismatch for `{file}`: expected {expected}, got {actual}");
-        }
-        Ok(())
+        same(&actual, expected, file)
     }
+}
+
+fn same(actual: &str, expected: &str, file: &str) -> Result<()> {
+    if !actual.eq_ignore_ascii_case(expected) {
+        bail!("checksum mismatch for `{file}`: expected {expected}, got {actual}");
+    }
+    Ok(())
 }
 
 /// Check that `path` (downloaded as `file`) matches `expected`, the SHA-256 a page gave.
@@ -115,11 +119,7 @@ pub fn verify_hash(path: &Path, expected: &str, file: &str) -> Result<()> {
             "the checksum of `{file}` is `{shown}`, not a SHA-256 of 64 hex digits (check `sums`)"
         );
     }
-    let actual = hash_file::<Sha256>(path)?;
-    if !actual.eq_ignore_ascii_case(expected) {
-        bail!("checksum mismatch for `{file}`: expected {expected}, got {actual}");
-    }
-    Ok(())
+    same(&hash_file::<Sha256>(path)?, expected, file)
 }
 
 /// The text of a checksum file. A byte order mark at the start says how it is written:

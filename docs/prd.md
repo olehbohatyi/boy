@@ -623,7 +623,6 @@ The utilities themselves are not part of boy version 1.
 - Linux (v1.1) and Windows (later).
 - Building packages from source.
 - Dependency management between packages.
-- A `rustup` source.
 - Version sources other than GitHub tags and `[vers]`.
 - GitHub API access and tokens.
 - Guessing release files without a definition.
