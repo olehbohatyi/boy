@@ -533,7 +533,7 @@ The help and the README name each command with a six-letter word, on purpose: `i
 `boy` alone prints the help. Every line has 19 characters when the version has five:
 
 ```
-stable: boy @ 0.9.0
+stable: boy @ 0.9.1
 
 boy i [name] insert
 boy r [name] remove

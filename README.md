@@ -48,7 +48,7 @@ For now `boy` installs for one user, into your home folder. An install for the w
 
 ```
 $ boy
-stable: boy @ 0.9.0
+stable: boy @ 0.9.1
 
 boy i [name] insert
 boy r [name] remove
