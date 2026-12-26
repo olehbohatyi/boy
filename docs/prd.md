@@ -126,7 +126,7 @@ Keys of an entry in `[plat]`:
 | `path` | yes | The executable inside the archive (or the name to save a bare binary as); for `app` the name of the `.app` inside the file. A name in `bins` is found next to it; the pairs of an app are inside it. May contain `{version}`. |
 | `part` | no | The piece of the link that names the platform, for a `site` with `{part}`. Plain text. |
 
-`{version}` is the version without the tag's prefix, or the version that `[vers]` gives. The platforms in v1 are `macos-amd64` (Intel) and `macos-arm64` (Apple Silicon). If the current platform has no entry, boy says the program is not available for this system and stops.
+`{version}` is the version without the tag's prefix, or the version that `[vers]` gives. The platforms in v1 are `macos-amd64` (Intel) and `macos-arm64` (Apple Silicon). If the current platform has no entry, boy says the program is not for this Mac and stops.
 
 Example: a bare binary with a tag prefix and a checksum file.
 
@@ -668,7 +668,7 @@ None of these are installed on my Mac, and each one tests a different case.
 | fzf | `v0.75.0` | `fzf-0.75.0-darwin_amd64.tar.gz` | `v` in the tag only, different platform naming, `{version}` in the checksum file name |
 | helix | `25.07.1` | `helix-25.07.1-x86_64-macos.tar.xz` | `tar.xz`, needs `runtime/` next to the binary (whole-release storage plus symlink) |
 | ripgrep-all | `v0.10.10` | `ripgrep_all-v0.10.10-x86_64-apple-darwin.tar.gz` | Several commands in one package |
-| delta | `0.22.0` | none (Apple Silicon only) | "Not available for this system" |
+| delta | `0.22.0` | none (Apple Silicon only) | `delta is not for this Mac` |
 
 The archive layouts are confirmed when each definition is written.
 

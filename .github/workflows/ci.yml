@@ -68,7 +68,7 @@ jobs:
               echo "delta installed on Intel" >&2; exit 1
             fi
             cat "$RUNNER_TEMP/err"
-            grep -q "not available for this system" "$RUNNER_TEMP/err"
+            grep -q "is not for this Mac" "$RUNNER_TEMP/err"
             [ -z "$(ls -A "$home/bins")" ] && [ -z "$(ls -A "$home/pkgs")" ] && [ ! -e "$home/lock.toml" ]
           fi
       - uses: actions/upload-artifact@v4
