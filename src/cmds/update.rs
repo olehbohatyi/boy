@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use crate::apps;
-use crate::cmds::insert;
+use crate::cmds::{for_each, insert};
 use crate::defs::Def;
 use crate::from::Source;
 use crate::home::Home;
@@ -20,18 +20,27 @@ use crate::sync;
 use crate::talk::{self, show, told};
 use crate::text;
 
-pub fn update(home: &Home, only: Option<&str>) -> Result<()> {
-    update_with(home, only, &mut std::io::stdin().lock())
+/// Update each of `names`, or every program that is not kept when there are none.
+pub fn update(home: &Home, names: &[&str]) -> Result<()> {
+    update_with(home, names, &mut std::io::stdin().lock())
 }
 
 /// `update` with the answer to the cleanup question read from `input`.
-fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Result<()> {
+fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead) -> Result<()> {
     home.ensure()?;
     let lock = Lock::load(&home.lock())?;
-    if let Some(name) = only
-        && !lock.pkgs.contains_key(name)
-    {
-        bail!("{name} is not inserted\n{}", text::SEE_LISTED);
+    let mut missing: Vec<String> = Vec::new();
+    // Without a program to update there is nothing to ask the network about.
+    let none_there = !names.is_empty() && names.iter().all(|n| !lock.pkgs.contains_key(*n));
+    let looked = for_each(names, text::SOME_FAILED, |name| {
+        if !lock.pkgs.contains_key(name) {
+            missing.push(name.to_string());
+            bail!("{name} is not inserted\n{}", text::SEE_LISTED);
+        }
+        Ok(())
+    });
+    if none_there {
+        return looked;
     }
 
     // 1. Refresh the registry. Offline, the local copy still lets boy check versions.
@@ -46,7 +55,8 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     }
 
     // 2. Upgrade.
-    let done = upgrade_all(home, &lock, only, Path::new(apps::FOLDER));
+    let mut done = upgrade_all(home, &lock, names, Path::new(apps::FOLDER));
+    done.failed.extend(missing);
     if done.is_fresh() {
         println!("{}", text::FRESH);
     }
@@ -132,14 +142,15 @@ impl Upgrades {
 }
 
 /// `boy u` leaves kept packages (`keep = true`) alone; `boy u <name>` updates and
-/// clears `keep`. An app that updates itself is handled by `upgrade_app`. Each program is
+/// clears `keep`, so without `names` this is all but the kept ones. An app that updates itself is handled by `upgrade_app`. Each program is
 /// said as soon as it is done.
-fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> Upgrades {
+fn upgrade_all(home: &Home, lock: &Lock, names: &[&str], folder: &Path) -> Upgrades {
     let mut done = Upgrades::default();
     for (name, entry) in &lock.pkgs {
-        let wanted = match only {
-            Some(only) => only == name,
-            None => !entry.keep,
+        let wanted = if names.is_empty() {
+            !entry.keep
+        } else {
+            names.contains(&name.as_str())
         };
         if !wanted {
             continue;
@@ -514,7 +525,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.ends_with("is gone\ninsert it once more"), "{err}");
-        let done = upgrade_all(&home, &lock, Some("zed"), &folder);
+        let done = upgrade_all(&home, &lock, &["zed"], &folder);
         assert_eq!(done.failed, ["zed"]);
         assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["zed"], zed);
     }
@@ -551,7 +562,7 @@ mod tests {
             Reply::Data(b"other".to_vec()),
         );
 
-        let err = update_with(&home, None, &mut "n\n".as_bytes()).unwrap_err();
+        let err = update_with(&home, &[], &mut "n\n".as_bytes()).unwrap_err();
 
         assert_eq!(err.to_string(), "some updates failed");
         for (name, at) in [("one", "2.0"), ("two", "1.0"), ("three", "2.0")] {
@@ -563,6 +574,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_named_programs_are_updated() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["one", "two", "three"]);
+        for name in ["one", "two", "three"] {
+            web.release(name, "2.0");
+        }
+
+        update_with(&home, &["one", "three"], &mut "n\n".as_bytes()).unwrap();
+        let at = |name| version(&home, name);
+        assert_eq!([at("one"), at("two"), at("three")], ["2.0", "1.0", "2.0"]);
+
+        // One that is not there does not stop the other.
+        let err = update_with(&home, &["nope", "two"], &mut "n\n".as_bytes()).unwrap_err();
+        assert_eq!(err.to_string(), "some updates failed");
+        assert_eq!(at("two"), "2.0");
+
+        // With nothing to update the network is not asked.
+        let asked = web.asked(sync::ARCHIVE);
+        update_with(&home, &["nope", "none"], &mut "".as_bytes()).unwrap_err();
+        let err = update_with(&home, &["nope"], &mut "".as_bytes()).unwrap_err();
+        assert!(err.to_string().starts_with("nope is not inserted"), "{err}");
+        assert_eq!(web.asked(sync::ARCHIVE), asked);
+    }
+
+    #[test]
     fn a_host_that_is_gone_leaves_its_program_and_is_said() {
         let web = Web::new();
         let (dir, home) = home_with(&web, &["away"]);
@@ -570,7 +606,7 @@ mod tests {
         web.on(&fake::file_url("away", "2.0"), Reply::Gone);
         let before = fake::contents(dir.path());
 
-        let err = update_with(&home, None, &mut "".as_bytes()).unwrap_err();
+        let err = update_with(&home, &[], &mut "".as_bytes()).unwrap_err();
 
         assert_eq!(
             err.to_string(),
@@ -586,7 +622,7 @@ mod tests {
         web.release("tool", "2.0");
         web.on(sync::ARCHIVE, Reply::Status(404));
 
-        update_with(&home, None, &mut "n\n".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "n\n".as_bytes()).unwrap();
 
         assert_eq!(command(&home, "tool"), "tool 2.0");
         assert!(home.defs().join("tool.toml").exists());
@@ -600,15 +636,15 @@ mod tests {
         web.release("tool", "2.0");
         let old = home.pkgs().join("tool").join("1.0");
 
-        update_with(&home, None, &mut "".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "".as_bytes()).unwrap();
         assert_eq!(version(&home, "tool"), "1.0");
 
-        update_with(&home, Some("tool"), &mut "n\n".as_bytes()).unwrap();
+        update_with(&home, &["tool"], &mut "n\n".as_bytes()).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
         assert_eq!((entry.version.as_str(), entry.keep), ("2.0", false));
         assert!(old.exists());
 
-        update_with(&home, None, &mut "y\n".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "y\n".as_bytes()).unwrap();
         assert!(!old.exists());
         assert_eq!(command(&home, "tool"), "tool 2.0");
     }
@@ -621,14 +657,14 @@ mod tests {
         insert::insert(&home, "jq", Some("1.7.1")).unwrap();
 
         // No answer to the cleanup question: old versions are kept.
-        update_with(&home, None, &mut "".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "".as_bytes()).unwrap();
         let lock = Lock::load(&home.lock()).unwrap();
         assert_eq!(
             lock.pkgs["jq"].version, "1.7.1",
             "a kept version is left alone"
         );
 
-        update_with(&home, Some("jq"), &mut "n\n".as_bytes()).unwrap();
+        update_with(&home, &["jq"], &mut "n\n".as_bytes()).unwrap();
         let lock = Lock::load(&home.lock()).unwrap();
         assert_ne!(lock.pkgs["jq"].version, "1.7.1");
         assert!(!lock.pkgs["jq"].keep);
@@ -639,7 +675,7 @@ mod tests {
         assert_eq!(stale_versions(&home, &lock).unwrap().len(), 1);
 
         // The next run asks again; `y` clears the old version.
-        update_with(&home, None, &mut "y\n".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "y\n".as_bytes()).unwrap();
         assert!(!home.pkgs().join("jq").join("1.7.1").exists());
     }
 }

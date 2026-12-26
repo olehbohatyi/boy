@@ -586,6 +586,29 @@ zed 1.33.0  ━━━━━━━━━━━━────────   62%  
 | `boy u` | Refresh the registry, update every package that is not kept, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
 | `boy u <name>` | Update one package. This also clears its `keep`. |
 
+**Several names:** `boy i`, `boy r` and `boy u` take any number of names, `boy i jq bat@0.25.0`, and do them one after another; the same word given twice counts once. One that fails is said, `failed <name>` and why, and the others go on. The command then ends with an error, `some inserts failed`, `some removes failed` or `some updates failed`. The registry is asked for at most once, also when that fails. `boy r` asks one question about the traces of all the removed programs, at the end. With a single name its error is the error of the command.
+
+```
+$ boy i jq bat abc
+insert jq 1.8.2
+insert bat 0.25.0
+looking for updates
+failed abc
+abc is not in the registry
+boy s to see others
+boy: some inserts failed
+```
+
+**A taken command:** two programs cannot have the same command in `bins/`. A test keeps the commands in the registry unique, so this comes only from a definition written by hand, or from a command that moved from one program to another. boy checks it before the download, on insert, update and taking over an app, and refuses: a program without one of its commands would be there only by half.
+
+```
+$ boy i conda
+boy: conda has a command python3
+it is taken by python
+check bins in conda.toml
+nothing has changed
+```
+
 `boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`. With nothing installed it prints `nothing is inserted`.
 
 ```

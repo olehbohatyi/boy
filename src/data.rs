@@ -155,18 +155,17 @@ fn trash(trash: &Path, path: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
-/// After `boy r <name>`: say which traces of the program are still on the machine and,
+/// After `boy r`: say which traces in `dirs` are still on the machine and,
 /// when the user answers yes, move them to `<user>/.Trash`. Without a terminal to answer
 /// on nothing is moved. `root` is the boy home.
 pub fn offer(
     user: &Path,
     root: &Path,
-    name: &str,
-    data: &Data,
+    dirs: &[String],
     input: &mut impl BufRead,
     tty: bool,
 ) -> Result<()> {
-    let traces = found(user, root, &data.dirs);
+    let traces = found(user, root, dirs);
     if traces.is_empty() {
         return Ok(());
     }
@@ -197,7 +196,10 @@ pub fn offer(
         }
     }
     if failed > 0 {
-        bail!("{failed} of these could not be moved\n{name} itself is removed");
+        bail!(
+            "{failed} of these could not be moved\n{}",
+            text::REST_REMOVED
+        );
     }
     Ok(())
 }
@@ -283,7 +285,7 @@ mod tests {
         // Written by hand, as a definition that passed `check` cannot nest paths.
         let data = dirs(&["~/.config/zed", "~/.config/zed/settings.json"]);
 
-        offer(&user, &root, "zed", &data, &mut "y\n".as_bytes(), true).unwrap();
+        offer(&user, &root, &data.dirs, &mut "y\n".as_bytes(), true).unwrap();
 
         assert!(user.join(".Trash/zed/settings.json").exists());
     }
@@ -297,7 +299,7 @@ mod tests {
             "~/Library/Logs/Zed",
         ]);
 
-        offer(&user, &root, "zed", &data, &mut "y\n".as_bytes(), true).unwrap();
+        offer(&user, &root, &data.dirs, &mut "y\n".as_bytes(), true).unwrap();
 
         assert!(!user.join(".config/zed").exists());
         assert!(!user.join("Library/Preferences/dev.zed.plist").exists());
@@ -313,10 +315,10 @@ mod tests {
         let (_d, user, root) = user();
         let data = dirs(&["~/.config/zed"]);
 
-        offer(&user, &root, "zed", &data, &mut "\n".as_bytes(), true).unwrap();
-        offer(&user, &root, "zed", &data, &mut "".as_bytes(), true).unwrap();
+        offer(&user, &root, &data.dirs, &mut "\n".as_bytes(), true).unwrap();
+        offer(&user, &root, &data.dirs, &mut "".as_bytes(), true).unwrap();
         // Even a yes in the input does not count when stdin is not a terminal.
-        offer(&user, &root, "zed", &data, &mut "y\n".as_bytes(), false).unwrap();
+        offer(&user, &root, &data.dirs, &mut "y\n".as_bytes(), false).unwrap();
 
         assert!(user.join(".config/zed/settings.json").exists());
         assert!(!user.join(".Trash").exists());
@@ -331,8 +333,7 @@ mod tests {
         offer(
             &user,
             &root,
-            "zed",
-            &dirs(&["~/.config/zed"]),
+            &dirs(&["~/.config/zed"]).dirs,
             &mut "y\n".as_bytes(),
             true,
         )
@@ -356,8 +357,7 @@ mod tests {
         offer(
             &user,
             &root,
-            "x",
-            &dirs(&["~/.config/link"]),
+            &dirs(&["~/.config/link"]).dirs,
             &mut "y\n".as_bytes(),
             true,
         )
@@ -383,8 +383,7 @@ mod tests {
         offer(
             &user,
             &root,
-            "x",
-            &dirs(&["~/Library/out/deep"]),
+            &dirs(&["~/Library/out/deep"]).dirs,
             &mut "y\n".as_bytes(),
             true,
         )
@@ -401,7 +400,7 @@ mod tests {
         let data = dirs(&["~/.boy/pkgs", "~/.boy/lock.toml"]);
         std::fs::write(root.join("lock.toml"), "").unwrap();
 
-        offer(&user, &root, "x", &data, &mut "y\n".as_bytes(), true).unwrap();
+        offer(&user, &root, &data.dirs, &mut "y\n".as_bytes(), true).unwrap();
 
         assert!(root.join("pkgs").is_dir());
         assert!(root.join("lock.toml").exists());
@@ -409,8 +408,7 @@ mod tests {
         offer(
             &user,
             &root,
-            "x",
-            &dirs(&["~/.boy"]),
+            &dirs(&["~/.boy"]).dirs,
             &mut "y\n".as_bytes(),
             true,
         )

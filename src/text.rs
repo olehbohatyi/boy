@@ -42,6 +42,10 @@ phrases! {
     NO_RELEASE = "there is no release";
     NOT_BY_BOY = "not inserted by boy";
     SOME_FAILED = "some updates failed";
+    SOME_INSERTS = "some inserts failed";
+    SOME_REMOVES = "some removes failed";
+    REST_REMOVED = "the rest is removed";
+    UNCHANGED = "nothing has changed";
     TOO_MANY = "too many words here";
     NO_NAME = "the name is missing";
     // What to do next.

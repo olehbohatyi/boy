@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use super::{fetch, is_ours_to_link};
+use super::{check_commands, fetch};
 use crate::apps;
 use crate::defs::{self, Def};
 use crate::from;
@@ -71,6 +71,7 @@ pub(super) fn take_over(
             text::MOVE_IT
         );
     }
+    check_commands(home, &installed, &[path.to_path_buf()])?;
 
     let release = from::release(def, pin)?;
     let version = &release.version;
@@ -101,7 +102,7 @@ pub(super) fn take_over(
     if replace {
         place_app(home, &release, pinned, &opened, Some(path), folder)?;
     } else {
-        record_app(home, &installed, pinned, path, None)?;
+        record_app(home, &installed, pinned, path)?;
     }
     let pinned = if pinned { " (keep)" } else { "" };
     if replace {
@@ -224,28 +225,17 @@ fn place_app(
             apps::check_intact(copy)?;
             stop::check()
         },
-        |path| record_app(home, release, pinned, path, old_path),
+        |path| record_app(home, release, pinned, path),
     )
 }
 
 /// Point the app's commands at the files inside the app at `path`, and record it.
 /// These are the only absolute links boy makes: the app is outside the boy folder.
 /// On an error the links are left as they were.
-fn record_app(
-    home: &Home,
-    release: &Release,
-    pinned: bool,
-    path: &Path,
-    old: Option<&Path>,
-) -> Result<()> {
-    // Links into the app, the replaced one too, are this program's.
-    let ours: Vec<&Path> = [Some(path), old].into_iter().flatten().collect();
+fn record_app(home: &Home, release: &Release, pinned: bool, path: &Path) -> Result<()> {
     let mut linked = Vec::new();
     let mut undo = Undo::default();
     for (command, file) in &release.bins {
-        if !is_ours_to_link(home, command, &release.name, &ours) {
-            continue;
-        }
         undo.link(&path.join(file), &home.bins().join(command))?;
         linked.push(command.clone());
     }
@@ -296,7 +286,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = insert_into(&home, "zed", None, &folder, None)
+        let err = insert_into(&home, "zed", None, &folder, None, &mut None)
             .unwrap_err()
             .to_string();
 
@@ -326,7 +316,7 @@ mod tests {
         let app = folder.join("Zed.app");
         let refused = |answer: &[u8]| {
             let mut answer = answer;
-            let err = insert_into(&home, "zed", None, &folder, Some(&mut answer))
+            let err = insert_into(&home, "zed", None, &folder, Some(&mut answer), &mut None)
                 .unwrap_err()
                 .to_string();
             assert!(!home.lock().exists());
@@ -440,22 +430,48 @@ mod tests {
         };
         // Put there by another boy home: for these homes it is an app put there by hand.
         let other = Home::at(dir.path().join("other"));
-        insert_into(&other, "transmission", Some("4.1.4"), &folder, None).unwrap();
+        insert_into(
+            &other,
+            "transmission",
+            Some("4.1.4"),
+            &folder,
+            None,
+            &mut None,
+        )
+        .unwrap();
         assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), "4.1.4");
 
         let home = Home::at(dir.path().join("home"));
         // Without a terminal, or without a yes, nothing changes.
-        let err = insert_into(&home, "transmission", None, &folder, None).unwrap_err();
+        let err = insert_into(&home, "transmission", None, &folder, None, &mut None).unwrap_err();
         assert!(err.to_string().contains("not inserted by boy"), "{err}");
         let mut no: &[u8] = b"n\n";
-        assert!(insert_into(&home, "transmission", None, &folder, Some(&mut no)).is_err());
+        assert!(
+            insert_into(
+                &home,
+                "transmission",
+                None,
+                &folder,
+                Some(&mut no),
+                &mut None
+            )
+            .is_err()
+        );
         assert_eq!(lock_of(&home), None);
         assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), "4.1.4");
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
 
         // Older than the latest release: replaced.
         let mut yes: &[u8] = b"y\n";
-        insert_into(&home, "transmission", None, &folder, Some(&mut yes)).unwrap();
+        insert_into(
+            &home,
+            "transmission",
+            None,
+            &folder,
+            Some(&mut yes),
+            &mut None,
+        )
+        .unwrap();
         let entry = lock_of(&home).unwrap();
         assert_ne!(entry.version, "4.1.4");
         assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), entry.version);
@@ -464,7 +480,7 @@ mod tests {
 
         // Deleted by hand: inserted once more.
         std::fs::remove_dir_all(&app).unwrap();
-        insert_into(&home, "transmission", None, &folder, None).unwrap();
+        insert_into(&home, "transmission", None, &folder, None, &mut None).unwrap();
         assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), entry.version);
         assert_eq!(lock_of(&home).unwrap(), entry);
 
@@ -472,7 +488,15 @@ mod tests {
         let third = Home::at(dir.path().join("third"));
         let before = std::fs::metadata(&app).unwrap().modified().unwrap();
         let mut yes: &[u8] = b"y\n";
-        insert_into(&third, "transmission", None, &folder, Some(&mut yes)).unwrap();
+        insert_into(
+            &third,
+            "transmission",
+            None,
+            &folder,
+            Some(&mut yes),
+            &mut None,
+        )
+        .unwrap();
         assert_eq!(lock_of(&third).unwrap().version, entry.version);
         assert_eq!(std::fs::metadata(&app).unwrap().modified().unwrap(), before);
         assert_eq!(
@@ -538,7 +562,7 @@ mod tests {
         // A kept app comes back in its version.
         let file = "https://gone.invalid/1.0/Zed.dmg";
         web.on(file, Reply::Status(404));
-        let insert = || insert_into(&home, "zed", None, &folder, None);
+        let insert = || insert_into(&home, "zed", None, &folder, None, &mut None);
 
         insert().unwrap();
         assert_eq!(web.asked(file), 0, "it is there");
@@ -594,7 +618,7 @@ mod tests {
         let (_dir, home, folder, app) = app_setup();
         let release = app_release("zed = \"Contents/cli\"");
 
-        record_app(&home, &release, false, &app, None).unwrap();
+        record_app(&home, &release, false, &app).unwrap();
 
         let at = home.bins().join("zed");
         assert_eq!(std::fs::read_link(&at).unwrap(), app.join("Contents/cli"));
@@ -614,7 +638,7 @@ mod tests {
         // `b` cannot be linked: a file is in the way.
         std::fs::write(home.bins().join("b"), "mine").unwrap();
 
-        assert!(record_app(&home, &release, false, &app, None).is_err());
+        assert!(record_app(&home, &release, false, &app).is_err());
 
         let a = std::fs::read_link(home.bins().join("a")).unwrap();
         assert_eq!(a, before);
@@ -625,22 +649,24 @@ mod tests {
         assert!(!home.lock().exists());
     }
 
+    /// Before the download: the fake web has no answers, so any request would panic.
     #[test]
-    fn a_command_of_another_program_is_not_taken_over() {
-        let (_dir, home, _folder, app) = app_setup();
-        let release = app_release("zed = \"Contents/cli\", other = \"Contents/other\"");
-        let theirs = Path::new("../pkgs/foo/1.0/zed");
-        link(theirs, &home.bins().join("zed")).unwrap();
+    fn an_app_whose_command_is_taken_is_not_inserted() {
+        let (dir, home, folder, app) = app_setup();
+        std::fs::remove_dir_all(&app).unwrap();
+        let _web = crate::http::fake::Web::new();
+        let release = app_release("other = \"Contents/other\", zed = \"Contents/cli\"");
+        link(Path::new("../pkgs/foo/1.0/zed"), &home.bins().join("zed")).unwrap();
+        let before = crate::http::fake::contents(dir.path());
 
-        record_app(&home, &release, false, &app, None).unwrap();
+        let err = super::super::put(&home, &release, false, None, &folder).unwrap_err();
 
-        assert_eq!(std::fs::read_link(home.bins().join("zed")).unwrap(), theirs);
-        // The rest is linked, and only that is recorded.
-        assert!(home.bins().join("other").exists());
         assert_eq!(
-            Lock::load(&home.lock()).unwrap().pkgs["zed"].bins,
-            ["other"]
+            err.to_string(),
+            "zed has a command zed\nit is taken by ../pkgs/foo/1.0/zed\n\
+             check bins in zed.toml\nnothing has changed"
         );
+        assert_eq!(crate::http::fake::contents(dir.path()), before);
     }
 
     #[test]
@@ -648,7 +674,7 @@ mod tests {
         let (_dir, home, _folder, app) = app_setup();
         let release =
             app_release("a = \"Contents/cli\", b = \"Contents/other\", c = \"Contents/cli\"");
-        record_app(&home, &release, false, &app, None).unwrap();
+        record_app(&home, &release, false, &app).unwrap();
         // `c` was taken over by something else since.
         link(Path::new("elsewhere"), &home.bins().join("c")).unwrap();
 

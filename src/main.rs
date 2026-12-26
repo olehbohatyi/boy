@@ -23,6 +23,7 @@ mod text;
 mod undo;
 mod vers;
 
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
@@ -80,30 +81,30 @@ fn say_error(text: &str) {
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<()> {
+    // The same word given twice counts once; `jq jq@1.7.1` are two wishes, done in turn.
+    let mut seen = BTreeSet::new();
+    let args: Vec<&str> = args.iter().copied().filter(|a| seen.insert(*a)).collect();
+    let args = args.as_slice();
     let home = home::Home::discover()?;
     // Held until the command ends: one boy at a time changes the home.
     let _held = match (cmd, args) {
-        ("i", [_]) => {
+        ("i", [_, ..]) => {
             home.ensure()?;
             home.hold()?
         }
-        ("r", [_]) | ("u", [] | [_]) => home.hold()?,
+        ("r", [_, ..]) | ("u", _) => home.hold()?,
         _ => None,
     };
     match (cmd, args) {
-        ("i", [arg]) => match arg.split_once('@') {
-            Some((name, version)) => insert::insert(&home, name, Some(version)),
-            None => insert::insert(&home, arg, None),
-        },
         ("i" | "r", []) => bail!("{}\nboy {cmd} [name]", text::NO_NAME),
-        ("i" | "r" | "s" | "u", [_, _, ..]) => bail!("{}\nboy {cmd} [name]", text::TOO_MANY),
+        ("i", names) => insert::insert_all(&home, names),
+        ("s", [_, _, ..]) => bail!("{}\nboy {cmd} [name]", text::TOO_MANY),
         ("l", []) => listed::listed(&home),
         ("l", _) => bail!("{}\nboy l", text::TOO_MANY),
-        ("r", [name]) => remove::remove(&home, name),
+        ("r", names) => remove::remove(&home, names),
         ("s", []) => search::search(&home, None),
         ("s", [query]) => search::search(&home, Some(query)),
-        ("u", []) => update::update(&home, None),
-        ("u", [name]) => update::update(&home, Some(name)),
+        ("u", names) => update::update(&home, names),
         _ => bail!("`{cmd}` is not implemented yet"),
     }
 }
