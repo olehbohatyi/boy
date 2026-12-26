@@ -5,6 +5,7 @@ use anyhow::Result;
 use crate::home::Home;
 use crate::lock::Lock;
 use crate::talk::{self, Color};
+use crate::text;
 
 pub fn listed(home: &Home) -> Result<()> {
     let lock = Lock::load(&home.lock())?;
@@ -21,7 +22,7 @@ pub fn listed(home: &Home) -> Result<()> {
 /// ```
 fn render(lock: &Lock, color: bool) -> String {
     if lock.pkgs.is_empty() {
-        return "nothing inserted\n".into();
+        return format!("{}\n", text::NONE_INSERTED);
     }
     let name_w = lock.pkgs.keys().map(String::len).max().unwrap_or(0);
     let ver_w = lock
@@ -64,7 +65,7 @@ mod tests {
 
     #[test]
     fn empty() {
-        assert_eq!(render(&Lock::default(), false), "nothing inserted\n");
+        assert_eq!(render(&Lock::default(), false), "nothing is inserted\n");
     }
 
     #[test]

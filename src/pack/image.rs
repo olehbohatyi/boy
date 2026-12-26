@@ -11,7 +11,8 @@ use anyhow::{Context, Result};
 use super::printed;
 
 use crate::stop;
-use crate::talk::show;
+use crate::talk::{show, told};
+use crate::text;
 
 /// The system tool that mounts disk images.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -109,7 +110,7 @@ impl Image {
     fn attach_either(dmg: &Path, mount: &Path, limit: Duration) -> Result<Self> {
         match Self::attach_with(dmg, mount, Tool::Diskutil, limit) {
             Err(e) if e.is::<Stuck>() => {
-                note!("diskutil does not open the .dmg; trying hdiutil");
+                note!("{}", text::OTHER_TOOL);
                 Self::attach_with(dmg, mount, Tool::Hdiutil, OPEN)
             }
             other => other,
@@ -145,7 +146,7 @@ impl Image {
             Err(e) if e.is::<Stuck>() => {
                 detach_stray(dmg);
                 let _ = std::fs::remove_dir(mount);
-                Err(e).context("macOS does not open the .dmg; restart the Mac and run this again")
+                Err(e).with_context(|| format!("macOS does not open the .dmg\n{}", text::RESTART))
             }
             Err(e) => {
                 if stop::asked() {
@@ -154,7 +155,7 @@ impl Image {
                 let _ = std::fs::remove_dir(mount);
                 // `hdiutil` asks to accept a license agreement in plain text, gets no
                 // answer and cancels.
-                Err(e).context("cannot open the .dmg; the download may be damaged")
+                Err(e).with_context(|| format!("cannot open the .dmg\n{}", text::DAMAGED))
             }
         }
     }
@@ -198,7 +199,7 @@ impl Image {
 impl Drop for Image {
     fn drop(&mut self) {
         if let Err(e) = self.detach() {
-            warn!("cannot unmount {}: {e:#}", show(&self.mount));
+            warn!("cannot unmount {}: {}", show(&self.mount), told(&e));
         }
         // Only when empty, so never anything that is still mounted.
         let _ = std::fs::remove_dir(&self.mount);

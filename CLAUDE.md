@@ -24,6 +24,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/rels.rs`: `Release`, a definition with its version filled in: link, file, paths, commands, checksum. The only place that fills placeholders for an install; the code after it sees no templates.
 - `src/lock.rs`: `lock.toml`.
 - `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macros `warn!` for every warning and `note!` for any other message that may come while a line is drawn.
+- `src/text.rs`: the phrases that are always the same, each of 19 characters (a test counts them). A message is a short line with the names in it, then its phrases, each on a line of its own (PRD §8, Wording); `talk::told` prints an error that way.
 - `src/line.rs`: the line that says what boy is doing: the download bar and the word for a slow step.
 - `src/stop.rs`: Ctrl+C: noted, then checked between steps and while reading or downloading, so the undo guard takes everything back.
 - `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
@@ -50,7 +51,7 @@ cargo test -- --ignored   # tests that hit the network
 
 - **No GitHub API and no tokens.** Versions come from the `releases/latest` redirect, files from `releases/download/<tag>/<file>`.
 - **Nothing outside the boy home.** Archive entries, `path` values and symlinked commands must stay inside the package folder; boy never edits shell files or anything else on the system. The one exception is `kind = "app"`: the `.app` goes to `/Applications`, boy deletes only an app it recorded in `lock.toml`, and never replaces one it neither put there nor took over (a hand-installed app, same bundle id and Team ID as the release, after the user says yes; never one from Homebrew or the App Store).
-- **boy answers for the whole program, traces included.** A program writes settings, caches and logs of its own under the user's home. The definition lists them in `[data]` (PRD §6.6) and `boy r` asks `remove these too? [y/N]` (default no, never without a terminal); with yes they go to `~/.Trash`, not deleted for good. That is the second exception to the rule above: only listed paths, only `~/...` with at least two components, no `..`, variables or `*`, symlinks never followed, and never without that yes.
+- **boy answers for the whole program, traces included.** A program writes settings, caches and logs of its own under the user's home. The definition lists them in `[data]` (PRD §6.6) and `boy r` asks `move them to Trash? [y/N]` (default no, never without a terminal); with yes they go to `~/.Trash`, not deleted for good. That is the second exception to the rule above: only listed paths, only `~/...` with at least two components, no `..`, variables or `*`, symlinks never followed, and never without that yes.
 - **Never leave half state.** Download into `temp/`, stage the release there, then move it into `pkgs/` in one rename; on any error `temp/`, `pkgs/`, `bins/` and `lock.toml` are left as they were.
 - **One installer, no code per program:** a definition (tables `[main]`, `[init]`, `[data]`, `[vers]`, `[plat]`, read into one `Def` of the same shape) says everything about a program. `bins` lists the commands: a name (found next to `path`) or a pair `{ name = "path inside the package" }`. A version that is not a GitHub tag comes from `[vers]` (`json` or `text`, `pick` in jq, `form`), never from code for one program.
 - **Symlinks in `bins/` are relative** (`../pkgs/<name>/<version>/...`), so the whole home folder can be moved (only a command inside an app is absolute).
@@ -58,7 +59,7 @@ cargo test -- --ignored   # tests that hit the network
 - **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing. Without `[vers]` the version is a GitHub tag; `site` is the whole download link (`{version}`, `{part}`, `{file}`, the parts of `form`) when the files are not in the GitHub release, and required with `[vers]`.
 - **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, `src/http/` and `src/defs/`, five in `src/pack/`, six in `src/from/`, `src/cmds/` and `src/cmds/insert/`.
 - Unit tests live next to the code (`#[cfg(test)]`); tests that need the network are `#[ignore]`. A bug fix comes with a test.
-- Error messages are lowercase, start without `error:` (main adds `boy:`), and say what to check.
+- Error messages are lowercase, start without `error:` (main adds `boy:`), and say what to check. A result starts with a six-letter word (`insert`, `remove`, `update`, `switch`, `accept`, `retain`, `create`, `failed`, `missed`).
 
 ## Workflow
 

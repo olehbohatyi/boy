@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::talk::show;
+use crate::talk::{show, told};
+use crate::text;
 
 pub use name::*;
 
@@ -183,14 +184,15 @@ impl Def {
 
     /// Load `<defs>/<name>.toml`.
     pub fn load(defs: &Path, name: &str) -> Result<Self> {
-        Self::find(defs, name)?.with_context(|| format!("`{name}` is not in the registry"))
+        Self::find(defs, name)?
+            .with_context(|| format!("{name} is not in the registry\n{}", text::SEE_SEARCH))
     }
 
     /// Like `find`, for a step that can do without the definition: a bad one is a
     /// warning that ends with `skipped`, saying what is left out.
     pub fn find_or_warn(defs: &Path, name: &str, skipped: &str) -> Option<Self> {
         Self::find(defs, name).unwrap_or_else(|e| {
-            warn!("{e:#}; {skipped}");
+            warn!("{}\n{skipped}", told(&e));
             None
         })
     }
@@ -215,14 +217,9 @@ impl Def {
 
     /// The entry for the platform boy is running on.
     pub fn current_plat(&self) -> Result<&Plat> {
-        let key = platform_key();
-        self.plat.get(key).with_context(|| {
-            let have: Vec<&str> = self.plat.keys().map(String::as_str).collect();
-            format!(
-                "`{}` is not available for this system ({key}); it has releases for {}",
-                self.main.name,
-                have.join(", ")
-            )
+        self.plat.get(platform_key()).with_context(|| {
+            let name = &self.main.name;
+            format!("{name} is not for this Mac\n{}", text::NO_RELEASE)
         })
     }
 

@@ -8,14 +8,15 @@ use crate::defs::Def;
 use crate::home::Home;
 use crate::lock::Lock;
 use crate::sync;
-use crate::talk::{self, Color, show};
+use crate::talk::{self, Color, show, told};
+use crate::text;
 
 pub fn search(home: &Home, query: Option<&str>) -> Result<()> {
     // Only the very first search fetches the registry; after that it works offline.
     if !has_definitions(&home.defs()) {
         home.ensure()?;
         let _held = home.hold()?;
-        eprintln!("updating the registry");
+        eprintln!("{}", text::LOOKING);
         sync::refresh(home)?;
     }
     let all = load_all(&home.defs())?;
@@ -23,8 +24,8 @@ pub fn search(home: &Home, query: Option<&str>) -> Result<()> {
     let found: Vec<&Def> = all.iter().filter(|d| matches(d, query)).collect();
     if found.is_empty() {
         match query {
-            Some(q) => println!("nothing found for `{q}`"),
-            None => println!("the registry is empty"),
+            Some(_) => println!("{}", text::NONE_FOUND),
+            None => println!("{}", text::NO_PROGRAM),
         }
         return Ok(());
     }
@@ -52,7 +53,7 @@ fn load_all(dir: &Path) -> Result<Vec<Def>> {
         };
         match Def::load(dir, name) {
             Ok(def) => all.push(def),
-            Err(e) => warn!("skipping {}: {e:#}", show(&path)),
+            Err(e) => warn!("skipping {}: {}", show(&path), told(&e)),
         }
     }
     all.sort_by(|a, b| a.main.name.cmp(&b.main.name));

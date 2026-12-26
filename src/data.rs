@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::talk::{self, show};
+use crate::text;
 
 /// The `[data]` table.
 #[derive(Debug, Deserialize)]
@@ -96,7 +97,10 @@ fn found(user: &Path, root: &Path, dirs: &[String]) -> Vec<Trace> {
             .zip(real.as_ref())
             .is_some_and(|(root, real)| root.starts_with(real) || real.starts_with(root));
         if !inside || overlaps {
-            warn!("`{shown}` is not touched: it is outside your home or holds boy");
+            warn!(
+                "{shown} is outside your home or holds boy\n{}",
+                text::IN_PLACE
+            );
             continue;
         }
         traces.push(Trace {
@@ -166,19 +170,15 @@ pub fn offer(
     if traces.is_empty() {
         return Ok(());
     }
-    eprintln!("{name} left these behind:");
+    eprintln!("\n{}", text::LEFT_OVER);
     for t in &traces {
-        eprintln!("  {} ({})", t.shown, show_size(t.size));
+        eprintln!("{} ({})", t.shown, show_size(t.size));
     }
     if !tty {
-        eprintln!("left in place: there is no terminal to ask on");
+        eprintln!("{}", text::NOBODY);
         return Ok(());
     }
-    if !talk::ask(
-        "remove these too? they go to the Trash [y/N] ",
-        false,
-        input,
-    ) {
+    if !talk::ask(&format!("{} [y/N] ", text::TO_TRASH), false, input) {
         return Ok(());
     }
     let bin = user.join(".Trash");
@@ -189,15 +189,15 @@ pub fn offer(
             continue;
         }
         match trash(&bin, &t.path) {
-            Ok(_) => println!("moved {} to the Trash", t.shown),
+            Ok(_) => println!("remove {}", t.shown),
             Err(e) => {
                 failed += 1;
-                warn!("{e:#}");
+                warn!("{}", talk::told(&e));
             }
         }
     }
     if failed > 0 {
-        bail!("{failed} of the traces of {name} could not be moved; the program itself is removed");
+        bail!("{failed} of these could not be moved\n{name} itself is removed");
     }
     Ok(())
 }

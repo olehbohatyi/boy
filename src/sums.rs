@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::page::Page;
 use crate::talk::show;
+use crate::text;
 
 /// The variables of a checksum query.
 pub const VARS: [&str; 3] = ["$version", "$part", "$file"];
@@ -105,7 +106,7 @@ impl Sums {
 
 fn same(actual: &str, expected: &str, file: &str) -> Result<()> {
     if !actual.eq_ignore_ascii_case(expected) {
-        bail!("checksum mismatch for `{file}`: expected {expected}, got {actual}");
+        bail!("{file}\n{}", text::MISMATCH);
     }
     Ok(())
 }

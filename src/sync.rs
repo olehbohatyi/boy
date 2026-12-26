@@ -33,7 +33,7 @@ pub fn refresh(home: &Home) -> Result<usize> {
     };
     if let Err(e) = count {
         let _ = std::fs::remove_dir_all(&fresh);
-        return Err(e).context("cannot update the registry");
+        return Err(e);
     }
 
     swap(&home.defs(), &fresh, &home.temp().join("defs.old"))?;

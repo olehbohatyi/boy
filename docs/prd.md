@@ -55,7 +55,7 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - Next to the version folders, `pkgs/<name>/home` is a relative symlink into the installed one (section 6.4). `home` is therefore not accepted as a version.
 - boy finds its home from the location of its own binary (`<home>/bins/boy`), not from a hard-coded path. `BOY_HOME` can override this.
 - The default location on first install is `~/.boy`.
-- **One boy at a time:** a command that changes the home (`i`, `r`, `u`, and the first `s`, which fetches the registry) locks the home folder until it ends. Another one prints `waiting for another boy to finish` and waits. The system lets go of the lock however boy ends. `boy l` and `boy s` only read and do not wait.
+- **One boy at a time:** a command that changes the home (`i`, `r`, `u`, and the first `s`, which fetches the registry) locks the home folder until it ends. Another one prints `another boy is busy` and waits. The system lets go of the lock however boy ends. `boy l` and `boy s` only read and do not wait.
 - Under the lock nobody else uses `temp/`, so boy first deletes what a killed boy left there, and unmounts an image it left mounted. A program that was set aside there stays: it may be the only copy.
 - `lock.toml` records each package in a table of its own name: `vers`, the version, `keep = true` when boy keeps this version (section 8; without it boy updates the program), the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over:
 
@@ -102,7 +102,7 @@ A definition is a set of tables, and boy reads the whole file into one object of
 
 There are no keys outside a table. All tables and keys have four letters; only the platform names in `[plat]` are longer.
 
-**Unknown keys:** a key boy does not know, a table or a key inside one, is left out with a warning that names the file and the key: `warning: defs/jq.toml: unknown key `main.sum`, ignored (check the spelling, or update boy with `boy u boy`)`. So a boy older than the registry still installs a program whose definition has a newer key, and a typo is still seen. In the registry itself an unknown key is an error: a test reads every file in `defs/` and fails on any, so a typo never reaches the registry. boy 0.8.7 and older reject unknown keys with `bad definition`.
+**Unknown keys:** a key boy does not know, a table or a key inside one, is left out with a warning that names the file and the key: `boy: defs/jq.toml: unknown key `main.sum`, ignored (check the spelling, or update boy with `boy u boy`)`. So a boy older than the registry still installs a program whose definition has a newer key, and a typo is still seen. In the registry itself an unknown key is an error: a test reads every file in `defs/` and fails on any, so a typo never reaches the registry. boy 0.8.7 and older reject unknown keys with `bad definition`.
 
 Keys of `[main]`:
 
@@ -126,7 +126,7 @@ Keys of an entry in `[plat]`:
 | `path` | yes | The executable inside the archive (or the name to save a bare binary as); for `app` the name of the `.app` inside the file. A name in `bins` is found next to it; the pairs of an app are inside it. May contain `{version}`. |
 | `part` | no | The piece of the link that names the platform, for a `site` with `{part}`. Plain text. |
 
-`{version}` is the version without the tag's prefix, or the version that `[vers]` gives. The platforms in v1 are `macos-amd64` (Intel) and `macos-arm64` (Apple Silicon). If the current platform has no entry, boy says the program is not available for this system and stops.
+`{version}` is the version without the tag's prefix, or the version that `[vers]` gives. The platforms in v1 are `macos-amd64` (Intel) and `macos-arm64` (Apple Silicon). If the current platform has no entry, boy says the program is not for this Mac and stops.
 
 Example: a bare binary with a tag prefix and a checksum file.
 
@@ -454,13 +454,13 @@ macos-arm64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 - **Insert:** boy downloads the `.dmg` into `temp/` and checks it as for any program. It mounts the image once, read-only and hidden, on a folder inside `temp/`. While it is mounted, boy checks the app in it (the files of its commands, the signature, and the developer when it replaces an app) and only then copies the `.app` to `/Applications` with `ditto`, which keeps the signature, links and attributes. So a refused app is never copied. At the end the image is unmounted, on every path, also after an error. The copy first gets a hidden temporary name in `/Applications` and is renamed in one step, so `/Applications` never holds a half copy. Before the rename boy checks the signature of the copy too: a copy that broke on the way, for example on a full disk, is deleted and the old app stays.
 - **From a `.zip`:** boy unpacks the archive into `temp/` with `ditto -x -k`, which keeps the signature, links and attributes (unpacking it any other way may break the signature, as with Sublime Text's), and then goes on as for a `.dmg`: it copies the `.app` to `/Applications` with `ditto`. The app must be at `path` inside the archive.
 - **Mount tool:** macOS 27 deprecates `hdiutil` in favour of `diskutil image`. boy mounts with `diskutil image attach -readOnly -nobrowse -mountPoint` and ejects the whole image with `diskutil eject` (if that fails, `diskutil unmountDisk force`, then `eject`). A macOS that does not know `diskutil image` (boy's Intel build runs from 10.12) gets the old way: `hdiutil attach -nobrowse -readonly -noautoopen -mountpoint`, `hdiutil detach` (then `-force`). boy asks `diskutil image attach -help` once to choose. `diskutil image` reads paths as URLs: on macOS 13 a space, `%`, `#`, `?`, `[` or a non-ASCII letter in the path of the image or the mount folder makes it fail or open another path, so for such a boy home boy mounts with `hdiutil` too. An image with a license agreement (`hdiutil imageinfo` tells; Zed has one) is mounted with `hdiutil` too: `diskutil image` refuses it on macOS 13, and on macOS 15 opens a window with the license and waits for a click, without end when no one is there. Neither tool may wait for an answer: `hdiutil` opens an image whose license is in RTF only, as Zed's, without asking, and asks to accept one in plain text; boy gives no answer, so such an image fails, it does not hang (seen on macOS 13.7.8 and 15.8.3). `diskutil image attach` can also hang for no reason of the image: seen on macOS 13.7.8, for hours, while `hdiutil` opened the same image in seconds. So boy stops `diskutil` after 1 minute, detaches the image if it was left attached, and mounts it, and any other in the same run, with `hdiutil`. `hdiutil` gets 3 minutes to open an image and any other step 1 minute; if `hdiutil` cannot open it in time either, boy says to restart the Mac. boy does not show the license. Tried on macOS 13.7.8 with four more official images, none with a license agreement: Signal, VS Code (UDBZ), Warp (APFS, which adds a second disk) and WhatsApp. Both tools mount each one and leave nothing attached, except that `hdiutil` asks whether to open WhatsApp while the file has the quarantine flag and, with no terminal, cancels at once; without the flag, as boy downloads, it opens. `diskutil image` does not ask.
-- **Signature:** most apps come without a checksum file, so boy checks the signature of every app, on insert and on update, before anything in `/Applications` changes. The signature must be valid (`codesign --verify --strict`) and made with a certificate Apple gave to the Team ID in it; an app without one is refused. When boy replaces an app, the new one must have the same bundle identifier and Team ID as the old one. If not, boy names what differs and the old app stays; when a change of developer is expected, `boy r <name>` and `boy i <name>` do it on purpose. This does not check that Apple notarized the app.
+- **Signature:** most apps come without a checksum file, so boy checks the signature of every app, on insert and on update, before anything in `/Applications` changes. The signature must be valid (`codesign --verify --strict`) and made with a certificate Apple gave to the Team ID in it; an app without one is refused. When boy replaces an app, the new one must have the same bundle identifier and Team ID as the old one. If not, boy says `signatures mismatch` (or names the two bundle identifiers) and the old app stays; when a change of developer is expected, `boy r <name>` and `boy i <name>` do it on purpose. This does not check that Apple notarized the app.
 - **Installed version:** an app may update itself, so `lock.toml` is not the last word on its version. boy reads the version of the installed app from its `Contents/Info.plist` (`CFBundleShortVersionString`, or the field `plst` names) and compares it with the release versions it takes from the tags or from `[vers]` (for example Zed `1.33.0` and tag `v1.33.0`). An app whose short version is not in boy's form names another field: Sublime Text says `Build 4215` there and `4215` in `CFBundleVersion`, so its definition has `plst = "CFBundleVersion"`. Whether the two have the same form is checked in review, like the rest of the definition. If the installed version cannot be read or compared, boy says so and changes nothing; it does not guess.
 - **Taking over:** if `/Applications/<App>.app` already exists and `lock.toml` has no record of it, `boy i <name>` may take it over instead of stopping:
   - boy refuses an app another manager owns: one from the App Store (`Contents/_MASReceipt`) or from Homebrew (a `Caskroom/<name>` folder under the Homebrew prefix, `/usr/local` or `/opt/homebrew`). It says which manager owns it and how to move to boy (`brew uninstall --cask <cask>`, then `boy i <name>`), and changes nothing.
-  - boy downloads the latest release and checks it as on insert, then compares the installed app with the one in the release: the same bundle identifier (`CFBundleIdentifier`), a valid signature and the same Team ID in it (see Signature above; an icon the user gave the installed app in Finder is fine). If any of these differ, boy stops, names what differs, and changes nothing.
-  - boy asks `take over /Applications/<App>.app <version>? [y/N]`. The default is no; without a terminal boy does not ask and stops as before.
-  - With yes: if the installed version is older than the release, boy replaces the app as on update (it asks to quit the app first). If it is the same or newer, boy leaves the app as it is, even while it runs, and records the installed version. With a version asked for by name, `boy i <name>@<version>`, boy replaces any other version, a newer one too, since that version was asked for; the question says so. Either way the app's own data under the home is not touched.
+  - boy downloads the latest release and checks it as on insert, then compares the installed app with the one in the release: the same bundle identifier (`CFBundleIdentifier`), a valid signature and the same Team ID in it (see Signature above; an icon the user gave the installed app in Finder is fine). If any of these differ, boy stops, says which of them, and changes nothing.
+  - boy shows the path and the version and asks `take over this app? [y/N]`, or `take over, replace? [y/N]` when the release replaces it. The default is no; without a terminal boy does not ask and stops as before.
+  - With yes: if the installed version is older than the release, boy replaces the app as on update (it asks to quit the app first). If it is the same or newer, boy leaves the app as it is, even while it runs, and records the installed version. With a version asked for by name, `boy i <name>@<version>`, boy replaces any other version, a newer one too, since that version was asked for; the line above the question shows both versions. Either way the app's own data under the home is not touched.
   - Only a real app folder is taken over: a link in `/Applications`, such as one into a Homebrew Caskroom, is refused like an app of another manager.
   - If the replace fails after the yes (download, check, copy or quit), the old app stays at its path untouched and `lock.toml` is left as it was, with no record of the app: taking over is recorded only when it is done. The next `boy i <name>` starts again from the question.
   - Without yes, or when the app cannot be taken over, boy stops and says to remove or move the app. boy never replaces an app it neither put there nor took over.
@@ -469,10 +469,10 @@ macos-arm64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 - **Remove:** `boy r <name>` deletes the `.app` at the recorded path and the record, and removes the links. It does not delete an app that is running: it asks to quit it first. It deletes nothing else: the path must be directly inside `/Applications` and end in `.app`, or boy refuses.
 - **Commands:** each pair in `bins` maps a command name to a file inside the app (section 6.2). boy makes `bins/<name>` a symlink to `/Applications/<App>.app/<file>`. This is the one **absolute** symlink boy makes, because the app is outside the boy folder. It does not break when the boy folder moves.
 - **Updates:** boy and the app's own updater may both update an app; boy reads the installed version first and acts on it:
-  - **The app updated itself** (installed newer than `lock.toml`): boy only corrects the record and says so, `zed 1.30.0 -> 1.33.0 (updated itself)`. Nothing is downloaded.
+  - **The app updated itself** (installed newer than `lock.toml`): boy only corrects the record and says so, `update zed 1.30.0 -> 1.33.0 (by itself)`. Nothing is downloaded.
   - **A newer release** (newer than the installed version, for example after the app was not opened for a while): boy replaces the app in the same way as on insert, but not while it is running: it asks to quit it first.
   - **The same version:** nothing to do.
-  - **The app is gone** from its recorded path: boy says so and points to `boy i <name>` or `boy r <name>`; it does not install it again on its own.
+  - **The app is gone** from its recorded path: boy says so; it does not install it again on its own. `boy i <name>` does, a kept app in its kept version.
   - A kept app (`boy i <name>@<version>`, `keep = true`) is left alone by `boy u`, as any kept program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
 - **Not in v1:** `.tar.gz` and other archives for an app, `.pkg` installers, the App Store, and apps outside `/Applications`.
 
@@ -494,7 +494,7 @@ dirs = [
 
 `dirs` is a list of folders or single files. `[data]` is allowed for `cli` and `app` programs alike (`[init]` is not for apps).
 
-- **Ask, never assume:** the traces are the user's settings, so boy does not delete them silently. After `boy r <name>` has removed the program as usual, boy lists the traces that exist, with their sizes, and asks `remove these too? they go to the Trash [y/N]` (the default is no, as a wrong yes cannot be undone by boy). A trace that does not exist is not listed; if none exist, boy does not ask. With no terminal to answer on (a script), boy removes nothing and says so. There is no flag for it in v1.
+- **Ask, never assume:** the traces are the user's settings, so boy does not delete them silently. After `boy r <name>` has removed the program as usual, boy lists the traces that exist, with their sizes, and asks `move them to Trash? [y/N]` (the default is no, as a wrong yes cannot be undone by boy). A trace that does not exist is not listed; if none exist, boy does not ask. With no terminal to answer on (a script), boy removes nothing and says so. There is no flag for it in v1.
 - **Trash first:** with yes, boy moves each trace to the Trash (`~/.Trash`) and does not delete it for good, so a mistake can be undone. Emptying the Trash is up to the user. A name already in the Trash gets a number added.
 - **Limits, so that a definition cannot reach anything else:**
   - every path starts with `~/` and stays inside the user's home: no `..`, no `.`, no variables, no `*`;
@@ -520,7 +520,7 @@ All requests, redirects included, must be `https`.
 
 **When the network fails:** a failure that may pass (no connection, a timeout, a busy server answering 5xx or 429) is tried again four times, after 1, 2, 4 and 8 seconds, and boy says so on each try. A server that goes silent for 30 seconds in the middle of an answer counts as a timeout; a slow download that still moves has no limit. A missing file (404) or a refusal is not tried again. If the host still does not answer, boy stops with one line that names it and says to check the internet connection, and does not ask that host again in the same run. Nothing is changed on a failed request.
 
-**Ctrl+C:** boy ends the step it is in, takes back what is not finished, as after an error, prints `boy: stopped` and exits with 130. What `boy u` updated before stays updated. At a question it means no. A second Ctrl+C ends boy at once; the next command that changes the home cleans up `temp/`.
+**Ctrl+C:** boy ends the step it is in, takes back what is not finished, as after an error, prints `boy: stopped by the user` and exits with 130. What `boy u` updated before stays updated. At a question it means no. A second Ctrl+C ends boy at once; the next command that changes the home cleans up `temp/`.
 
 All requests of a run share their connections, so `boy u` does not open a new one for each program.
 
@@ -528,13 +528,12 @@ Because none of this goes through the API, there is no rate limit to worry about
 
 ## 8. Version 1 Commands
 
-The help and the README name each command with a six-letter word, on purpose: `i` insert, `r` remove, `l` listed, `s` search, `u` update. boy's messages use the same words (`inserted`, `nothing inserted`); the text below still says install and list where it describes what happens.
+The help and the README name each command with a six-letter word, on purpose: `i` insert, `r` remove, `l` listed, `s` search, `u` update. A result starts with a six-letter word too (see Wording); the text below still says install and list where it describes what happens.
 
-`boy` alone prints the help. Every line has 19 characters when the version has five; only the folder has its own length:
+`boy` alone prints the help. Every line has 19 characters when the version has five:
 
 ```
 stable: boy @ 0.9.0
-folder: ~/.boy
 
 boy i [name] insert
 boy r [name] remove
@@ -545,9 +544,31 @@ boy u [name] update
 boy i [name]@[vers]
 ```
 
-An unknown command prints one line that points to it and exits with 2. There is no `--help` and no `--version`.
+An unknown command points to it and exits with 2. There is no `--help` and no `--version`.
 
-**Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` and `warning:` are yellow, and the `boy:` of an error is red. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
+**Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` and the `boy:` of a warning are yellow, and the `boy:` of an error is red. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
+
+**Wording:** all output is in small letters, except names.
+
+- A result is a six-letter word and what it is about: `insert`, `remove`, `update`, `switch` (to another version), `accept` (an app taken over), `retain` (now kept), `create` (`init.sh`), `failed` (not updated) and `missed` (not checked, no network).
+- A phrase that is always the same has 19 characters, like a line of the help. The phrases are together in `src/text.rs`, and a test counts them.
+- What has a name, a version or a path in it is a short line of its own above the phrase. An error or a warning starts with `boy:`; what to do comes last:
+
+```
+$ boy r abc
+boy: abc is not inserted
+boy l to see others
+
+$ boy u zed
+looking for updates
+failed zed 1.30.0
+signatures mismatch
+the old app is kept
+check who signed it
+boy: some updates failed
+```
+
+Errors about a definition name the key to check and may be longer: they are for whoever writes it.
 
 **Progress:** while a release file comes down, one line on the terminal shows how far it is. After it a word names each slow step: `checking`, `unpacking`, `copying`. The line is drawn over itself and gone when the step ends, so only the results stay. A download without a known size shows only what has come and the speed. Without a terminal nothing of this is printed.
 
@@ -565,7 +586,7 @@ zed 1.33.0  ━━━━━━━━━━━━────────   62%  
 | `boy u` | Refresh the registry, update every package that is not kept, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
 | `boy u <name>` | Update one package. This also clears its `keep`. |
 
-`boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`. With nothing installed it prints `nothing inserted`.
+`boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`. With nothing installed it prints `nothing is inserted`.
 
 ```
 hyperfine  2.0.0
@@ -573,7 +594,7 @@ jq         1.7.1   keep
 just       1.59.0
 ```
 
-`boy s` prints one line per program, sorted by name, with its description; installed programs have their version after the name, cut to 12 characters (`boy l` shows all of it). When none of the programs found is installed, there is no column for it. In the registry a name has at most 12 characters and `info` at most 50, so a line fits into 80. With no match it prints ``nothing found for `<query>` ``.
+`boy s` prints one line per program, sorted by name, with its description; installed programs have their version after the name, cut to 12 characters (`boy l` shows all of it). When none of the programs found is installed, there is no column for it. In the registry a name has at most 12 characters and `info` at most 50, so a line fits into 80. With no match it prints `no program is found`.
 
 ```
 hyperfine         Command-line benchmarking tool
@@ -584,11 +605,17 @@ just              Command runner for project tasks
 `boy u` does three steps: refresh the registry, upgrade the packages, clear old versions. Upgrading extracts the new version next to the old one and switches the symlinks. At the end boy asks one question for everything it updated:
 
 ```
-updated: jq 1.7.1 -> 1.8.2, just 1.58.0 -> 1.59.0
-remove old versions (jq 1.7.1, just 1.58.0)? [Y/n]
+looking for updates
+update jq 1.7.1 -> 1.8.2
+update just 1.58.0 -> 1.59.0
+
+jq 1.7.1, just 1.58.0
+clear old versions? [Y/n] y
+remove jq 1.7.1
+remove just 1.58.0
 ```
 
-Answering `n` keeps the old versions, and the next `boy u` asks again. An empty answer means yes; no answer at all (closed input, for example in a script) keeps them. With nothing newer, boy prints `everything is up to date`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, the programs that could not be checked are named in one line, `boy u` does not say that everything is up to date, and it exits with an error.
+Answering `n` keeps the old versions, and the next `boy u` asks again. An empty answer means yes; no answer at all (closed input, for example in a script) keeps them. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site.
 
 ## 9. Install and Self-Update
 
@@ -641,7 +668,7 @@ None of these are installed on my Mac, and each one tests a different case.
 | fzf | `v0.75.0` | `fzf-0.75.0-darwin_amd64.tar.gz` | `v` in the tag only, different platform naming, `{version}` in the checksum file name |
 | helix | `25.07.1` | `helix-25.07.1-x86_64-macos.tar.xz` | `tar.xz`, needs `runtime/` next to the binary (whole-release storage plus symlink) |
 | ripgrep-all | `v0.10.10` | `ripgrep_all-v0.10.10-x86_64-apple-darwin.tar.gz` | Several commands in one package |
-| delta | `0.22.0` | none (Apple Silicon only) | "Not available for this system" |
+| delta | `0.22.0` | none (Apple Silicon only) | `delta is not for this Mac` |
 
 The archive layouts are confirmed when each definition is written.
 
