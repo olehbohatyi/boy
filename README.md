@@ -70,6 +70,8 @@ boy i [name]@[vers]
 | `boy u` | update everything that is not kept, then offer to remove old versions |
 | `boy u jq` | update one program, a kept one too, and no longer keep it |
 
+`boy i`, `boy r` and `boy u` take several names too: `boy i jq bat fd`. One that fails does not stop the others.
+
 A kept version stays until you name it. So `boy i jq@1.7.1` is also the way back when a new version is bad.
 
 ## Programs
@@ -205,7 +207,7 @@ A program is downloaded, checked and unpacked in `temp/`, and only then put in p
 | wrong checksum or signature | refuses, and the old version stays |
 | no connection, or a busy server | tries 4 more times, then names the site |
 | one program fails in `boy u` | says which one, and updates the others |
-| a command of that name is there already | leaves it alone and warns |
+| another program has that command already | does not install, and says which one |
 
 ## Good to know
 

@@ -41,7 +41,7 @@ cargo test -- --ignored   # tests that hit the network
   - `src/pack/image.rs`: mounting a `.dmg` with `diskutil` or `hdiutil`, their time limits, and closing it again.
 - `src/sync.rs`: the local registry copy, refreshed from this repository's archive by direct link.
 - `src/undo.rs`: the undo guard: each step records how to take it back, and an early return takes them all back.
-- `src/cmds.rs`, `src/cmds/`: the commands `insert`, `listed`, `remove`, `search`, `update`.
+- `src/cmds.rs`, `src/cmds/`: the commands `insert`, `listed`, `remove`, `search`, `update`; `for_each` in `cmds.rs` does several names of one command.
   - `src/cmds/insert/bundle.rs`: the app side of `insert`: placing, recording and taking over an app.
 - `defs/`: the registry, one TOML file per program.
 - `docs/example.toml`: every key of a definition on a made-up program; a test reads it, so a new key goes there too.

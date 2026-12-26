@@ -40,7 +40,7 @@ fn a_missing_or_an_extra_word_is_said_with_the_right_form() {
     for (args, said) in [
         (&["r"][..], "boy: the name is missing\nboy r [name]\n"),
         (&["l", "x"], "boy: too many words here\nboy l\n"),
-        (&["u", "a", "b"], "boy: too many words here\nboy u [name]\n"),
+        (&["s", "a", "b"], "boy: too many words here\nboy s [name]\n"),
     ] {
         let out = boy(args);
         assert_eq!(out.status.code(), Some(1));

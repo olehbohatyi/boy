@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::apps;
+use crate::cmds::for_each;
 use crate::defs::{self, Def, Kind};
 use crate::from;
 use crate::home::{self, Home, Part};
@@ -24,22 +25,43 @@ use crate::talk::{show, told};
 use crate::text;
 use crate::undo::{Undo, link};
 
-/// Install the latest release of `name`, or with `pin` that exact version, pinned.
-pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
-    let mut stdin = std::io::stdin().lock();
-    let tty = std::io::stdin().is_terminal();
-    let answers: Option<&mut dyn BufRead> = if tty { Some(&mut stdin) } else { None };
-    insert_into(home, name, pin, Path::new(apps::FOLDER), answers)
+/// Install each of `names`: the latest release, or with `name@version` that exact version,
+/// pinned. One that fails does not stop the others.
+pub fn insert_all(home: &Home, names: &[&str]) -> Result<()> {
+    let mut fresh = false;
+    for_each(names, text::SOME_INSERTS, |arg| {
+        let (name, pin) = match arg.split_once('@') {
+            Some((name, version)) => (name, Some(version)),
+            None => (arg, None),
+        };
+        let mut stdin = std::io::stdin().lock();
+        let tty = std::io::stdin().is_terminal();
+        let answers: Option<&mut dyn BufRead> = if tty { Some(&mut stdin) } else { None };
+        insert_into(
+            home,
+            name,
+            pin,
+            Path::new(apps::FOLDER),
+            answers,
+            &mut fresh,
+        )
+    })
 }
 
-/// `insert` with the folder apps go to, and where answers come from: `None` when
-/// there is no terminal to ask on.
+#[cfg(test)]
+pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
+    insert_into(home, name, pin, Path::new(apps::FOLDER), None, &mut false)
+}
+
+/// Install one program. Apps go to `folder`, and answers come from `answers`: `None` when
+/// there is no terminal to ask on. `fresh` says that this run fetched the registry already.
 fn insert_into(
     home: &Home,
     name: &str,
     pin: Option<&str>,
     folder: &Path,
     answers: Option<&mut dyn BufRead>,
+    fresh: &mut bool,
 ) -> Result<()> {
     if let Some(version) = pin {
         defs::check_version(version)?;
@@ -49,8 +71,11 @@ fn insert_into(
     let def = match Def::find(&home.defs(), name)? {
         Some(def) => def,
         None => {
-            eprintln!("{}", text::LOOKING);
-            sync::refresh(home)?;
+            if !*fresh {
+                eprintln!("{}", text::LOOKING);
+                sync::refresh(home)?;
+                *fresh = true;
+            }
             Def::load(&home.defs(), name)?
         }
     };
@@ -136,6 +161,13 @@ pub fn put(
     old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
+    let app = folder.join(&release.path);
+    let mut ours = match release.kind {
+        Kind::Cli => vec![links_of(&release.name)],
+        Kind::App => vec![app],
+    };
+    ours.extend(old.and_then(Entry::app).map(Path::to_path_buf));
+    check_commands(home, release, &ours)?;
     match release.kind {
         Kind::Cli => put_version(home, release, pinned),
         Kind::App => bundle::put_app(home, release, pinned, old, folder),
@@ -178,7 +210,7 @@ fn place(home: &Home, release: &Release, pinned: bool, stage: PathBuf) -> Result
     // Where a folder of this version that is already there waits until all is done.
     let aside = home.temp().join(format!("{name}-{version}.old"));
 
-    let ours = Path::new("..").join("pkgs").join(name);
+    let ours = links_of(name);
     let link_to = release
         .home
         .as_ref()
@@ -212,9 +244,6 @@ fn place(home: &Home, release: &Release, pinned: bool, stage: PathBuf) -> Result
 
     let mut linked = Vec::new();
     for (bin, rel) in &release.bins {
-        if !is_ours_to_link(home, bin, name, &[&ours]) {
-            continue;
-        }
         let target = ours.join(version).join(rel);
         undo.link(&target, &home.bins().join(bin))?;
         linked.push(bin.clone());
@@ -307,30 +336,44 @@ pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
     Ok(())
 }
 
-/// Whether `name` may make `bins/<command>`: nothing is there, or a link of its own,
-/// which points into one of `ours`. Anything else is left as it is, with a warning.
-fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bool {
-    let Ok(target) = std::fs::read_link(home.bins().join(command)) else {
-        // Nothing there, or not a link: `link` refuses to replace a file.
-        return true;
-    };
-    if ours.iter().any(|own| target.starts_with(own)) {
-        return true;
+/// Where the links in `bins/` to a command-line program point.
+fn links_of(name: &str) -> PathBuf {
+    Path::new("..").join("pkgs").join(name)
+}
+
+/// Fail when a command of the release is taken, before anything is downloaded or changed:
+/// a program without one of its commands would be there only by half. A command is free
+/// when nothing is in `bins/` under its name, or a link of this program, which points into
+/// one of `ours`. A test keeps the commands in the registry unique, so this is for a
+/// definition written by hand and for a command that moved to another program.
+fn check_commands(home: &Home, release: &Release, ours: &[PathBuf]) -> Result<()> {
+    let name = &release.name;
+    let lock = Lock::load(&home.lock())?;
+    for (command, _) in &release.bins {
+        let at = home.bins().join(command);
+        if std::fs::symlink_metadata(&at).is_err() {
+            continue;
+        }
+        let target = std::fs::read_link(&at).ok();
+        if let Some(target) = &target
+            && ours.iter().any(|own| target.starts_with(own))
+        {
+            continue;
+        }
+        let owner = lock
+            .pkgs
+            .iter()
+            .find(|(other, e)| *other != name && e.bins.contains(command));
+        let owner = match owner {
+            Some((other, _)) => other.clone(),
+            None => show(&target.unwrap_or(at)),
+        };
+        bail!(
+            "{name} has a command {command}\nit is taken by {owner}\ncheck bins in {name}.toml\n{}",
+            text::UNCHANGED
+        );
     }
-    let owner = Lock::load(&home.lock()).ok().and_then(|lock| {
-        lock.pkgs
-            .into_iter()
-            .find(|(other, e)| other != name && e.bins.iter().any(|b| b == command))
-    });
-    let whose = match owner {
-        Some((other, _)) => format!("is taken by {other}"),
-        None => format!("points to {}", show(&target)),
-    };
-    warn!(
-        "{name} has a command {command}\nit {whose}\n{}",
-        text::IN_PLACE
-    );
-    false
+    Ok(())
 }
 
 /// Download one release file into `temp/` and verify it, so that nothing else ever
@@ -597,19 +640,81 @@ mod tests {
         assert!(defs::check_version("1.0").is_ok());
     }
 
+    /// `definition` with another program's command, before anything is downloaded.
     #[test]
-    fn own_links_and_free_names_may_be_linked() {
+    fn a_taken_command_stops_the_program_before_the_download() {
+        let web = Web::new();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        web.registry(&["one", "two"]);
+        web.release("one", "1.0");
+        web.release("two", "1.0");
+        web.release("two", "2.0");
+        insert(&home, "one", None).unwrap();
+        insert(&home, "two", Some("1.0")).unwrap();
+
+        // `two` gets the command `one`, as after a mistake in a definition.
+        let mine = fake::definition("two").replace("bins = [\"two\"]", "bins = [\"two\", \"one\"]");
+        std::fs::write(home.defs().join("two.toml"), mine).unwrap();
+        let before = fake::contents(dir.path());
+        let taken = "two has a command one\nit is taken by one\n\
+                     check bins in two.toml\nnothing has changed";
+        let err = insert(&home, "two", Some("2.0")).unwrap_err();
+        assert_eq!(err.to_string(), taken);
+        assert_eq!(fake::contents(dir.path()), before);
+
+        // The same for a program that is not there yet.
+        crate::cmds::remove::remove(&home, &["two"]).unwrap();
+        let before = fake::contents(dir.path());
+        let err = insert(&home, "two", None).unwrap_err();
+        assert_eq!(err.to_string(), taken);
+        assert_eq!(fake::contents(dir.path()), before);
+        assert_eq!(web.asked(&fake::file_url("two", "2.0")), 0);
+    }
+
+    #[test]
+    fn a_link_or_a_file_that_is_not_ours_takes_a_command() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path());
         home.ensure().unwrap();
-        let ours = Path::new("../pkgs/jq");
-        let linkable = || is_ours_to_link(&home, "jq", "jq", &[ours]);
-        assert!(linkable());
-        link(Path::new("../pkgs/jq/1.7/jq"), &home.bins().join("jq")).unwrap();
-        assert!(linkable());
+        let def = Def::parse(&fake::definition("jq")).unwrap();
+        let release = Release::of(&def, "1.0").unwrap();
+        let free = || check_commands(&home, &release, &[links_of("jq")]).is_ok();
+        let at = home.bins().join("jq");
+        assert!(free());
+        link(Path::new("../pkgs/jq/1.7/jq"), &at).unwrap();
+        assert!(free());
         // A package whose name only starts the same way is another one.
-        link(Path::new("../pkgs/jqx/1.0/jq"), &home.bins().join("jq")).unwrap();
-        assert!(!linkable());
+        link(Path::new("../pkgs/jqx/1.0/jq"), &at).unwrap();
+        assert!(!free());
+        std::fs::remove_file(&at).unwrap();
+        std::fs::write(&at, "a file").unwrap();
+        assert!(!free());
+    }
+
+    #[test]
+    fn several_names_go_in_and_one_that_fails_does_not_stop_the_others() {
+        let web = Web::new();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        web.registry(&["one", "two"]);
+        web.release("one", "1.0");
+        web.release("two", "1.0");
+        web.release("two", "2.0");
+
+        let names = ["nope", "one", "none", "two@1.0"];
+        let err = insert_all(&home, &names).unwrap_err();
+
+        assert_eq!(err.to_string(), "some inserts failed");
+        let lock = Lock::load(&home.lock()).unwrap();
+        let there: Vec<_> = lock
+            .pkgs
+            .iter()
+            .map(|(name, e)| (name.as_str(), e.version.as_str(), e.keep))
+            .collect();
+        assert_eq!(there, [("one", "1.0", false), ("two", "1.0", true)]);
+        // The registry is fetched once, not for each unknown name.
+        assert_eq!(web.asked(sync::ARCHIVE), 1);
     }
 
     /// A definition without this system's platform stops before any network or change.

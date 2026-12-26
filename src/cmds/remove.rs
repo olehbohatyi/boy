@@ -6,43 +6,60 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::apps;
+use crate::cmds::for_each;
 use crate::data;
 use crate::defs::Def;
 use crate::home::{self, Home};
 use crate::init;
 use crate::lock::{Entry, Lock};
+use crate::stop;
 use crate::talk::show;
 use crate::text;
 use crate::undo::Undo;
 
-pub fn remove(home: &Home, name: &str) -> Result<()> {
-    remove_from(home, name, Path::new(apps::FOLDER))?;
+/// Remove each of `names`, then ask once about the traces of all that are gone. One that
+/// fails does not stop the others.
+pub fn remove(home: &Home, names: &[&str]) -> Result<()> {
+    let mut gone = Vec::new();
+    let done = for_each(names, text::SOME_REMOVES, |name| {
+        remove_from(home, name, Path::new(apps::FOLDER))?;
+        gone.push(name);
+        Ok(())
+    });
+    stop::check()?;
     let user = || {
         let user = std::env::var_os("HOME").context("HOME is not set")?;
         Ok(PathBuf::from(user))
     };
     let tty = std::io::stdin().is_terminal();
-    traces(home, name, user, &mut std::io::stdin().lock(), tty)
+    traces(home, &gone, user, &mut std::io::stdin().lock(), tty)?;
+    done
 }
 
-/// The program is gone; if its definition lists traces under `user`, offer to move them to
-/// the Trash. This can fail without the program coming back. `user` is the user's home,
+/// The programs are gone; if their definitions list traces under `user`, offer to move them
+/// to the Trash. This can fail without a program coming back. `user` is the user's home,
 /// asked for only when there is something to offer.
 fn traces(
     home: &Home,
-    name: &str,
+    names: &[&str],
     user: impl FnOnce() -> Result<PathBuf>,
     input: &mut impl BufRead,
     tty: bool,
 ) -> Result<()> {
-    // Gone from the registry or unreadable: nothing is known about its traces.
-    let Some(def) = Def::find_or_warn(&home.defs(), name, "its traces are left alone") else {
-        return Ok(());
-    };
-    match &def.data {
-        Some(data) => data::offer(&user()?, home.root(), name, data, input, tty),
-        None => Ok(()),
+    let mut dirs = Vec::new();
+    for name in names {
+        // Gone from the registry or unreadable: nothing is known about its traces.
+        let def = Def::find_or_warn(&home.defs(), name, "its traces are left alone");
+        dirs.extend(
+            def.and_then(|def| def.data)
+                .into_iter()
+                .flat_map(|d| d.dirs),
+        );
     }
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    data::offer(&user()?, home.root(), &dirs, input, tty)
 }
 
 /// `remove` with the folder apps are in.
@@ -190,7 +207,7 @@ mod tests {
         inserted(&home, &mut lock, "just", "1.59.0");
         lock.save(&home.lock()).unwrap();
 
-        remove(&home, "jq").unwrap();
+        remove(&home, &["jq"]).unwrap();
 
         assert!(!home.pkgs().join("jq").exists());
         assert!(std::fs::symlink_metadata(home.bins().join("jq")).is_err());
@@ -209,7 +226,7 @@ mod tests {
         std::os::unix::fs::symlink("1.8.2", home.pkgs().join("jq").join("home")).unwrap();
         lock.save(&home.lock()).unwrap();
 
-        remove(&home, "jq").unwrap();
+        remove(&home, &["jq"]).unwrap();
 
         assert!(std::fs::symlink_metadata(home.pkgs().join("jq")).is_err());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
@@ -241,7 +258,7 @@ mod tests {
                 .contains("JAVA_HOME")
         );
 
-        remove(&home, "jdk").unwrap();
+        remove(&home, &["jdk"]).unwrap();
 
         let text = std::fs::read_to_string(home.init()).unwrap();
         assert!(!text.contains("JAVA_HOME"), "{text}");
@@ -259,7 +276,7 @@ mod tests {
         let before = std::fs::read_to_string(home.init()).unwrap();
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
 
-        assert!(remove(&home, "jdk").is_err());
+        assert!(remove(&home, &["jdk"]).is_err());
 
         assert_eq!(std::fs::read_to_string(home.init()).unwrap(), before);
         assert!(home.pkgs().join("jdk").join("home").exists());
@@ -275,7 +292,7 @@ mod tests {
         std::fs::remove_file(home.bins().join("jq")).unwrap();
         std::os::unix::fs::symlink("/usr/bin/true", home.bins().join("jq")).unwrap();
 
-        remove(&home, "jq").unwrap();
+        remove(&home, &["jq"]).unwrap();
 
         assert_eq!(
             std::fs::read_link(home.bins().join("jq")).unwrap(),
@@ -293,7 +310,7 @@ mod tests {
         lock.save(&home.lock()).unwrap();
         std::fs::remove_file(home.bins().join("jq")).unwrap();
 
-        remove(&home, "jq").unwrap();
+        remove(&home, &["jq"]).unwrap();
 
         assert!(!home.pkgs().join("jq").exists());
         assert!(
@@ -317,7 +334,7 @@ mod tests {
         // Make saving the lock fail: its temporary file's place is taken by a folder.
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
 
-        assert!(remove(&home, "jq").is_err());
+        assert!(remove(&home, &["jq"]).is_err());
 
         assert!(home.pkgs().join("jq").join("1.8.2").join("jq").exists());
         assert!(
@@ -435,8 +452,27 @@ mod tests {
     #[test]
     fn unknown_package_is_an_error() {
         let (_dir, home) = setup();
-        let err = remove(&home, "nope").unwrap_err();
+        let err = remove(&home, &["nope"]).unwrap_err();
         assert!(err.to_string().contains("not inserted"));
+    }
+
+    #[test]
+    fn several_go_and_one_that_is_not_there_does_not_stop_them() {
+        use crate::http::fake::Web;
+        let web = Web::new();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        web.registry(&["one", "two"]);
+        for name in ["one", "two"] {
+            web.release(name, "1.0");
+        }
+        crate::cmds::insert::insert_all(&home, &["one", "two"]).unwrap();
+
+        let err = remove(&home, &["one", "nope", "two"]).unwrap_err();
+
+        assert_eq!(err.to_string(), "some removes failed");
+        assert!(Lock::load(&home.lock()).unwrap().pkgs.is_empty());
+        assert_eq!(std::fs::read_dir(home.bins()).unwrap().count(), 0);
     }
 
     /// A registry copy with `zed` listing two traces, and a user home that has them.
@@ -461,7 +497,7 @@ mod tests {
 
         traces(
             &home,
-            "zed",
+            &["zed"],
             || Ok(user.clone()),
             &mut "y\n".as_bytes(),
             true,
@@ -478,7 +514,7 @@ mod tests {
 
         traces(
             &home,
-            "zed",
+            &["zed"],
             || Ok(user.clone()),
             &mut "\n".as_bytes(),
             true,
@@ -486,7 +522,7 @@ mod tests {
         .unwrap();
         traces(
             &home,
-            "zed",
+            &["zed"],
             || Ok(user.clone()),
             &mut "y\n".as_bytes(),
             false,
@@ -497,7 +533,7 @@ mod tests {
         // No definition, or one without `[data]`: nothing to say.
         traces(
             &home,
-            "nope",
+            &["nope"],
             || Ok(user.clone()),
             &mut "y\n".as_bytes(),
             true,
@@ -510,7 +546,7 @@ mod tests {
         .unwrap();
         traces(
             &home,
-            "jq",
+            &["jq"],
             || Ok(user.clone()),
             &mut "y\n".as_bytes(),
             true,
@@ -529,8 +565,8 @@ mod tests {
         .unwrap();
         let no_home = || -> Result<PathBuf> { bail!("HOME is not set") };
 
-        traces(&home, "jq", no_home, &mut "y\n".as_bytes(), true).unwrap();
-        traces(&home, "nope", no_home, &mut "y\n".as_bytes(), true).unwrap();
-        assert!(traces(&home, "zed", no_home, &mut "y\n".as_bytes(), true).is_err());
+        traces(&home, &["jq"], no_home, &mut "y\n".as_bytes(), true).unwrap();
+        traces(&home, &["nope"], no_home, &mut "y\n".as_bytes(), true).unwrap();
+        assert!(traces(&home, &["zed"], no_home, &mut "y\n".as_bytes(), true).is_err());
     }
 }
