@@ -105,7 +105,7 @@ yq         Command-line YAML, JSON and XML processor
 | Terminal | `ripgrep` `fd` `bat` `fzf` `zoxide` `jq` `yq` `just` `hyperfine` `atuin` `yazi` |
 | Shell | `nushell` `powershell` `starship` |
 | Editors | `neovim` `helix` and `zed`, a desktop app |
-| Git | `git`, my own build, `gh` `lazygit` `worktrunk` |
+| Git | [`git`](https://github.com/olehbohatyi/git-macos) `gh` `lazygit` `worktrunk` |
 | Python | `python` `uv` `ruff` `ty` |
 | Scala | `scala` `scala-cli` `sbt` `scalafmt` `coursier` |
 | Coding agents | `codex` `opencode` |
