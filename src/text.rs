@@ -1,0 +1,71 @@
+//! The phrases that are always the same. Each has 19 characters, like a line of the
+//! help. What has a name, a version or a path in it is where it is used, on a short line
+//! of its own.
+
+macro_rules! phrases {
+    ($($name:ident = $text:literal;)*) => {
+        $(pub const $name: &str = $text;)*
+        #[cfg(test)]
+        const ALL: &[&str] = &[$($text),*];
+    };
+}
+
+phrases! {
+    // How it is.
+    LOOKING = "looking for updates";
+    FRESH = "everything is fresh";
+    NONE_INSERTED = "nothing is inserted";
+    NONE_FOUND = "no program is found";
+    NO_PROGRAM = "there is no program";
+    ANOTHER_BOY = "another boy is busy";
+    ALREADY = "it is already there";
+    KEPT = "it is kept as it is";
+    LEFT_OVER = "these are left over";
+    GONE = "it was already gone";
+    IN_PLACE = "it is left in place";
+    // Questions.
+    CLEAR_OLD = "clear old versions?";
+    TO_TRASH = "move them to Trash?";
+    TAKE_OVER = "take over this app?";
+    REPLACE = "take over, replace?";
+    NOBODY = "nobody to ask, kept";
+    // What is wrong.
+    STOPPED = "stopped by the user";
+    UNVERIFIED = "inserted unverified";
+    BY_SIGNATURE = "signature checks it";
+    MISMATCH = "a checksum mismatch";
+    SIGNATURES = "signatures mismatch";
+    OLD_APP = "the old app is kept";
+    DAMAGED = "the file is damaged";
+    LAST_COPY = "using the last copy";
+    OTHER_TOOL = "trying another tool";
+    NO_RELEASE = "there is no release";
+    NOT_BY_BOY = "not inserted by boy";
+    SOME_FAILED = "some updates failed";
+    TOO_MANY = "too many words here";
+    NO_NAME = "the name is missing";
+    // What to do next.
+    CHECK_NET = "check your internet";
+    TRY_LATER = "please try it later";
+    OTHER_VERSION = "try another version";
+    CHECK_SIGNER = "check who signed it";
+    MOVE_IT = "move it, then retry";
+    QUIT_IT = "quit it, then retry";
+    INSERT_AGAIN = "insert it once more";
+    FROM_BOY = "to have it from boy";
+    RESTART = "restart the Mac now";
+    SHELL_NEEDS = "your shell needs it";
+    SEE_LISTED = "boy l to see others";
+    SEE_SEARCH = "boy s to see others";
+    SEE_HELP = "run boy to see help";
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_phrase_has_19_characters() {
+        for text in super::ALL {
+            assert_eq!(text.chars().count(), 19, "{text}");
+        }
+    }
+}

@@ -12,6 +12,7 @@ use crate::home::{self, Home};
 use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::talk::show;
+use crate::text;
 use crate::undo::Undo;
 
 pub fn remove(home: &Home, name: &str) -> Result<()> {
@@ -48,7 +49,7 @@ fn traces(
 pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     let mut lock = Lock::load(&home.lock())?;
     let Some(entry) = lock.pkgs.get(name).cloned() else {
-        bail!("`{name}` is not inserted");
+        bail!("{name} is not inserted\n{}", text::SEE_LISTED);
     };
 
     home.ensure()?;
@@ -85,7 +86,7 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     if moved {
         home::discard(&trash);
     }
-    println!("removed {name} {}", entry.version);
+    println!("remove {name} {}", entry.version);
     Ok(())
 }
 
@@ -111,10 +112,12 @@ fn remove_app(
     undo.keep();
 
     match aside {
-        Some(aside) => home::discard(&aside),
-        None => println!("{} was already deleted", show(path)),
+        Some(aside) => {
+            home::discard(&aside);
+        }
+        None => println!("{}\n{}", show(path), text::GONE),
     }
-    println!("removed {name} {}", entry.version);
+    println!("remove {name} {}", entry.version);
     Ok(())
 }
 
@@ -132,9 +135,9 @@ fn unlink_and_forget(
         let link = home.bins().join(bin);
         match std::fs::read_link(&link) {
             Ok(target) if target.starts_with(ours) => undo.unlink(&link)?,
-            Ok(_) => warn!("{} points elsewhere; left in place", show(&link)),
+            Ok(_) => warn!("{} points elsewhere\n{}", show(&link), text::IN_PLACE),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => warn!("{} is not a symlink; left in place", show(&link)),
+            Err(_) => warn!("{} is not a symlink\n{}", show(&link), text::IN_PLACE),
         }
     }
     lock.pkgs.remove(name);

@@ -10,16 +10,18 @@ A small package manager for macOS. Every program is a short TOML file, `boy` doe
 
 ```
 $ boy i ripgrep
-inserted ripgrep 16.0.0
+insert ripgrep 16.0.0
 
 $ boy l
 jq       1.7.1   keep
 ripgrep  16.0.0
 
 $ boy u jq
-updating the registry
-updated: jq 1.7.1 -> 1.8.2
-remove old versions (jq 1.7.1)? [Y/n]
+looking for updates
+update jq 1.7.1 -> 1.8.2
+
+jq 1.7.1
+clear old versions? [Y/n]
 ```
 
 It installs prebuilt programs, command line tools and desktop apps alike, straight from where their authors publish them. Nothing is compiled, and it needs no `sudo`, no account and no token.
@@ -47,7 +49,6 @@ For now `boy` installs for one user, into your home folder. An install for the w
 ```
 $ boy
 stable: boy @ 0.9.0
-folder: ~/.boy
 
 boy i [name] insert
 boy r [name] remove
@@ -168,7 +169,8 @@ Desktop apps work the same way: `boy i zed` puts `Zed.app` into `/Applications`,
 - **Already installed by hand?** `boy` offers to take the app over, and your settings stay:
 
   ```
-  take over /Applications/Zed.app 1.33.0? [y/N]
+  /Applications/Zed.app 1.33.0
+  take over this app? [y/N]
   ```
 
   An app from Homebrew or the App Store is left alone, and `boy` tells you who owns it.
@@ -181,12 +183,13 @@ A program leaves things in your home: settings, caches, logs. `boy` knows where,
 
 ```
 $ boy r zed
-removed zed 1.33.0
-zed left these behind:
-  ~/.config/zed (12 KB)
-  ~/Library/Application Support/Zed (310 MB)
-  ~/Library/Caches/Zed (4 MB)
-remove these too? they go to the Trash [y/N]
+remove zed 1.33.0
+
+these are left over
+~/.config/zed (12 KB)
+~/Library/Application Support/Zed (310 MB)
+~/Library/Caches/Zed (4 MB)
+move them to Trash? [y/N]
 ```
 
 Enter means no. With `y` they go to the Trash, so a mistake can be undone.
@@ -207,7 +210,7 @@ A program is downloaded, checked and unpacked in `temp/`, and only then put in p
 ## Good to know
 
 - `boy` writes only to `~/.boy`. The exceptions are apps, which go to `/Applications`, and the Trash, after your yes.
-- Some authors publish no checksums. `boy` says so and installs the program unverified: ``warning: `zoxide` has no checksum file; inserting unverified``.
+- Some authors publish no checksums. `boy` says so, `boy: zoxide has no checksum`, and installs the program unverified.
 - `boy` does not install what a program needs. `sbt` needs Java, and its description says so.
 - There is one installed version of a program at a time.
 - `boy s` works offline after the first time. It shows the registry as of the last `boy u`.

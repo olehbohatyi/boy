@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 
 use crate::stop;
 
-/// Print a warning: something was left out or left alone, and boy goes on.
+/// Print a warning: something was left out or left alone, and boy goes on. It looks like
+/// an error, only that `boy:` is yellow.
 macro_rules! warn {
     ($($arg:tt)*) => {
         note!(
             "{} {}",
-            $crate::talk::Color::Yellow.on_stderr("warning:"),
+            $crate::talk::Color::Yellow.on_stderr("boy:"),
             format_args!($($arg)*)
         )
     };
@@ -65,6 +66,30 @@ pub fn color_stderr() -> bool {
 
 fn wanted(terminal: bool) -> bool {
     terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+}
+
+/// An error as the user reads it: what went wrong with its causes on one line, then the
+/// phrases of all of them, a line for each. A message has its phrases after the first line
+/// break, and nothing before it when it adds only phrases. The cause speaks first, so what
+/// to do comes last.
+pub fn told(error: &anyhow::Error) -> String {
+    let messages: Vec<String> = error.chain().map(|e| e.to_string()).collect();
+    let parts = messages
+        .iter()
+        .map(|m| m.split_once('\n').unwrap_or((m, "")));
+    let (heads, phrases): (Vec<&str>, Vec<&str>) = parts.unzip();
+    let heads: Vec<&str> = heads.into_iter().filter(|head| !head.is_empty()).collect();
+    let mut lines = vec![heads.join(": ")];
+    for block in phrases.into_iter().rev() {
+        // Said by the cause already.
+        if !block.lines().all(|line| lines.iter().any(|l| l == line)) {
+            lines.extend(block.lines().map(String::from));
+        }
+    }
+    if lines[0].is_empty() {
+        lines.remove(0);
+    }
+    lines.join("\n")
 }
 
 /// Print without panicking when the reader is gone (`boy s | head`).
@@ -140,6 +165,27 @@ mod tests {
         assert_eq!(shown("bin/jq"), "bin/jq");
         assert_eq!(tilde(Path::new("/x"), None), "/x");
         assert_eq!(tilde(Path::new("/x"), Some(Path::new(""))), "/x");
+    }
+
+    #[test]
+    fn an_error_is_one_line_with_its_phrases_below() {
+        use anyhow::anyhow;
+        assert_eq!(told(&anyhow!("disk full")), "disk full");
+        // The cause speaks first, and nothing is said twice.
+        let error = anyhow!("no answer\nthe file is damaged")
+            .context("\nthe file is damaged")
+            .context("cannot open\nmove it, then retry");
+        assert_eq!(
+            told(&error),
+            "cannot open: no answer\nthe file is damaged\nmove it, then retry"
+        );
+        // Only phrases.
+        let error = anyhow!("\nsignatures mismatch\nthe old app is kept");
+        assert_eq!(told(&error), "signatures mismatch\nthe old app is kept");
+        assert_eq!(
+            told(&error.context("cannot accept zed")),
+            "cannot accept zed\nsignatures mismatch\nthe old app is kept"
+        );
     }
 
     #[test]

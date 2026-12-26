@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use crate::defs::{self, Def};
 use crate::http;
 use crate::rels::Release;
+use crate::text;
 use crate::vers::Vers;
 
 mod github;
@@ -50,29 +51,25 @@ impl<'a> Source<'a> {
     /// Check that `release`, a version asked for by name, was released.
     pub fn check(self, def: &Def, release: &Release) -> Result<()> {
         let Release { name, version, .. } = release;
-        let (found, place) = match self {
+        let found = match self {
             Self::Github => {
                 let tag = def.tag_pattern().tag(version);
-                (
-                    github::tag_exists(&def.main.repo, &tag)?,
-                    format!("no tag `{tag}` in {}", def.main.repo),
-                )
+                github::tag_exists(&def.main.repo, &tag)?
             }
             Self::Site(vers) => {
                 if let Some(form) = &vers.form
                     && form.split(version).is_none()
                 {
                     bail!(
-                        "`{name}` has no release {version}: its versions look like `{}`",
+                        "{name} has no release {version}\nits versions look like {}",
                         form.text()
                     );
                 }
-                let link = &release.link;
-                (http::exists(link)?, format!("not found: {link}"))
+                http::exists(&release.link)?
             }
         };
         if !found {
-            bail!("`{name}` has no release {version} ({place})");
+            bail!("{name} has no release {version}\n{}", text::OTHER_VERSION);
         }
         Ok(())
     }

@@ -19,6 +19,7 @@ use ureq::{Agent, RequestBuilder};
 use crate::line::Bar;
 use crate::stop;
 use crate::talk::show;
+use crate::text;
 
 const USER_AGENT: &str = concat!("boy/", env!("CARGO_PKG_VERSION"));
 
@@ -80,18 +81,11 @@ pub struct Unreachable {
 impl std::fmt::Display for Unreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.timed_out {
-            write!(
-                f,
-                "{} did not answer in time; check the internet connection",
-                self.host
-            )
+            write!(f, "{} did not answer in time", self.host)?;
         } else {
-            write!(
-                f,
-                "cannot reach {}; check the internet connection",
-                self.host
-            )
+            write!(f, "cannot reach {}", self.host)?;
         }
+        write!(f, "\n{}", text::CHECK_NET)
     }
 }
 
@@ -204,7 +198,7 @@ fn attempt<T>(
         };
         tried += 1;
         note!(
-            "{problem}; trying again in {} s ({tried} of {})",
+            "{problem}, again in {} s ({tried} of {})",
             wait.as_secs(),
             waits.len()
         );
@@ -225,7 +219,7 @@ fn give_up(host: &str, kind: Kind) -> anyhow::Error {
             }
             .into()
         }
-        Kind::Busy(code) => anyhow!("{host} answered {code}; try again later"),
+        Kind::Busy(code) => anyhow!("{host} answered {code}\n{}", text::TRY_LATER),
         Kind::Final => unreachable!("final errors are not retried"),
     }
 }
@@ -429,7 +423,7 @@ mod tests {
         assert_eq!(unreachable_host(&err), Some("down-one.invalid"));
         assert_eq!(
             err.to_string(),
-            "cannot reach down-one.invalid; check the internet connection"
+            "cannot reach down-one.invalid\ncheck your internet"
         );
     }
 
@@ -464,7 +458,7 @@ mod tests {
         let err = result.unwrap_err();
         assert_eq!(
             err.to_string(),
-            "busy.invalid answered 503; try again later"
+            "busy.invalid answered 503\nplease try it later"
         );
         assert_eq!(unreachable_host(&err), None);
         assert_eq!(run("https://busy.invalid/y", |_| None).1, 1);

@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use crate::home;
 use crate::pack;
 use crate::talk::show;
+use crate::text;
 use crate::undo::Undo;
 
 /// Where apps go. Passed around, so that tests use a folder of their own.
@@ -17,10 +18,7 @@ pub const FOLDER: &str = "/Applications";
 pub fn check_free(folder: &Path, app: &str) -> Result<()> {
     let path = folder.join(app);
     if std::fs::symlink_metadata(&path).is_ok() {
-        bail!(
-            "{} already exists and boy did not put it there; remove or move it, then run this again",
-            show(&path)
-        );
+        bail!("{}\n{}\n{}", show(&path), text::NOT_BY_BOY, text::MOVE_IT);
     }
     Ok(())
 }
@@ -35,7 +33,7 @@ pub fn check_removable(folder: &Path, path: &Path) -> Result<bool> {
         .is_some_and(|n| n.ends_with(".app") && !n.starts_with('.'));
     if !named || path.parent() != Some(folder) {
         bail!(
-            "`{}` is not an app in {} (check `path` in lock.toml); nothing was removed",
+            "`{}` is not an app in {} (check `path` in lock.toml)\nnothing was removed",
             show(path),
             show(folder)
         );
@@ -43,8 +41,9 @@ pub fn check_removable(folder: &Path, path: &Path) -> Result<bool> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(true),
         Ok(_) => bail!(
-            "{} is not the app boy put there; remove or move it, then run this again",
-            show(path)
+            "{} is not the app boy put there\n{}",
+            show(path),
+            text::MOVE_IT
         ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", show(path))),
@@ -81,7 +80,7 @@ pub fn check_not_running(path: &Path) -> Result<()> {
         .lines()
         .any(|line| line.starts_with(&inside));
     if running {
-        bail!("{} is running; quit it and run this again", show(path));
+        bail!("{} is running\n{}", show(path), text::QUIT_IT);
     }
     Ok(())
 }
@@ -160,12 +159,18 @@ impl Bundle {
     /// as the installed one, with the bundle identifier `id` and the Team ID `team`.
     pub fn check_same(&self, id: &str, team: &str) -> Result<()> {
         if self.id != id {
-            bail!("the installed app is `{id}`, the release has `{}`", self.id);
+            bail!(
+                "the installed app is {id}, the release has {}\n{}",
+                self.id,
+                text::OLD_APP
+            );
         }
         if self.team != team {
             bail!(
-                "the installed app is signed by team `{team}`, the release by `{}`",
-                self.team
+                "\n{}\n{}\n{}",
+                text::SIGNATURES,
+                text::OLD_APP,
+                text::CHECK_SIGNER
             );
         }
         Ok(())
@@ -295,7 +300,9 @@ pub fn place(
     let mut undo = Undo::default();
     undo.add({
         let staged = staged.clone();
-        move || home::discard(&staged)
+        move || {
+            home::discard(&staged);
+        }
     });
     check(&staged)?;
 
@@ -544,7 +551,7 @@ pub mod tests {
         .unwrap_err()
         .to_string();
 
-        assert!(err.contains("remove or move it"), "{err}");
+        assert!(err.contains("move it, then retry"), "{err}");
         assert_eq!(names(&folder), ["Test.app"]);
         assert_eq!(names(&folder.join("Test.app")), ["mine"]);
     }

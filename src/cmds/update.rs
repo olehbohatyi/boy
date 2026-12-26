@@ -1,5 +1,6 @@
 //! `boy u [name]`: refresh the registry, upgrade packages, clear old versions.
 
+use std::collections::BTreeSet;
 use std::io::BufRead;
 use std::path::Path;
 
@@ -16,7 +17,8 @@ use crate::lock::{Entry, Lock};
 use crate::rels::Release;
 use crate::stop;
 use crate::sync;
-use crate::talk::{self, show};
+use crate::talk::{self, show, told};
+use crate::text;
 
 pub fn update(home: &Home, only: Option<&str>) -> Result<()> {
     update_with(home, only, &mut std::io::stdin().lock())
@@ -29,46 +31,48 @@ fn update_with(home: &Home, only: Option<&str>, input: &mut impl BufRead) -> Res
     if let Some(name) = only
         && !lock.pkgs.contains_key(name)
     {
-        bail!("`{name}` is not inserted");
+        bail!("{name} is not inserted\n{}", text::SEE_LISTED);
     }
 
     // 1. Refresh the registry. Offline, the local copy still lets boy check versions.
-    eprintln!("updating the registry");
+    eprintln!("{}", text::LOOKING);
     if let Err(e) = sync::refresh(home) {
         stop::check()?;
-        warn!("{e:#} (using the local copy)");
+        match http::unreachable_host(&e) {
+            // What to check comes at the end, with what could not be updated.
+            Some(host) => warn!("cannot reach {host}\n{}", text::LAST_COPY),
+            None => warn!("{}\n{}", told(&e), text::LAST_COPY),
+        }
     }
 
     // 2. Upgrade.
-    let Upgrades {
-        updated,
-        failed,
-        unchecked,
-    } = upgrade_all(home, &lock, only, Path::new(apps::FOLDER));
-    if let Some(line) = status(&updated, &failed, &unchecked) {
-        println!("{line}");
+    let done = upgrade_all(home, &lock, only, Path::new(apps::FOLDER));
+    if done.is_fresh() {
+        println!("{}", text::FRESH);
     }
     stop::check()?;
 
     // Whatever was updated, `init.sh` must match what is installed. This also makes
     // it after an update by a boy that did not write it yet.
     if let Err(e) = refresh_init(home) {
-        warn!("cannot write {}: {e:#}", show(&home.init()));
+        warn!("cannot write {}: {}", show(&home.init()), told(&e));
     }
 
     // 3. Clear old versions, including ones kept by an earlier `n`.
     let stale = stale_versions(home, &Lock::load(&home.lock())?)?;
     if !stale.is_empty() {
         let list: Vec<String> = stale.iter().map(|(n, v)| format!("{n} {v}")).collect();
-        let question = format!("remove old versions ({})? [Y/n] ", list.join(", "));
-        if talk::ask(&question, true, input) {
+        eprintln!("\n{}", list.join(", "));
+        if talk::ask(&format!("{} [Y/n] ", text::CLEAR_OLD), true, input) {
             for (name, version) in &stale {
-                home.drop_version(name, version);
+                if home.drop_version(name, version) {
+                    println!("remove {name} {version}");
+                }
             }
         }
     }
 
-    if let Some(problem) = problem(&failed, &unchecked) {
+    if let Some(problem) = done.problem() {
         bail!("{problem}");
     }
     Ok(())
@@ -86,7 +90,7 @@ fn refresh_init(home: &Home) -> Result<()> {
         if let Ok(Some(def)) = Def::find(&home.defs(), name)
             && let Err(e) = insert::ensure_home(home, &def, &entry.version)
         {
-            warn!("cannot make the `home` link of {name}: {e:#}");
+            warn!("cannot make the home link of {name}: {}", told(&e));
         }
     }
     let pending = init::prepare(home, &lock)?;
@@ -102,10 +106,34 @@ struct Upgrades {
     failed: Vec<String>,
     /// Not checked at all, because the network did not answer.
     unchecked: Vec<String>,
+    /// The hosts that did not answer.
+    down: BTreeSet<String>,
+}
+
+impl Upgrades {
+    /// Nothing was newer. When some programs could not be checked, boy cannot tell.
+    fn is_fresh(&self) -> bool {
+        self.updated.is_empty() && self.failed.is_empty() && self.unchecked.is_empty()
+    }
+
+    /// The error that ends `boy u` when something could not be done.
+    fn problem(&self) -> Option<String> {
+        let mut lines = Vec::new();
+        if !self.failed.is_empty() {
+            lines.push(text::SOME_FAILED.to_string());
+        }
+        if !self.down.is_empty() {
+            let down: Vec<&str> = self.down.iter().map(String::as_str).collect();
+            lines.push(format!("cannot reach {}", down.join(", ")));
+            lines.push(text::CHECK_NET.to_string());
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
 }
 
 /// `boy u` leaves kept packages (`keep = true`) alone; `boy u <name>` updates and
-/// clears `keep`. An app that updates itself is handled by `upgrade_app`.
+/// clears `keep`. An app that updates itself is handled by `upgrade_app`. Each program is
+/// said as soon as it is done.
 fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> Upgrades {
     let mut done = Upgrades::default();
     for (name, entry) in &lock.pkgs {
@@ -122,49 +150,32 @@ fn upgrade_all(home: &Home, lock: &Lock, only: Option<&str>, folder: &Path) -> U
                 done.unchecked.push(name.clone());
                 break;
             }
-            Ok(Some(change)) => done.updated.push(change),
-            Ok(None) => {}
-            // The retries already said which host is down; say it once, not per program.
-            Err(e) if http::unreachable_host(&e).is_some() => done.unchecked.push(name.clone()),
-            Err(e) => {
-                warn!("cannot update {name}: {e:#}");
-                done.failed.push(name.clone());
+            Ok(changes) => {
+                for change in changes {
+                    println!("update {change}");
+                    done.updated.push(change);
+                }
             }
+            // Which host is down is said once, at the end.
+            Err(e) => match http::unreachable_host(&e) {
+                Some(host) => {
+                    note!("missed {name} {}", entry.version);
+                    done.down.insert(host.to_string());
+                    done.unchecked.push(name.clone());
+                }
+                None => {
+                    note!("failed {name} {}\n{}", entry.version, told(&e));
+                    done.failed.push(name.clone());
+                }
+            },
         }
     }
     done
 }
 
-/// What `boy u` says about the upgrade step: nothing when some programs could not be
-/// checked, because then it cannot tell that everything is up to date.
-fn status(updated: &[String], failed: &[String], unchecked: &[String]) -> Option<String> {
-    if !updated.is_empty() {
-        Some(format!("updated: {}", updated.join(", ")))
-    } else if failed.is_empty() && unchecked.is_empty() {
-        Some("everything is up to date".to_string())
-    } else {
-        None
-    }
-}
-
-/// The error that ends `boy u` when something could not be done.
-fn problem(failed: &[String], unchecked: &[String]) -> Option<String> {
-    let mut parts = Vec::new();
-    if !failed.is_empty() {
-        parts.push(format!("could not update {}", failed.join(", ")));
-    }
-    if !unchecked.is_empty() {
-        parts.push(format!(
-            "could not check {}; check the internet connection and run `boy u` again",
-            unchecked.join(", ")
-        ));
-    }
-    (!parts.is_empty()).then(|| parts.join("; "))
-}
-
 /// Install the latest release next to the current one and switch to it.
-/// Returns what changed, such as `jq 1.7.1 -> 1.8.2`, or `None` when nothing did.
-fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Option<String>> {
+/// Returns what changed, such as `jq 1.7.1 -> 1.8.2`; nothing when nothing did.
+fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Vec<String>> {
     let def = Def::load(&home.defs(), name)?;
     insert::check_same_kind(name, entry, &def)?;
     // The same kind as the definition, checked above.
@@ -174,7 +185,7 @@ fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Opti
     let version = Source::of(&def).latest(&def)?;
     if version == entry.version {
         unpin(home, name, entry)?;
-        return Ok(None);
+        return Ok(Vec::new());
     }
     insert::put(
         home,
@@ -183,7 +194,7 @@ fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Opti
         Some(entry),
         folder,
     )?;
-    Ok(Some(format!("{name} {} -> {version}", entry.version)))
+    Ok(vec![format!("{name} {} -> {version}", entry.version)])
 }
 
 /// `boy u <name>` on a pinned package that is already the latest: just unpin.
@@ -207,26 +218,27 @@ fn upgrade_app(
     entry: &Entry,
     path: &Path,
     folder: &Path,
-) -> Result<Option<String>> {
+) -> Result<Vec<String>> {
     let name = def.main.name.as_str();
     if std::fs::symlink_metadata(path).is_err() {
-        bail!(
-            "{} is gone; run `boy i {name}` to put it back, or `boy r {name}` to forget it",
-            show(path)
-        );
+        bail!("{} is gone\n{}", show(path), text::INSERT_AGAIN);
     }
     let installed = apps::version_of(path, def.plst())?;
     let latest = Source::of(def).latest(def)?;
     let plan = plan_app(&entry.version, &installed, &latest)?;
 
     let mut entry = entry.clone();
-    let mut said = None;
+    let mut said = Vec::new();
     if plan.correct {
         entry.version = installed.clone();
         entry.file = Release::of(def, &installed)?.file;
         let mut lock = Lock::load(&home.lock())?;
         lock.pkgs.insert(name.to_string(), entry.clone());
         lock.save(&home.lock())?;
+        said.push(format!(
+            "{name} {} -> {installed} (by itself)",
+            plan.recorded
+        ));
     }
     if plan.replace {
         insert::put(
@@ -236,16 +248,9 @@ fn upgrade_app(
             Some(&entry),
             folder,
         )?;
-        said = Some(format!("{name} {} -> {latest}", entry.version));
+        said.push(format!("{name} {} -> {latest}", entry.version));
     } else {
         unpin(home, name, &entry)?;
-    }
-    if plan.correct {
-        let line = format!("{name} {} -> {installed} (updated itself)", plan.recorded);
-        return Ok(Some(match said {
-            Some(then) => format!("{line}, {then}"),
-            None => line,
-        }));
     }
     Ok(said)
 }
@@ -266,8 +271,8 @@ struct AppPlan {
 fn plan_app(recorded: &str, installed: &str, latest: &str) -> Result<AppPlan> {
     let Some(order) = crate::defs::compare_versions(latest, installed) else {
         bail!(
-            "cannot compare the installed version `{installed}` with the release `{latest}`; \
-             nothing was changed (check the definition's `tags`)"
+            "cannot compare the installed version {installed} with the release {latest} \
+             (check `tags`)"
         );
     };
     Ok(AppPlan {
@@ -328,36 +333,37 @@ mod tests {
     }
 
     #[test]
-    fn up_to_date_is_said_only_when_everything_was_checked() {
-        let none = names(&[]);
-        let some = names(&["jq"]);
-        assert_eq!(
-            status(&none, &none, &none).as_deref(),
-            Some("everything is up to date")
-        );
-        assert_eq!(
-            status(&names(&["jq 1 -> 2"]), &none, &some).as_deref(),
-            Some("updated: jq 1 -> 2")
-        );
-        // Offline: nothing was checked, so nothing is claimed.
-        assert_eq!(status(&none, &none, &some), None);
-        assert_eq!(status(&none, &some, &none), None);
+    fn fresh_is_said_only_when_everything_was_checked() {
+        assert!(Upgrades::default().is_fresh());
+        for done in [
+            Upgrades {
+                updated: names(&["jq 1 -> 2"]),
+                ..Default::default()
+            },
+            Upgrades {
+                failed: names(&["jq"]),
+                ..Default::default()
+            },
+            // Offline: nothing was checked, so nothing is claimed.
+            Upgrades {
+                unchecked: names(&["jq"]),
+                ..Default::default()
+            },
+        ] {
+            assert!(!done.is_fresh(), "{done:?}");
+        }
     }
 
     #[test]
-    fn the_final_error_names_what_failed_and_what_to_check() {
-        let none = names(&[]);
-        assert_eq!(problem(&none, &none), None);
+    fn the_final_error_says_what_to_check() {
+        let mut done = Upgrades::default();
+        assert_eq!(done.problem(), None);
+        done.failed = names(&["a"]);
+        assert_eq!(done.problem().as_deref(), Some("some updates failed"));
+        done.down.insert("x.org".into());
         assert_eq!(
-            problem(&names(&["a"]), &none).as_deref(),
-            Some("could not update a")
-        );
-        let offline = problem(&none, &names(&["a", "b"])).unwrap();
-        assert!(offline.starts_with("could not check a, b; check the internet connection"));
-        assert!(
-            problem(&names(&["x"]), &names(&["a"]))
-                .unwrap()
-                .contains("; could not check a")
+            done.problem().as_deref(),
+            Some("some updates failed\ncannot reach x.org\ncheck your internet")
         );
     }
 
@@ -507,10 +513,7 @@ mod tests {
         let err = upgrade(&home, "zed", &zed, &folder)
             .unwrap_err()
             .to_string();
-        assert!(
-            err.contains("is gone") && err.contains("boy r zed"),
-            "{err}"
-        );
+        assert!(err.ends_with("is gone\ninsert it once more"), "{err}");
         let done = upgrade_all(&home, &lock, Some("zed"), &folder);
         assert_eq!(done.failed, ["zed"]);
         assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["zed"], zed);
@@ -550,7 +553,7 @@ mod tests {
 
         let err = update_with(&home, None, &mut "n\n".as_bytes()).unwrap_err();
 
-        assert_eq!(err.to_string(), "could not update two");
+        assert_eq!(err.to_string(), "some updates failed");
         for (name, at) in [("one", "2.0"), ("two", "1.0"), ("three", "2.0")] {
             assert_eq!(version(&home, name), at);
             assert_eq!(command(&home, name), format!("{name} {at}"));
@@ -569,7 +572,10 @@ mod tests {
 
         let err = update_with(&home, None, &mut "".as_bytes()).unwrap_err();
 
-        assert!(err.to_string().starts_with("could not check away"), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "cannot reach away.invalid\ncheck your internet"
+        );
         assert_eq!(fake::contents(dir.path()), before);
     }
 

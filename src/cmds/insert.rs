@@ -20,7 +20,8 @@ use crate::rels::{self, Check, Release};
 use crate::stop;
 use crate::sums;
 use crate::sync;
-use crate::talk::show;
+use crate::talk::{show, told};
+use crate::text;
 use crate::undo::{Undo, link};
 
 /// Install the latest release of `name`, or with `pin` that exact version, pinned.
@@ -48,7 +49,7 @@ fn insert_into(
     let def = match Def::find(&home.defs(), name)? {
         Some(def) => def,
         None => {
-            eprintln!("updating the registry");
+            eprintln!("{}", text::LOOKING);
             sync::refresh(home)?;
             Def::load(&home.defs(), name)?
         }
@@ -59,21 +60,28 @@ fn insert_into(
     let mut lock = Lock::load(&home.lock())?;
     // With another version installed, `name@version` switches to it (the rollback path).
     let mut previous: Option<Entry> = None;
+    let (mut again, mut kept) = (false, None);
     if let Some(entry) = lock.pkgs.get_mut(name) {
         match pin {
             Some(version) if version == entry.version => {
                 if entry.keep {
-                    println!("{name} {version} is already inserted and kept");
+                    println!("{name} {version}\n{}", text::KEPT);
                 } else {
                     entry.keep = true;
                     lock.save(&home.lock())?;
-                    println!("keeping {name} {version}");
+                    println!("retain {name} {version}");
                 }
                 return Ok(());
             }
             Some(_) => previous = Some(entry.clone()),
+            // The user deleted the app: it is inserted once more, a kept one as it was.
+            None if entry.app().is_some_and(is_gone) => {
+                again = true;
+                kept = entry.keep.then(|| entry.version.clone());
+                previous = Some(entry.clone());
+            }
             None => {
-                println!("{name} {} is already inserted", entry.version);
+                println!("{name} {}\n{}", entry.version, text::ALREADY);
                 return Ok(());
             }
         }
@@ -91,6 +99,7 @@ fn insert_into(
         None => {}
     }
 
+    let pin = pin.or(kept.as_deref());
     let release = from::release(&def, pin)?;
     put(home, &release, pin.is_some(), previous.as_ref(), folder)?;
     let version = &release.version;
@@ -98,19 +107,24 @@ fn insert_into(
     let pinned = if pin.is_some() { " (keep)" } else { "" };
     let note = def.init.as_ref().and_then(|init| init.note.clone());
     match previous {
-        Some(old) => {
+        Some(old) if !again => {
             // An app was replaced in place; only a program leaves a folder behind.
             if def.main.kind == Kind::Cli {
                 home.drop_version(name, &old.version);
             }
-            println!("switched {name} {} -> {version}{pinned}", old.version);
+            println!("switch {name} {} -> {version}{pinned}", old.version);
         }
-        None => println!("inserted {name} {version}{pinned}"),
+        _ => println!("insert {name} {version}{pinned}"),
     }
     if let Some(note) = note {
         println!("{note}");
     }
     Ok(())
+}
+
+/// Whether there is nothing at `path`.
+fn is_gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Put one version in place, a program or an app. `old` is the record of the
@@ -259,7 +273,8 @@ pub fn ensure_home(home: &Home, def: &Def, version: &str) -> Result<()> {
         Some(&inside),
         &format!("{} {version}", def.main.name),
     ) {
-        warn!("{e:#}; insert `{}` again", def.main.name);
+        let name = &def.main.name;
+        warn!("{}\nboy r {name}\nboy i {name}", told(&e));
         return Ok(());
     }
     link(&home_target(version, &inside), &at)
@@ -287,7 +302,7 @@ fn check_home(stage: &Path, inside: Option<&Path>, file: &str) -> Result<()> {
 /// A definition that turned from a program into an app, or back, cannot be switched to.
 pub fn check_same_kind(name: &str, old: &Entry, def: &Def) -> Result<()> {
     if old.app().is_some() != (def.main.kind == Kind::App) {
-        bail!("`{name}` changed its `kind`; run `boy r {name}`, then `boy i {name}`");
+        bail!("{name} changed its `kind`\nboy r {name}\nboy i {name}");
     }
     Ok(())
 }
@@ -308,10 +323,13 @@ fn is_ours_to_link(home: &Home, command: &str, name: &str, ours: &[&Path]) -> bo
             .find(|(other, e)| other != name && e.bins.iter().any(|b| b == command))
     });
     let whose = match owner {
-        Some((other, _)) => format!("belongs to `{other}`"),
+        Some((other, _)) => format!("is taken by {other}"),
         None => format!("points to {}", show(&target)),
     };
-    warn!("`{command}` already {whose}; left as it is, `{name}` does not provide it");
+    warn!(
+        "{name} has a command {command}\nit {whose}\n{}",
+        text::IN_PLACE
+    );
     false
 }
 
@@ -340,7 +358,8 @@ fn stage_release(part: &Path, stage: &Path, release: &Release) -> Result<()> {
         std::fs::create_dir_all(dest.parent().expect("inside stage"))?;
         std::fs::copy(part, &dest)?;
     } else {
-        pack::extract(part, form, stage)?;
+        pack::extract(part, form, stage)
+            .with_context(|| format!("cannot unpack {}", release.title()))?;
     }
     let root = stage.canonicalize()?;
     for (_, rel) in &release.bins {
@@ -372,10 +391,10 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
         None => {
             match release.kind {
                 Kind::Cli => {
-                    warn!("`{name}` has no checksum file; inserting unverified")
+                    warn!("{name} has no checksum\n{}", text::UNVERIFIED)
                 }
                 // `check_app` checks it.
-                Kind::App => eprintln!("`{name}` has no checksum file; checking its signature"),
+                Kind::App => eprintln!("{name} has no checksum\n{}", text::BY_SIGNATURE),
             }
             Ok(())
         }
@@ -611,11 +630,7 @@ mod tests {
         std::fs::write(home.defs().join("only.toml"), def).unwrap();
 
         let err = insert(&home, "only", None).unwrap_err().to_string();
-        assert!(err.contains("not available for this system"), "{err}");
-        assert!(
-            err.ends_with(&format!("it has releases for {other}")),
-            "{err}"
-        );
+        assert_eq!(err, "only is not for this Mac\nthere is no release");
         for dir in [home.bins(), home.pkgs(), home.temp()] {
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{dir:?}");
         }
@@ -698,7 +713,7 @@ mod tests {
         let hash = "0".repeat(64);
         // A program of its own for each, because a broken host counts as down later.
         let cases = [
-            ("wrongsum", "checksum mismatch", 1),
+            ("wrongsum", "a checksum mismatch", 1),
             ("nosum", "is not in the checksum file", 1),
             ("nofile", "not found: https://nofile.invalid", 1),
             ("busy", "busy.invalid answered 503", 5),

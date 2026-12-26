@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 
 use crate::pack;
 use crate::talk::show;
+use crate::text;
 
 pub struct Home {
     root: PathBuf,
@@ -78,7 +79,7 @@ impl Home {
         };
         let locked = match root.try_lock() {
             Err(TryLockError::WouldBlock) => {
-                note!("waiting for another boy to finish");
+                note!("{}", text::ANOTHER_BOY);
                 root.lock()
             }
             Err(TryLockError::Error(e)) => Err(e),
@@ -130,10 +131,10 @@ impl Home {
     }
 
     /// Delete one version of a program and any links still pointing into it.
-    /// It is no longer in use, so failures only warn.
-    pub fn drop_version(&self, name: &str, version: &str) {
+    /// It is no longer in use, so failures only warn. Returns whether it is gone.
+    pub fn drop_version(&self, name: &str, version: &str) -> bool {
         self.unlink_into(&Path::new("..").join("pkgs").join(name).join(version), &[]);
-        discard(&self.pkgs().join(name).join(version));
+        discard(&self.pkgs().join(name).join(version))
     }
 }
 
@@ -155,10 +156,13 @@ impl Drop for Part {
 }
 
 /// Delete a folder nothing needs any more; a failure only leaves clutter, so it warns.
-pub fn discard(dir: &Path) {
-    if let Err(e) = std::fs::remove_dir_all(dir) {
+/// Returns whether the folder is gone.
+pub fn discard(dir: &Path) -> bool {
+    let gone = std::fs::remove_dir_all(dir);
+    if let Err(e) = &gone {
         warn!("cannot delete {}: {e}", show(dir));
     }
+    gone.is_ok()
 }
 
 /// Find the home from where the boy binary lives:

@@ -3,7 +3,7 @@
 mod image;
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, ErrorKind, Read};
 use std::path::{Component, Path};
 use std::process::{Command, Output, Stdio};
 
@@ -13,6 +13,7 @@ use image::{Image, Tool};
 
 use crate::stop;
 use crate::talk::show;
+use crate::text;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Form {
@@ -41,6 +42,21 @@ impl Form {
     }
 }
 
+/// An error of reading an archive, with a word on the file when that is what is wrong, and
+/// not, say, a full disk.
+fn unreadable(error: std::io::Error) -> anyhow::Error {
+    let damaged = matches!(
+        error.kind(),
+        ErrorKind::InvalidData | ErrorKind::InvalidInput | ErrorKind::UnexpectedEof
+    );
+    let error = anyhow::Error::new(error);
+    if damaged {
+        error.context(format!("\n{}", text::DAMAGED))
+    } else {
+        error
+    }
+}
+
 /// Unpack `archive` into the existing folder `dest`. Entries that would land
 /// outside `dest` (`..`, absolute paths) are refused by both readers.
 pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
@@ -50,10 +66,11 @@ pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
         Form::TarGz => {
             let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(reader));
             tar.set_preserve_permissions(true);
-            tar.unpack(dest).context("cannot unpack .tar.gz")
+            tar.unpack(dest).map_err(unreadable)
         }
         Form::Zip => {
-            let mut zip = zip::ZipArchive::new(reader).context("cannot open .zip")?;
+            let mut zip = zip::ZipArchive::new(reader)
+                .with_context(|| format!("cannot open .zip\n{}", text::DAMAGED))?;
             let root = dest.canonicalize()?;
             for i in 0..zip.len() {
                 let mut entry = zip.by_index(i)?;
@@ -78,7 +95,7 @@ pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
                     continue;
                 }
                 let mut f = File::create(&out)?;
-                std::io::copy(&mut entry, &mut f)?;
+                std::io::copy(&mut entry, &mut f).map_err(unreadable)?;
                 if let Some(mode) = entry.unix_mode() {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode & 0o777))?;
@@ -97,7 +114,7 @@ pub fn extract(archive: &Path, form: Form, dest: &Path) -> Result<()> {
                     .with_context(|| format!("cannot read {}", show(&tar_path)))?;
                 let mut tar = tar::Archive::new(BufReader::new(stop::Reader(file)));
                 tar.set_preserve_permissions(true);
-                tar.unpack(dest).context("cannot unpack .tar.xz")
+                tar.unpack(dest).map_err(unreadable)
             });
             let _ = std::fs::remove_file(&tar_path);
             result
@@ -254,7 +271,7 @@ fn unzip_app(zip: &Path, dest: &Path) -> Result<Held> {
         .args(["-x", "-k"])
         .arg(zip)
         .arg(dest))
-    .context("cannot unpack the .zip; the download may be damaged")?;
+    .with_context(|| format!("cannot unpack the .zip\n{}", text::DAMAGED))?;
     Ok(held)
 }
 
@@ -263,7 +280,8 @@ fn unzip_app(zip: &Path, dest: &Path) -> Result<Held> {
 /// write anywhere.
 fn check_zip_names(zip: &Path) -> Result<()> {
     let file = File::open(zip).with_context(|| format!("cannot read {}", show(zip)))?;
-    let mut zip = zip::ZipArchive::new(BufReader::new(file)).context("cannot open .zip")?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(file))
+        .with_context(|| format!("cannot open .zip\n{}", text::DAMAGED))?;
     let mut names = Vec::new();
     let mut links = std::collections::BTreeSet::new();
     for i in 0..zip.len() {
@@ -349,7 +367,7 @@ fn unxz(mut reader: impl std::io::BufRead, out: &Path) -> Result<()> {
     let mut writer = std::io::BufWriter::new(file);
     lzma_rs::xz_decompress(&mut reader, &mut writer)
         .map_err(|e| anyhow::anyhow!("{e:?}"))
-        .context("cannot unpack .tar.xz; the download may be damaged")?;
+        .with_context(|| format!("\n{}", text::DAMAGED))?;
     std::io::Write::flush(&mut writer)?;
     Ok(())
 }
@@ -471,7 +489,7 @@ pub mod tests {
         std::fs::create_dir(&dest).unwrap();
         let err = extract(&archive, Form::TarXz, &dest).unwrap_err();
         assert!(
-            format!("{err:#}").contains("cannot unpack .tar.xz"),
+            format!("{err:#}").contains("the file is damaged"),
             "{err:#}"
         );
         assert!(!dir.path().join("bad.tar.xz.tar").exists());

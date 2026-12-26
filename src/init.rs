@@ -12,6 +12,7 @@ use crate::defs::{self, Def};
 use crate::home::Home;
 use crate::lock::Lock;
 use crate::talk::show;
+use crate::text;
 use crate::undo::Undo;
 
 /// Finds the boy folder from the file's own location, in zsh and in bash.
@@ -51,10 +52,7 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
             let at = home.pkgs().join(name).join(defs::HOME);
             if std::fs::symlink_metadata(at).is_err() {
                 // The definition got `[init]` after this version was inserted.
-                warn!(
-                    "`{name}` has no `home` link yet; \
-                     its variables are left out until it is inserted again"
-                );
+                warn!("{name} has no home link: no variables\nboy r {name}\nboy i {name}");
             } else {
                 let link = format!("$boy_home/pkgs/{name}/{}", defs::HOME);
                 for (var, value) in &init.envs {
@@ -157,9 +155,9 @@ impl Pending {
     pub fn announce(&self, home: &Home) {
         if self.old.is_none() {
             println!(
-                "created {}; in your shell startup file, replace the PATH line for boy with:\n  \
-                 source \"{}\"",
+                "create {}\n{}\nsource \"{}\"",
                 show(&self.file),
+                text::SHELL_NEEDS,
                 shown(&home.init())
             );
         }
