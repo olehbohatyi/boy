@@ -81,7 +81,7 @@ fn say_error(text: &str) {
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<()> {
-    // A name given twice counts once.
+    // The same word given twice counts once; `jq jq@1.7.1` are two wishes, done in turn.
     let mut seen = BTreeSet::new();
     let args: Vec<&str> = args.iter().copied().filter(|a| seen.insert(*a)).collect();
     let args = args.as_slice();

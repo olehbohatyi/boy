@@ -286,7 +286,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = insert_into(&home, "zed", None, &folder, None, &mut false)
+        let err = insert_into(&home, "zed", None, &folder, None, &mut None)
             .unwrap_err()
             .to_string();
 
@@ -316,7 +316,7 @@ mod tests {
         let app = folder.join("Zed.app");
         let refused = |answer: &[u8]| {
             let mut answer = answer;
-            let err = insert_into(&home, "zed", None, &folder, Some(&mut answer), &mut false)
+            let err = insert_into(&home, "zed", None, &folder, Some(&mut answer), &mut None)
                 .unwrap_err()
                 .to_string();
             assert!(!home.lock().exists());
@@ -436,14 +436,14 @@ mod tests {
             Some("4.1.4"),
             &folder,
             None,
-            &mut false,
+            &mut None,
         )
         .unwrap();
         assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), "4.1.4");
 
         let home = Home::at(dir.path().join("home"));
         // Without a terminal, or without a yes, nothing changes.
-        let err = insert_into(&home, "transmission", None, &folder, None, &mut false).unwrap_err();
+        let err = insert_into(&home, "transmission", None, &folder, None, &mut None).unwrap_err();
         assert!(err.to_string().contains("not inserted by boy"), "{err}");
         let mut no: &[u8] = b"n\n";
         assert!(
@@ -453,7 +453,7 @@ mod tests {
                 None,
                 &folder,
                 Some(&mut no),
-                &mut false
+                &mut None
             )
             .is_err()
         );
@@ -469,7 +469,7 @@ mod tests {
             None,
             &folder,
             Some(&mut yes),
-            &mut false,
+            &mut None,
         )
         .unwrap();
         let entry = lock_of(&home).unwrap();
@@ -480,7 +480,7 @@ mod tests {
 
         // Deleted by hand: inserted once more.
         std::fs::remove_dir_all(&app).unwrap();
-        insert_into(&home, "transmission", None, &folder, None, &mut false).unwrap();
+        insert_into(&home, "transmission", None, &folder, None, &mut None).unwrap();
         assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), entry.version);
         assert_eq!(lock_of(&home).unwrap(), entry);
 
@@ -494,7 +494,7 @@ mod tests {
             None,
             &folder,
             Some(&mut yes),
-            &mut false,
+            &mut None,
         )
         .unwrap();
         assert_eq!(lock_of(&third).unwrap().version, entry.version);
@@ -562,7 +562,7 @@ mod tests {
         // A kept app comes back in its version.
         let file = "https://gone.invalid/1.0/Zed.dmg";
         web.on(file, Reply::Status(404));
-        let insert = || insert_into(&home, "zed", None, &folder, None, &mut false);
+        let insert = || insert_into(&home, "zed", None, &folder, None, &mut None);
 
         insert().unwrap();
         assert_eq!(web.asked(file), 0, "it is there");

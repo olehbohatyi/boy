@@ -586,7 +586,7 @@ zed 1.33.0  ━━━━━━━━━━━━────────   62%  
 | `boy u` | Refresh the registry, update every package that is not kept, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
 | `boy u <name>` | Update one package. This also clears its `keep`. |
 
-**Several names:** `boy i`, `boy r` and `boy u` take any number of names, `boy i jq bat@0.25.0`, and do them one after another; a name given twice counts once. One that fails is said, `failed <name>` and why, and the others go on. The command then ends with an error, `some inserts failed`, `some removes failed` or `some updates failed`. The registry is fetched at most once. `boy r` asks one question about the traces of all the removed programs, at the end. With a single name its error is the error of the command.
+**Several names:** `boy i`, `boy r` and `boy u` take any number of names, `boy i jq bat@0.25.0`, and do them one after another; the same word given twice counts once. One that fails is said, `failed <name>` and why, and the others go on. The command then ends with an error, `some inserts failed`, `some removes failed` or `some updates failed`. The registry is asked for at most once, also when that fails. `boy r` asks one question about the traces of all the removed programs, at the end. With a single name its error is the error of the command.
 
 ```
 $ boy i jq bat abc

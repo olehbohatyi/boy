@@ -28,7 +28,7 @@ use crate::undo::{Undo, link};
 /// Install each of `names`: the latest release, or with `name@version` that exact version,
 /// pinned. One that fails does not stop the others.
 pub fn insert_all(home: &Home, names: &[&str]) -> Result<()> {
-    let mut fresh = false;
+    let mut fetched = None;
     for_each(names, text::SOME_INSERTS, |arg| {
         let (name, pin) = match arg.split_once('@') {
             Some((name, version)) => (name, Some(version)),
@@ -43,25 +43,26 @@ pub fn insert_all(home: &Home, names: &[&str]) -> Result<()> {
             pin,
             Path::new(apps::FOLDER),
             answers,
-            &mut fresh,
+            &mut fetched,
         )
     })
 }
 
 #[cfg(test)]
 pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
-    insert_into(home, name, pin, Path::new(apps::FOLDER), None, &mut false)
+    insert_into(home, name, pin, Path::new(apps::FOLDER), None, &mut None)
 }
 
 /// Install one program. Apps go to `folder`, and answers come from `answers`: `None` when
-/// there is no terminal to ask on. `fresh` says that this run fetched the registry already.
+/// there is no terminal to ask on. `fetched` is how fetching the registry ended, if this
+/// run did it already: it is not tried again for the next name.
 fn insert_into(
     home: &Home,
     name: &str,
     pin: Option<&str>,
     folder: &Path,
     answers: Option<&mut dyn BufRead>,
-    fresh: &mut bool,
+    fetched: &mut Option<Result<(), String>>,
 ) -> Result<()> {
     if let Some(version) = pin {
         defs::check_version(version)?;
@@ -71,10 +72,15 @@ fn insert_into(
     let def = match Def::find(&home.defs(), name)? {
         Some(def) => def,
         None => {
-            if !*fresh {
-                eprintln!("{}", text::LOOKING);
-                sync::refresh(home)?;
-                *fresh = true;
+            match fetched {
+                Some(Ok(())) => {}
+                Some(Err(why)) => bail!("{why}"),
+                None => {
+                    eprintln!("{}", text::LOOKING);
+                    let done = sync::refresh(home);
+                    *fetched = Some(done.as_ref().map(drop).map_err(told));
+                    done?;
+                }
             }
             Def::load(&home.defs(), name)?
         }
@@ -715,6 +721,12 @@ mod tests {
         assert_eq!(there, [("one", "1.0", false), ("two", "1.0", true)]);
         // The registry is fetched once, not for each unknown name.
         assert_eq!(web.asked(sync::ARCHIVE), 1);
+
+        // Also when it cannot be fetched.
+        web.on(sync::ARCHIVE, Reply::Status(404));
+        let err = insert_all(&home, &["nope", "none", "one"]).unwrap_err();
+        assert_eq!(err.to_string(), "some inserts failed");
+        assert_eq!(web.asked(sync::ARCHIVE), 2);
     }
 
     /// A definition without this system's platform stops before any network or change.

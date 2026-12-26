@@ -196,7 +196,10 @@ pub fn offer(
         }
     }
     if failed > 0 {
-        bail!("{failed} of these could not be moved");
+        bail!(
+            "{failed} of these could not be moved\n{}",
+            text::REST_REMOVED
+        );
     }
     Ok(())
 }
