@@ -1,0 +1,12 @@
+[main]
+name = "git"
+info = "Distributed version control system"
+repo = "olehbohatyi/git-macos"
+bins = ["git", "scalar"]
+sums = "SHA256SUMS"
+
+# The Git project publishes only source code for macOS; this is my build of it, for Intel
+# only. Its `git` command hides the one from Apple, which stays in /usr/bin.
+# No [data]: ~/.gitconfig and ~/.config/git are the user's own, for any Git.
+[plat]
+macos-amd64 = { file = "git-{version}-macos-amd64.tar.gz", path = "git-{version}-macos-amd64/bin/git" }

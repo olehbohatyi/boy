@@ -87,7 +87,7 @@ yq         Command-line YAML, JSON and XML processor
 | Terminal | `ripgrep` `fd` `bat` `fzf` `zoxide` `jq` `yq` `just` `hyperfine` |
 | Shell | `nushell` `powershell` `starship` |
 | Editors | `neovim` `helix` and `zed`, a desktop app |
-| Git | `gh` `lazygit` |
+| Git | `git` (Intel only) `gh` `lazygit` |
 | Python | `python` `uv` `ruff` `ty` |
 | Scala | `scala` `scala-cli` `sbt` `scalafmt` `coursier` |
 | Dotfiles | [`moy`](https://github.com/olehbohatyi/moy), my other tool |
