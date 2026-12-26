@@ -9,11 +9,14 @@
 A small package manager for macOS. Every program is a short TOML file, `boy` does the rest.
 
 ```
-$ boy i ripgrep
+$ boy i ripgrep just jq@1.7.1
 insert ripgrep 16.0.0
+insert just 1.60.0
+insert jq 1.7.1 (keep)
 
 $ boy l
 jq       1.7.1   keep
+just     1.60.0
 ripgrep  16.0.0
 
 $ boy u jq
@@ -62,17 +65,30 @@ boy i [name]@[vers]
 | Command | Does |
 |---|---|
 | `boy i jq` | install the latest version |
+| `boy i jq just fd` | install several programs |
 | `boy i jq@1.7.1` | install this version, or switch to it, and keep it |
-| `boy r jq` | remove the program, then ask about its settings and caches |
+| `boy r jq just` | remove programs, then ask once about their settings and caches |
 | `boy l` | show what is installed |
 | `boy s` | show every program there is |
 | `boy s json` | search names, descriptions and commands |
 | `boy u` | update everything that is not kept, then offer to remove old versions |
-| `boy u jq` | update one program, a kept one too, and no longer keep it |
-
-`boy i`, `boy r` and `boy u` take several names too: `boy i jq bat fd`. One that fails does not stop the others.
+| `boy u jq just` | update only these, kept ones too, and no longer keep them |
 
 A kept version stays until you name it. So `boy i jq@1.7.1` is also the way back when a new version is bad.
+
+### Several programs at once
+
+`boy i`, `boy r` and `boy u` take as many names as you like, with or without a version. One that fails does not stop the others:
+
+```
+$ boy r just nope ripgrep
+remove just 1.60.0
+failed nope
+nope is not inserted
+boy l to see others
+remove ripgrep 16.0.0
+boy: some removes failed
+```
 
 ## Programs
 
@@ -86,12 +102,14 @@ yq         Command-line YAML, JSON and XML processor
 
 | For | Programs |
 |---|---|
-| Terminal | `ripgrep` `fd` `bat` `fzf` `zoxide` `jq` `yq` `just` `hyperfine` |
+| Terminal | `ripgrep` `fd` `bat` `fzf` `zoxide` `jq` `yq` `just` `hyperfine` `atuin` `yazi` |
 | Shell | `nushell` `powershell` `starship` |
 | Editors | `neovim` `helix` and `zed`, a desktop app |
-| Git | `git` (Intel only) `gh` `lazygit` |
+| Git | [`git`](https://github.com/olehbohatyi/git-macos) (my own build) `gh` `lazygit` `worktrunk` |
 | Python | `python` `uv` `ruff` `ty` |
 | Scala | `scala` `scala-cli` `sbt` `scalafmt` `coursier` |
+| Coding agents | `codex` `opencode` |
+| Video | `yt-dlp` |
 | Dotfiles | [`moy`](https://github.com/olehbohatyi/moy), my other tool |
 
 ## One file per program
@@ -177,7 +195,8 @@ Desktop apps work the same way: `boy i zed` puts `Zed.app` into `/Applications`,
 
   An app from Homebrew or the App Store is left alone, and `boy` tells you who owns it.
 - **Updated itself?** Fine. `boy u` sees the new version and only corrects its record.
-- **Running?** Before an update `boy` asks you to quit the app, and changes nothing until then.
+- **Running?** Before an update or a removal `boy` asks you to quit the app, and changes nothing until then.
+- **Deleted by hand?** `boy i zed` puts it back.
 
 ## Removing
 
@@ -206,19 +225,22 @@ A program is downloaded, checked and unpacked in `temp/`, and only then put in p
 |---|---|
 | wrong checksum or signature | refuses, and the old version stays |
 | no connection, or a busy server | tries 4 more times, then names the site |
-| one program fails in `boy u` | says which one, and updates the others |
+| one of several programs fails | says which one and why, and goes on with the others |
 | another program has that command already | does not install, and says which one |
+| you press Ctrl+C | stops, and takes back what is not finished |
+| another `boy` is running | waits until it is done |
 
 ## Good to know
 
 - `boy` writes only to `~/.boy`. The exceptions are apps, which go to `/Applications`, and the Trash, after your yes.
 - Some authors publish no checksums. `boy` says so, `boy: zoxide has no checksum`, and installs the program unverified.
+- While a file comes down, a bar shows how far it is. In a script there is no bar and no colour.
 - `boy` does not install what a program needs. `sbt` needs Java, and its description says so.
 - There is one installed version of a program at a time.
 - `boy s` works offline after the first time. It shows the registry as of the last `boy u`.
 - With no one to answer, for example in a script, `boy` takes the safe answer: it takes over nothing, and settings and old versions stay.
 - It uses no GitHub API, only public links. So there is no rate limit to run into.
-- Exit codes: `0` fine, `1` error, `2` unknown command.
+- Exit codes: `0` fine, `1` error, `2` unknown command, `130` stopped with Ctrl+C.
 
 ## Build
 
@@ -242,6 +264,8 @@ On Apple Silicon you can build it the same way, but I do not test it there.
 
 - an install for the whole system, next to the one for a single user
 - ready binaries for Linux and for Macs with Apple Silicon
+- your own set of programs in one file, installed with one command
+- several downloads at the same time
 - more programs in the registry
 
 And small improvements all the time. How it works in detail, and why, is in [docs/prd.md](docs/prd.md).
