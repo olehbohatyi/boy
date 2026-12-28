@@ -49,8 +49,9 @@ pub enum Check {
         link: String,
         vars: [String; 3],
     },
-    /// Shown by GitHub on its release page, at `link`: for a program without `sums`.
-    Shown { link: String },
+    /// Shown by the host of the file on its release page, at `link`: the default for a
+    /// GitHub release, when the definition has no `sums`.
+    Host { link: String },
 }
 
 impl Release {
@@ -82,26 +83,27 @@ impl Release {
 
         let file = fill(&plat.file);
         let path = inside(fill(&plat.path))?;
-        let shown = || {
-            let tag = def.tag_pattern().tag(version);
-            let link = from::files_url(&main.repo, &tag);
-            main.site.is_none().then_some(Check::Shown { link })
-        };
-        let named = main.sums.as_ref().map(|sums| match sums {
-            Sums::Page(page) => Check::Page {
+        let sums = match (&main.sums, &main.site) {
+            (Some(Sums::Page(page)), _) => Some(Check::Page {
                 page: page.clone(),
                 link: whole(page.link(), &file),
                 vars: [version, part, &file].map(String::from),
-            },
-            Sums::List(name) | Sums::Sha256(name) | Sums::Sha1(name) => {
+            }),
+            (Some(sums @ (Sums::List(name) | Sums::Sha256(name) | Sums::Sha1(name))), _) => {
                 let name = fill(name).replace("{file}", &file);
-                Check::File {
+                Some(Check::File {
                     sums: sums.clone(),
                     link: link(&name),
                     name,
-                }
+                })
             }
-        });
+            // The default for a GitHub release.
+            (None, None) => Some(Check::Host {
+                link: from::files_url(&main.repo, &def.tag_pattern().tag(version)),
+            }),
+            // A site of its own, and no checksum named.
+            (None, Some(_)) => None,
+        };
         Ok(Self {
             name: main.name.clone(),
             kind: main.kind,
@@ -111,7 +113,7 @@ impl Release {
             file,
             path,
             home: home(def, version)?,
-            sums: named.or_else(shown),
+            sums,
             plst: def.plst().to_string(),
         })
     }
@@ -203,7 +205,7 @@ mod tests {
                     Some(Check::File { name, link, .. }) => {
                         texts.extend([name.clone(), link.clone()]);
                     }
-                    Some(Check::Page { link, .. } | Check::Shown { link }) => {
+                    Some(Check::Page { link, .. } | Check::Host { link }) => {
                         texts.push(link.clone());
                     }
                     None => {}
