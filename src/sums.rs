@@ -83,24 +83,29 @@ impl Sums {
     /// Check that `path` (downloaded as `file`) matches its hash in `text`, the
     /// content of the checksum file.
     pub fn verify(&self, path: &Path, text: &str, file: &str) -> Result<()> {
+        let expected = self.expected(text, file)?;
+        let actual = match self {
+            Self::Sha1(_) => hash_file::<Sha1>(path)?,
+            _ => hash_file::<Sha256>(path)?,
+        };
+        same(&actual, expected, file)
+    }
+
+    /// The hash of `file` in `text`, the content of the checksum file.
+    pub fn expected<'a>(&self, text: &'a str, file: &str) -> Result<&'a str> {
         let expected = match self {
             Self::List(_) => find(text, file),
             Self::Sha256(_) => find(text, file).or_else(|| lone_hash(text, 64)),
             Self::Sha1(_) => lone_hash(text, 40),
             Self::Page(_) => bail!("`sums` is a table: its page gives the hash"),
         };
-        let expected = match (self, expected) {
-            (_, Some(hash)) => hash,
+        match (self, expected) {
+            (_, Some(hash)) => Ok(hash),
             (Self::Sha1(_), None) => {
                 bail!("the checksum file of `{file}` is not a bare SHA-1 hash (check `sums`)")
             }
             (_, None) => bail!("`{file}` is not in the checksum file"),
-        };
-        let actual = match self {
-            Self::Sha1(_) => hash_file::<Sha1>(path)?,
-            _ => hash_file::<Sha256>(path)?,
-        };
-        same(&actual, expected, file)
+        }
     }
 }
 

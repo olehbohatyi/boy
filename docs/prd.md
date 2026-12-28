@@ -85,6 +85,7 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - boy keeps a local copy in `<home>/defs/`. It refreshes the copy during `boy u`, and during `boy i` when the requested program is not in the local copy.
 - Adding a program to the registry is one commit. It does not need a new boy release.
 - Every program in the registry is tested before it is added. That review also guarantees that no two programs provide the same command.
+- Once a day CI (`links.yml`) checks that the latest release of every program still has the file and the checksum its definition names, on each platform. It downloads no program and changes nothing: a red run lists what to fix in `defs/`.
 
 ### 6.2 Definition format
 
