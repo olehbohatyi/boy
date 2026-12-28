@@ -6,6 +6,14 @@ tags = "{version}"
 bins = ["uv", "uvx"]
 sums = "{file}.sha256"
 
+# With the Pythons and the tools uv installed.
+[data]
+dirs = [
+  "~/.config/uv",
+  "~/.local/share/uv",
+  "~/.cache/uv",
+]
+
 [plat]
 macos-amd64 = { file = "uv-x86_64-apple-darwin.tar.gz", path = "uv-x86_64-apple-darwin/uv" }
 macos-arm64 = { file = "uv-aarch64-apple-darwin.tar.gz", path = "uv-aarch64-apple-darwin/uv" }

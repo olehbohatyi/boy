@@ -5,6 +5,14 @@ repo = "cli/cli"
 bins = ["gh"]
 sums = "gh_{version}_checksums.txt"
 
+[data]
+dirs = [
+  "~/.config/gh",
+  "~/.local/share/gh",
+  "~/.local/state/gh",
+  "~/.cache/gh",
+]
+
 [plat]
 macos-amd64 = { file = "gh_{version}_macOS_amd64.zip", path = "gh_{version}_macOS_amd64/bin/gh" }
 macos-arm64 = { file = "gh_{version}_macOS_arm64.zip", path = "gh_{version}_macOS_arm64/bin/gh" }

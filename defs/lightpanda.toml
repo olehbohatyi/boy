@@ -5,6 +5,9 @@ repo = "lightpanda-io/browser"
 tags = "{version}"
 bins = ["lightpanda"]
 
+[data]
+dirs = ["~/Library/Application Support/lightpanda"]
+
 # The release has no checksum file.
 [plat]
 macos-amd64 = { file = "lightpanda-x86_64-macos", path = "lightpanda" }

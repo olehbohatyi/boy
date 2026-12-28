@@ -5,6 +5,13 @@ repo = "com-lihaoyi/Ammonite"
 tags = "{version}"
 bins = ["amm"]
 
+# The jars of the JDK, ~/.ammonite/rt-*.jar, stay: their names change with the JDK.
+[data]
+dirs = [
+  "~/.ammonite/cache",
+  "~/.ammonite/history",
+]
+
 # The release has one file per Scala version (this is the 3.8 build) and no checksum file.
 [plat]
 macos-amd64 = { file = "3.8-{version}", path = "amm" }

@@ -6,6 +6,14 @@ tags = "bun-v{version}"
 bins = ["bun"]
 sums = "SHASUMS256.txt"
 
+# With the packages of `bun add -g`. ~/.bun/bin stays: a Bun from its own installer lives
+# there.
+[data]
+dirs = [
+  "~/.bun/install",
+  "~/Library/Caches/bun",
+]
+
 [plat]
 macos-amd64 = { file = "bun-darwin-x64.zip", path = "bun-darwin-x64/bun" }
 macos-arm64 = { file = "bun-darwin-aarch64.zip", path = "bun-darwin-aarch64/bun" }

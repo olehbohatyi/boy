@@ -4,6 +4,11 @@ info = "Tool to run, test and package Scala code"
 repo = "VirtusLab/scala-cli"
 bins = ["scala-cli"]
 
+# Only the cache. ~/Library/Application Support/ScalaCli holds settings and passwords that
+# the `scala` command uses too, so boy leaves it.
+[data]
+dirs = ["~/Library/Caches/ScalaCli"]
+
 # The release has no checksum file.
 [plat]
 macos-amd64 = { file = "scala-cli-x86_64-apple-darwin-sdk.zip", path = "scala-cli-x86_64-apple-darwin-sdk/bin/scala-cli" }

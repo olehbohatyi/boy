@@ -4,6 +4,14 @@ info = "Vim-based text editor"
 repo = "neovim/neovim"
 bins = ["nvim"]
 
+[data]
+dirs = [
+  "~/.config/nvim",
+  "~/.local/share/nvim",
+  "~/.local/state/nvim",
+  "~/.cache/nvim",
+]
+
 # The release has no checksum file. nvim finds lib/ and share/ next to its real path.
 [plat]
 macos-amd64 = { file = "nvim-macos-x86_64.tar.gz", path = "nvim-macos-x86_64/bin/nvim" }

@@ -5,6 +5,7 @@ repo = "kubernetes-sigs/kind"
 bins = ["kind"]
 sums = "{file}.sha256sum"
 
+# No [data]: it writes to ~/.kube/config, which every Kubernetes tool uses.
 [plat]
 macos-amd64 = { file = "kind-darwin-amd64", path = "kind" }
 macos-arm64 = { file = "kind-darwin-arm64", path = "kind" }
