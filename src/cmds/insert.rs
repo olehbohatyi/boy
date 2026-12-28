@@ -17,6 +17,7 @@ use crate::init;
 use crate::line::Step;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{self, Form};
+use crate::path;
 use crate::rels::{self, Check, Release};
 use crate::stop;
 use crate::sums;
@@ -145,7 +146,10 @@ fn insert_into(
             }
             println!("switch {name} {} -> {version}{pinned}", old.version);
         }
-        _ => println!("insert {name} {version}{pinned}"),
+        _ => {
+            println!("insert {name} {version}{pinned}");
+            path::say_others(home, name, &release.bins);
+        }
     }
     if let Some(note) = note {
         println!("{note}");

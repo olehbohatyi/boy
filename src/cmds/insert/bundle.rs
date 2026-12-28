@@ -14,6 +14,7 @@ use crate::home::Home;
 use crate::line::Step;
 use crate::lock::{Entry, Lock, Place};
 use crate::pack::{Form, Opened};
+use crate::path as paths;
 use crate::rels::Release;
 use crate::stop;
 use crate::talk::{self, show};
@@ -110,6 +111,7 @@ pub(super) fn take_over(
     } else {
         println!("accept {name} {}{pinned}", mine.version);
     }
+    paths::say_others(home, name, &installed.bins);
     Ok(())
 }
 
