@@ -454,7 +454,7 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
             say_no_sum(release);
             Ok(())
         }
-        Some(Check::Shown { link }) => {
+        Some(Check::Host { link }) => {
             let Some(hash) = from::shown_sum(link, file)? else {
                 say_no_sum(release);
                 return Ok(());
