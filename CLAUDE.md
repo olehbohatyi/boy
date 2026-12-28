@@ -31,7 +31,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
 - `src/init.rs`: writing `<home>/init.sh` from the `[init]` tables of the installed programs (PRD §6.4).
 - `src/from.rs`: where the version comes from: a GitHub tag or `[vers]`.
-  - `src/from/github.rs`: public release links only.
+  - `src/from/github.rs`: public release links only, and the SHA-256 the release page shows, for a program without `sums`.
 - `src/page.rs`: a page and a jq query for one value in it (`json` or `text`, and `pick`), used by `[vers]` and `sums`.
 - `src/vers.rs`: the `[vers]` table (PRD §6.2, Version from a site): a page and `form`, the named parts of a version for the links.
 - `src/pick.rs`: jq queries, run by jaq (`jaq-core`, `jaq-std`, `jaq-json`).

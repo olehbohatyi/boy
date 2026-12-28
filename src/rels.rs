@@ -28,7 +28,7 @@ pub struct Release {
     /// The folder `pkgs/<name>/home` points to inside the version folder, empty for the
     /// folder itself; `None` for a program without `[init]`.
     pub home: Option<PathBuf>,
-    /// `None` when the program publishes no checksum.
+    /// `None` when there is nowhere to look for one: no `sums`, and not on GitHub.
     pub sums: Option<Check>,
     /// For an app: the `Info.plist` field with its version.
     pub plst: String,
@@ -49,6 +49,8 @@ pub enum Check {
         link: String,
         vars: [String; 3],
     },
+    /// Shown by GitHub on its release page, at `link`: for a program without `sums`.
+    Shown { link: String },
 }
 
 impl Release {
@@ -80,7 +82,12 @@ impl Release {
 
         let file = fill(&plat.file);
         let path = inside(fill(&plat.path))?;
-        let sums = main.sums.as_ref().map(|sums| match sums {
+        let shown = || {
+            let tag = def.tag_pattern().tag(version);
+            let link = from::files_url(&main.repo, &tag);
+            main.site.is_none().then_some(Check::Shown { link })
+        };
+        let named = main.sums.as_ref().map(|sums| match sums {
             Sums::Page(page) => Check::Page {
                 page: page.clone(),
                 link: whole(page.link(), &file),
@@ -104,7 +111,7 @@ impl Release {
             file,
             path,
             home: home(def, version)?,
-            sums,
+            sums: named.or_else(shown),
             plst: def.plst().to_string(),
         })
     }
@@ -196,7 +203,9 @@ mod tests {
                     Some(Check::File { name, link, .. }) => {
                         texts.extend([name.clone(), link.clone()]);
                     }
-                    Some(Check::Page { link, .. }) => texts.push(link.clone()),
+                    Some(Check::Page { link, .. } | Check::Shown { link }) => {
+                        texts.push(link.clone());
+                    }
                     None => {}
                 }
                 for text in texts {

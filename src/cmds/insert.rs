@@ -398,6 +398,15 @@ fn fetch(home: &Home, release: &Release) -> Result<Part> {
     Ok(part)
 }
 
+fn say_no_sum(release: &Release) {
+    let name = &release.name;
+    match release.kind {
+        Kind::Cli => warn!("{name} has no checksum\n{}", text::UNVERIFIED),
+        // `check_app` checks it.
+        Kind::App => note!("{name} has no checksum\n{}", text::BY_SIGNATURE),
+    }
+}
+
 /// Put the release into `stage` and check every command is where the definition says.
 fn stage_release(part: &Path, stage: &Path, release: &Release) -> Result<()> {
     let file = &release.file;
@@ -442,14 +451,16 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
     } = release;
     match &release.sums {
         None => {
-            match release.kind {
-                Kind::Cli => {
-                    warn!("{name} has no checksum\n{}", text::UNVERIFIED)
-                }
-                // `check_app` checks it.
-                Kind::App => eprintln!("{name} has no checksum\n{}", text::BY_SIGNATURE),
-            }
+            say_no_sum(release);
             Ok(())
+        }
+        Some(Check::Shown { link }) => {
+            let Some(hash) = from::shown_sum(link, file)? else {
+                say_no_sum(release);
+                return Ok(());
+            };
+            let _step = Step::new(&release.title(), "checking");
+            sums::verify_hash(part, &hash, file)
         }
         Some(Check::Page { page, link, vars }) => {
             let vars: Vec<(&str, &str)> = sums::VARS
@@ -808,6 +819,59 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&command).unwrap(), "tool 1.0");
         assert!(!home.pkgs().join("tool").join("1.1").exists());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    /// Without `sums` the hash comes from the release page on GitHub. One that does not
+    /// fit stops the insert; none there, as for an old release, is only said.
+    #[test]
+    fn a_program_without_sums_is_checked_with_the_hash_github_shows() {
+        let (dir, home) = home_with("tool");
+        let own: String = fake::definition("tool")
+            .lines()
+            .filter(|line| !line.starts_with("sums") && !line.starts_with("site"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(home.defs().join("tool.toml"), own).unwrap();
+        let web = Web::new();
+        web.release("tool", "1.0");
+        let data = fake::tar_gz(&[("tool", "tool 1.0")]);
+        let part = home.temp().join("sum");
+        std::fs::write(&part, &data).unwrap();
+        let link = from::download_url("fake/tool", "1.0", "tool-1.0.tar.gz");
+        web.on(&link, Reply::Data(data));
+        let page = from::files_url("fake/tool", "1.0");
+        let show = |hash: &str| {
+            let path = link.trim_start_matches("https://github.com");
+            let item = format!("<li><a href=\"{path}\">x</a><span>sha256:{hash}</span></li>");
+            web.on(&page, Reply::Data(item.into_bytes()));
+        };
+        let hash = {
+            use sha2::{Digest, Sha256};
+            let bytes = Sha256::digest(std::fs::read(&part).unwrap());
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        std::fs::remove_file(&part).unwrap();
+
+        show(&"0".repeat(64));
+        let before = fake::contents(dir.path());
+        let err = insert(&home, "tool", None).unwrap_err().to_string();
+        assert_eq!(err, "tool-1.0.tar.gz\na checksum mismatch");
+        assert_eq!(fake::contents(dir.path()), before);
+
+        // GitHub is busy: whether there is a hash is not known, so it is not let through.
+        web.on(&page, Reply::Status(503));
+        assert!(insert(&home, "tool", None).is_err());
+        assert_eq!(fake::contents(dir.path()), before);
+
+        show(&hash);
+        insert(&home, "tool", None).unwrap();
+        crate::cmds::remove::remove(&home, &["tool"]).unwrap();
+
+        for none in [Reply::Status(404), Reply::Data(b"<li>".to_vec())] {
+            web.on(&page, none);
+            insert(&home, "tool", None).unwrap();
+            crate::cmds::remove::remove(&home, &["tool"]).unwrap();
+        }
     }
 
     #[test]

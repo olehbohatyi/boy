@@ -136,7 +136,7 @@ There is no code for any particular program, and `boy` guesses nothing. The part
 | Version | a GitHub release, or any page with a `jq` query that picks the version out |
 | Download | a GitHub release, or any link built from the version |
 | Format | `.tar.gz`, `.tar.xz`, `.zip`, `.dmg` or a bare binary |
-| Check | a SHA-256 or SHA-1 checksum, and for apps the developer's signature |
+| Check | a SHA-256 or SHA-1 checksum from the author, else the SHA-256 GitHub shows, and for apps the developer's signature |
 | Shell | variables and a startup command, see [Shell setup](#shell-setup) |
 | Traces | the settings, caches and logs the program leaves, see [Removing](#removing) |
 
@@ -234,7 +234,7 @@ A program is downloaded, checked and unpacked in `temp/`, and only then put in p
 ## Good to know
 
 - `boy` writes only to `~/.boy`. The exceptions are apps, which go to `/Applications`, and the Trash, after your yes.
-- Some authors publish no checksums. `boy` says so, `boy: zoxide has no checksum`, and installs the program unverified.
+- Many authors publish no checksums. Then `boy` takes the one GitHub shows for each file. Old releases, from before the middle of 2025, have none there: `boy` says `fd has no checksum` and installs unverified.
 - While a file comes down, a bar shows how far it is. In a script there is no bar and no colour.
 - `boy` does not install what a program needs. `sbt` needs Java, and its description says so.
 - There is one installed version of a program at a time.

@@ -10,7 +10,7 @@ use crate::text;
 use crate::vers::Vers;
 
 mod github;
-pub use github::download_url;
+pub use github::{download_url, files_url, shown_sum};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Source<'a> {
