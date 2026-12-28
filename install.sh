@@ -12,18 +12,29 @@ set -eu
 repo="olehbohatyi/boy"
 home="${BOY_HOME:-$HOME/.boy}"
 
-say() { printf '%s\n' "$*" >&2; }
+# Each argument is a line. Like boy itself: names on a line of their own, and below it
+# phrases of 19 characters.
+say() { printf '%s\n' "$@" >&2; }
 fail() {
-    say "boy install: $*"
+    printf 'boy: ' >&2
+    say "$@"
     exit 1
 }
 
 need() {
-    command -v "$1" >/dev/null 2>&1 || fail "\`$1\` is needed but not found"
+    command -v "$1" >/dev/null 2>&1 || fail "$1 is missing" "it is needed to run"
+}
+
+# A path with ~ for the user's home.
+show() {
+    case "$1" in
+        "$HOME"/*) printf '%s/%s' '~' "${1#"$HOME"/}" ;;
+        *) printf '%s' "$1" ;;
+    esac
 }
 
 target() {
-    [ "$(uname -s)" = Darwin ] || fail "only macOS is supported for now (this is $(uname -s))"
+    [ "$(uname -s)" = Darwin ] || fail "this is $(uname -s)" "macOS only, for now"
     arch=$(uname -m)
     # A shell running under Rosetta reports x86_64 on Apple Silicon.
     if [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
@@ -31,17 +42,17 @@ target() {
     fi
     case "$arch" in
         x86_64) echo x86_64-apple-darwin ;;
-        arm64 | aarch64) fail "there is no Apple Silicon build for now" ;;
-        *) fail "unsupported cpu: $arch" ;;
+        arm64 | aarch64) fail "this is Apple Silicon" "Intel only, for now" ;;
+        *) fail "this is $arch" "Intel only, for now" ;;
     esac
 }
 
 # The latest tag, from the redirect of releases/latest.
 latest_tag() {
     url=$(curl -fsS -o /dev/null -w '%{redirect_url}' "https://github.com/$repo/releases/latest") ||
-        fail "cannot reach github.com; check the network"
+        fail "no answer from github.com" "check your internet"
     tag=${url##*/tag/}
-    [ -n "$url" ] && [ "$tag" != "$url" ] || fail "no boy release found at github.com/$repo/releases"
+    [ -n "$url" ] && [ "$tag" != "$url" ] || fail "github.com/$repo" "there is no release" "please try it later"
     echo "$tag"
 }
 
@@ -68,7 +79,7 @@ offer_startup() {
     esac
 
     if [ -n "$rc" ] && [ -f "$rc" ] && grep -qxF "$line" "$rc"; then
-        say "$rc already has it; open a new terminal to use boy"
+        say "$(show "$rc")" "it is already there" "open a new terminal"
         return
     fi
 
@@ -76,7 +87,7 @@ offer_startup() {
     # The script itself is usually on stdin (curl | sh), so ask on the terminal.
     # Both checks run in subshells: a failed redirect on a builtin would end this shell.
     if [ -n "$rc" ] && (: </dev/tty) 2>/dev/null; then
-        printf 'add %s to %s? [Y/n] ' "$line" "$rc" >&2
+        printf '%s\nadd it to %s? [Y/n] ' "$line" "$(show "$rc")" >&2
         if answer=$( (read -r reply </dev/tty && printf '%s' "$reply") 2>/dev/null); then
             [ -n "$answer" ] || answer=y
         else
@@ -86,11 +97,10 @@ offer_startup() {
     case "$answer" in
         y | Y | yes | YES | Yes)
             printf '\n# boy\n%s\n' "$line" >>"$rc"
-            say "added to $rc; open a new terminal to use boy"
+            say "update $(show "$rc")" "open a new terminal"
             ;;
         *)
-            say "to use boy, add this line to your shell startup file:"
-            say "  $line"
+            say "your shell needs it" "$line"
             ;;
     esac
 }
@@ -102,7 +112,7 @@ main() {
     need uname
 
     if [ -e "$home/bins/boy" ]; then
-        say "boy is already installed in $home; update it with \`boy u boy\`"
+        say "$(show "$home/bins/boy")" "it is already there" "boy u boy to update"
         exit 0
     fi
 
@@ -116,18 +126,18 @@ main() {
     trap 'rm -rf "$tmp"' EXIT
     trap 'exit 130' INT TERM # stop here; the EXIT trap still cleans up
 
-    say "downloading boy $version ($target)"
-    curl -fsSL -o "$tmp/$file" "$base/$file" || fail "cannot download $base/$file"
-    curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "cannot download $base/SHA256SUMS"
+    say "downloading boy $version"
+    curl -fsSL -o "$tmp/$file" "$base/$file" || fail "cannot download $file" "check your internet"
+    curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "cannot download SHA256SUMS" "check your internet"
     (cd "$tmp" && awk -v f="$file" '$2 == f || $2 == "*" f' SHA256SUMS | grep . | shasum -a 256 -c -s) ||
-        fail "checksum of $file does not match SHA256SUMS; try again later"
-    tar -xzf "$tmp/$file" -C "$tmp" boy || fail "cannot unpack $file"
+        fail "$file" "a checksum mismatch" "please try it later"
+    tar -xzf "$tmp/$file" -C "$tmp" boy || fail "cannot unpack $file" "the file is damaged"
 
     # boy installs itself, so it is recorded in lock.toml like any other package.
     # Its own hint about the startup file is for an older install; this script asks below.
-    BOY_HOME="$home" "$tmp/boy" i boy >/dev/null || fail "\`boy i boy\` failed; see the message above"
-    "$home/bins/boy" >/dev/null || fail "the installed $home/bins/boy does not run"
-    say "installed boy $version in $home"
+    BOY_HOME="$home" "$tmp/boy" i boy >/dev/null || fail "cannot insert boy" "see the lines above"
+    "$home/bins/boy" >/dev/null || fail "$(show "$home/bins/boy")" "it refuses to start"
+    say "insert boy $version"
 
     offer_startup
 }
