@@ -239,7 +239,7 @@ A program is downloaded, checked and unpacked in `temp/`, and only then put in p
 
 - `boy` writes only to `~/.boy`. The exceptions are apps, which go to `/Applications`, and the Trash, after your yes.
 - Many authors publish no checksums. Then `boy` takes the one GitHub shows for each file. Old releases, from before the middle of 2025, have none there: `boy` says `fd has no checksum` and installs unverified.
-- While a file comes down, a bar shows how far it is. In a script there is no bar and no colour.
+- Up to four files come down at once, each with its own bar. A program is inserted as soon as its file is here, so the order may differ from yours. In a script there is no bar and no colour.
 - `boy` does not install what a program needs. `sbt` needs Java, and its description says so.
 - There is one installed version of a program at a time.
 - `boy s` works offline after the first time. It shows the registry as of the last `boy u`.
@@ -270,7 +270,6 @@ On Apple Silicon you can build it the same way, but I do not test it there.
 - an install for the whole system, next to the one for a single user
 - ready binaries for Linux and for Macs with Apple Silicon
 - your own set of programs in one file, installed with one command
-- several downloads at the same time
 - more programs in the registry
 
 And small improvements all the time. How it works in detail, and why, is in [docs/prd.md](docs/prd.md).

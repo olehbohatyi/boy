@@ -4,6 +4,7 @@ mod talk;
 
 mod apps;
 mod cmds;
+mod crew;
 mod data;
 mod defs;
 mod from;

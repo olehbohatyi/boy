@@ -10,6 +10,7 @@ use crate::pack;
 use crate::talk::show;
 use crate::text;
 
+#[derive(Clone)]
 pub struct Home {
     root: PathBuf,
 }
@@ -96,7 +97,7 @@ impl Home {
 
     /// Delete downloads, unpacked files and mounts from `temp/`. A program that was set
     /// aside (`.old`, `.removing`) stays: it may be the only copy.
-    fn sweep(&self) {
+    pub fn sweep(&self) {
         let Ok(left) = std::fs::read_dir(self.temp()) else {
             return;
         };
