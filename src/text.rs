@@ -61,6 +61,7 @@ phrases! {
     RESTART = "restart the Mac now";
     NEW_TERMINAL = "open a new terminal";
     PATH_ORDER = "check order in PATH";
+    CLEAR_THEM = "clear them yourself";
     SHELL_NEEDS = "your shell needs it";
     SEE_LISTED = "boy l to see others";
     SEE_SEARCH = "boy s to see others";

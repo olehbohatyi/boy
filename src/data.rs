@@ -174,10 +174,11 @@ pub fn offer(
         eprintln!("{} ({})", t.shown, show_size(t.size));
     }
     if !tty {
-        eprintln!("{}", text::NOBODY);
+        eprintln!("{}\n{}", text::NOBODY, text::CLEAR_THEM);
         return Ok(());
     }
     if !talk::ask(&format!("{} [y/N] ", text::TO_TRASH), false, input) {
+        eprintln!("{}", text::CLEAR_THEM);
         return Ok(());
     }
     let bin = user.join(".Trash");
