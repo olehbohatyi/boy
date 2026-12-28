@@ -114,7 +114,7 @@ Keys of `[main]`:
 | `repo` | yes, unless `[vers]` | The GitHub repository the version comes from, for example `jqlang/jq`. With `[vers]` it is not used. |
 | `tags` | no | Release tag pattern. Default `v{version}`. Only for a version from GitHub. |
 | `bins` | yes for `cli`, optional for `app` | Commands the program provides. Each gets a symlink in `bins/`. An entry is either a name or a pair, and both can be mixed (see below). |
-| `sums` | no | Name of the checksum file, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. Or a table `{ json, pick }` or `{ text, pick }` for a checksum read out of a page (see Checksums below). |
+| `sums` | no | Name of the checksum file, for example `SHA256SUMS`. May contain `{version}` and `{file}`, the release file name of the current platform. Or a table `{ json, pick }` or `{ text, pick }` for a checksum read out of a page (see Checksums below). Without it boy takes the SHA-256 that GitHub shows for the file, if the file comes from there. |
 | `site` | no | The full download link as a template, for a program whose files are not in its GitHub release (see Links below). Required with `[vers]`. |
 | `plst` | no | For `app`: the `Info.plist` field that holds the version in the same form as boy's (section 6.5). Default `CFBundleShortVersionString`. |
 
@@ -344,6 +344,8 @@ Supported file formats: `.tar.gz`, `.tgz`, `.tar.xz`, `.zip` (for `kind = "app"`
 
 A symbolic link inside a `.zip` is unpacked as a link, as in a `.tar`; a link whose target leaves the package folder is refused. A macOS app in a `.zip` needs its links to keep its signature valid.
 
+**Without `sums`.** GitHub counts the SHA-256 of every release file when it is uploaded and shows it on the release page. For a program without `sums` whose files are on GitHub (no `site`), boy reads it from the public list of files, `https://github.com/<repo>/releases/expanded_assets/<tag>`: no API, no token. It shows that the file is the one that was uploaded, not that its author made it, so a definition names the author's own checksum file when there is one. Releases from before the middle of 2025 have no such hash; then boy says so and installs unverified. The same if GitHub changes the page: a network test tells. When GitHub does not answer, the insert fails, as with any checksum.
+
 Checksums are SHA-256 (for the one exception see below). The `sums` file may use either line style, and lines for other files or other algorithms are ignored:
 
 - `<hash>  <file>`, as written by `sha256sum`;
@@ -514,7 +516,7 @@ boy uses no GitHub API and no tokens. It only follows public links.
 
 - **Latest version:** request `https://github.com/<repo>/releases/latest`. GitHub answers with a redirect to `/releases/tag/<tag>`. boy reads the tag from the redirect and extracts `{version}` using the `tags` pattern.
 - **Download:** `https://github.com/<repo>/releases/download/<tag>/<file>`, or the link from `site` (section 6.2). A site may get a new version later than GitHub: until then the link answers 404, boy says so and changes nothing.
-- **Checksum:** if `sums` is set, boy downloads that file from the same place (section 6.2) and checks the SHA-256 of the downloaded file against it. On a mismatch boy refuses to install. If `sums` is not set, boy installs and prints a warning; for an app it says that it checks the signature instead (section 6.5).
+- **Checksum:** if `sums` is set, boy downloads that file from the same place (section 6.2) and checks the SHA-256 of the downloaded file against it. On a mismatch boy refuses to install. If `sums` is not set, it takes the hash GitHub shows for the file. If there is none either, boy installs and prints a warning; for an app it says that it checks the signature instead (section 6.5).
 
 All requests, redirects included, must be `https`.
 
