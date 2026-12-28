@@ -44,6 +44,7 @@ phrases! {
     SOME_FAILED = "some updates failed";
     SOME_INSERTS = "some inserts failed";
     SOME_REMOVES = "some removes failed";
+    PATH_FIRST = "PATH has that first";
     REST_REMOVED = "the rest is removed";
     UNCHANGED = "nothing has changed";
     TOO_MANY = "too many words here";
@@ -58,6 +59,8 @@ phrases! {
     INSERT_AGAIN = "insert it once more";
     FROM_BOY = "to have it from boy";
     RESTART = "restart the Mac now";
+    NEW_TERMINAL = "open a new terminal";
+    PATH_ORDER = "check order in PATH";
     SHELL_NEEDS = "your shell needs it";
     SEE_LISTED = "boy l to see others";
     SEE_SEARCH = "boy s to see others";

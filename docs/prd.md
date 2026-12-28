@@ -609,6 +609,31 @@ check bins in conda.toml
 nothing has changed
 ```
 
+**The same command in another folder:** macOS or another package manager may have a command of the same name, and a shell remembers where it found a command it ran before. So after an insert, or taking over an app, boy looks through `PATH` and names the first other folder that has it. It changes nothing there. When the command has another name than the program, a line says whose it is.
+
+```
+$ boy i git
+insert git 2.98.0-1
+another git is in /usr/bin
+open a new terminal
+
+$ boy i ripgrep
+insert ripgrep 16.0.0
+ripgrep runs as rg
+another rg is in /opt/local/bin
+open a new terminal
+```
+
+When that folder comes before `bins/`, its command is the one that runs, and boy warns:
+
+```
+boy: another git is in /opt/local/bin
+PATH has that first
+check order in PATH
+```
+
+Nothing is said when `bins/` is not on `PATH` yet, or when the other file is a link to the one boy runs.
+
 `boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`. With nothing installed it prints `nothing is inserted`.
 
 ```

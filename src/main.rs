@@ -14,6 +14,7 @@ mod line;
 mod lock;
 mod pack;
 mod page;
+mod path;
 mod pick;
 mod rels;
 mod stop;

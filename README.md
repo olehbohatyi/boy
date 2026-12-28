@@ -227,6 +227,7 @@ A program is downloaded, checked and unpacked in `temp/`, and only then put in p
 | no connection, or a busy server | tries 4 more times, then names the site |
 | one of several programs fails | says which one and why, and goes on with the others |
 | another program has that command already | does not install, and says which one |
+| macOS has that command too, such as `git` | installs, names the other folder and says to open a new terminal |
 | you press Ctrl+C | stops, and takes back what is not finished |
 | another `boy` is running | waits until it is done |
 

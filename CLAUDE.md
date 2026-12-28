@@ -25,6 +25,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/lock.rs`: `lock.toml`.
 - `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macros `warn!` for every warning and `note!` for any other message that may come while a line is drawn.
 - `src/text.rs`: the phrases that are always the same, each of 19 characters (a test counts them). A message is a short line with the names in it, then its phrases, each on a line of its own (PRD §8, Wording); `talk::told` prints an error that way.
+- `src/path.rs`: the same command in another folder of `PATH`, said after an insert.
 - `src/line.rs`: the line that says what boy is doing: the download bar and the word for a slow step.
 - `src/stop.rs`: Ctrl+C: noted, then checked between steps and while reading or downloading, so the undo guard takes everything back.
 - `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
