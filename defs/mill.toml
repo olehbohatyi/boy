@@ -7,6 +7,12 @@ bins = ["mill"]
 site = "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/{version}/{file}"
 sums = "{file}.sha1"
 
+[data]
+dirs = [
+  "~/.cache/mill",
+  "~/.local/share/mill",
+]
+
 # Mill's bootstrap script: it downloads the Mill build a project asks for (and a JDK) into the user cache.
 [plat]
 macos-amd64 = { file = "mill-dist-{version}-mill.sh", path = "mill" }

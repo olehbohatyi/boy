@@ -6,6 +6,7 @@ tags = "{version}"
 bins = ["scala", "scalac"]
 sums = "{file}.sha256"
 
+# No [data]: it runs Scala CLI inside and shares its folders with the `scala-cli` program.
 [plat]
 macos-amd64 = { file = "scala3-{version}-x86_64-apple-darwin.tar.gz", path = "scala3-{version}-x86_64-apple-darwin/bin/scala" }
 macos-arm64 = { file = "scala3-{version}-aarch64-apple-darwin.tar.gz", path = "scala3-{version}-aarch64-apple-darwin/bin/scala" }

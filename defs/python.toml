@@ -20,6 +20,7 @@ pick = '''
 '''
 form = "{python}+{build}"
 
+# No [data]: the cache of pip and ~/.python_history are shared by every Python.
 [plat]
 macos-amd64 = { file = "cpython-{version}-x86_64-apple-darwin-install_only.tar.gz", path = "python/bin/python3" }
 macos-arm64 = { file = "cpython-{version}-aarch64-apple-darwin-install_only.tar.gz", path = "python/bin/python3" }

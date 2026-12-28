@@ -7,6 +7,12 @@ bins = ["zoxide"]
 [init]
 eval = "zoxide init {shell}"
 
+[data]
+dirs = [
+  "~/.local/share/zoxide",
+  "~/Library/Application Support/zoxide",
+]
+
 # The release has no checksum file.
 [plat]
 macos-amd64 = { file = "zoxide-{version}-x86_64-apple-darwin.tar.gz", path = "zoxide" }

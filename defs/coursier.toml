@@ -4,6 +4,11 @@ info = "Installer of Scala and JVM programs (cs)"
 repo = "coursier/coursier"
 bins = ["cs"]
 
+# The programs of `cs install`. The cache, ~/Library/Caches/Coursier, stays: sbt, Mill,
+# Scala CLI and the editors use it too.
+[data]
+dirs = ["~/Library/Application Support/Coursier"]
+
 # The release has no checksum file.
 [plat]
 macos-amd64 = { file = "cs-x86_64-apple-darwin-sdk.zip", path = "cs-x86_64-apple-darwin-sdk/bin/cs" }

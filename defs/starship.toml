@@ -8,6 +8,12 @@ sums = "{file}.sha256"
 [init]
 eval = "starship init {shell}"
 
+[data]
+dirs = [
+  "~/.config/starship.toml",
+  "~/.cache/starship",
+]
+
 [plat]
 macos-amd64 = { file = "starship-x86_64-apple-darwin.tar.gz", path = "starship" }
 macos-arm64 = { file = "starship-aarch64-apple-darwin.tar.gz", path = "starship" }

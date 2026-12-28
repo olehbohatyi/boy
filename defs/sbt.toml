@@ -5,6 +5,14 @@ repo = "sbt/sbt"
 bins = ["sbt"]
 sums = "{file}.sha256"
 
+[data]
+dirs = [
+  "~/.sbt/boot",
+  "~/.sbt/1.0",
+  "~/.config/sbt",
+  "~/Library/Caches/sbt",
+]
+
 [plat]
 macos-amd64 = { file = "sbt-{version}.tgz", path = "sbt/bin/sbt" }
 macos-arm64 = { file = "sbt-{version}.tgz", path = "sbt/bin/sbt" }

@@ -5,6 +5,12 @@ repo = "helix-editor/helix"
 tags = "{version}"
 bins = ["hx"]
 
+[data]
+dirs = [
+  "~/.config/helix",
+  "~/.cache/helix",
+]
+
 # The release has no checksum file. hx finds runtime/ next to its real path.
 [plat]
 macos-amd64 = { file = "helix-{version}-x86_64-macos.tar.xz", path = "helix-{version}-x86_64-macos/hx" }
