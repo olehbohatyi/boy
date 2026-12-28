@@ -24,7 +24,7 @@ cargo test -- --ignored   # tests that hit the network
   - `src/defs/name.rs`: names, versions, platform keys and tag patterns.
 - `src/rels.rs`: `Release`, a definition with its version filled in: link, file, paths, commands, checksum. The only place that fills placeholders for an install; the code after it sees no templates.
 - `src/lock.rs`: `lock.toml`; `Keep` is whether a program is kept and whether `boy u` tells about newer versions (PRD §8, A kept program).
-- `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macros `warn!` for every warning, `note!` for any other message and `done!` for a result, both also while bars are drawn.
+- `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macros `warn!` for every warning, `fail!` for a program that failed while the others go on, `note!` for any other message and `done!` for a result, all of them also while bars are drawn.
 - `src/text.rs`: the phrases that are always the same, each of 19 characters (a test counts them). A message is a short line with the names in it, then its phrases, each on a line of its own (PRD §8, Wording); `talk::told` prints an error that way.
 - `src/path.rs`: the same command in another folder of `PATH`, said after an insert.
 - `src/crew.rs`: several programs at once: threads look for releases (8) and download (4), the main thread gets their news and does all else, one program at a time. `insert` and `update` both work this way.
@@ -62,7 +62,7 @@ cargo test -- --ignored   # tests that hit the network
 - **Curated registry:** every definition names its release files explicitly with `{version}` templates; no guessing. Without `[vers]` the version is a GitHub tag; `site` is the whole download link (`{version}`, `{part}`, `{file}`, the parts of `form`) when the files are not in the GitHub release, and required with `[vers]`.
 - **Same length in one folder:** inside `src/`, all names in a folder (without `.rs`) have the same length: four letters in `src/`, `src/http/` and `src/defs/`, five in `src/pack/`, six in `src/from/`, `src/cmds/` and `src/cmds/insert/`.
 - Unit tests live next to the code (`#[cfg(test)]`); tests that need the network are `#[ignore]`. A bug fix comes with a test.
-- Error messages are lowercase, start without `error:` (main adds `boy:`), and say what to check. A result starts with a six-letter word (`insert`, `remove`, `update`, `switch`, `accept`, `retain`, `create`, `failed`, `missed`).
+- Error messages are lowercase, start with what went wrong, without `error:` or `boy:` (the first line is red, of a warning yellow), and say what to check. A result starts with a six-letter word (`insert`, `remove`, `update`, `switch`, `accept`, `retain`, `create`, `failed`, `missed`).
 
 ## Workflow
 

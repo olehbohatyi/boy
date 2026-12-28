@@ -7,14 +7,17 @@ use crate::line;
 use crate::stop;
 
 /// Print a warning: something was left out or left alone, and boy goes on. It looks like
-/// an error, only that `boy:` is yellow.
+/// an error, only yellow.
 macro_rules! warn {
     ($($arg:tt)*) => {
-        note!(
-            "{} {}",
-            $crate::talk::Color::Yellow.on_stderr("boy:"),
-            format_args!($($arg)*)
-        )
+        note!("{}", $crate::talk::Color::Yellow.on_stderr(&format!($($arg)*)))
+    };
+}
+
+/// Print why one program failed while the others go on: an error, in red.
+macro_rules! fail {
+    ($($arg:tt)*) => {
+        note!("{}", $crate::talk::Color::Red.on_stderr(&format!($($arg)*)))
     };
 }
 
@@ -42,8 +45,17 @@ pub enum Color {
 }
 
 impl Color {
+    /// A message for stderr with its first line in this colour: what went wrong. The
+    /// lines below it, such as what to do, stay plain.
     pub fn on_stderr(self, text: &str) -> String {
-        self.paint(text, color_stderr())
+        self.head(text, color_stderr())
+    }
+
+    fn head(self, text: &str, color: bool) -> String {
+        match text.split_once('\n') {
+            Some((head, rest)) => format!("{}\n{rest}", self.paint(head, color)),
+            None => self.paint(text, color),
+        }
     }
 
     /// `text` in this colour, or as it is without `color`.
@@ -200,6 +212,20 @@ mod tests {
     fn colour_only_when_wanted() {
         assert_eq!(Color::Green.paint("1.8.2", false), "1.8.2");
         assert_eq!(Color::Green.paint("1.8.2", true), "\x1b[32m1.8.2\x1b[0m");
+    }
+
+    #[test]
+    fn only_the_first_line_of_an_error_is_coloured() {
+        let said = "jq is not inserted\nboy l to see others";
+        assert_eq!(Color::Red.head(said, false), said);
+        assert_eq!(
+            Color::Red.head(said, true),
+            "\x1b[31mjq is not inserted\x1b[0m\nboy l to see others"
+        );
+        assert_eq!(
+            Color::Red.head("disk full", true),
+            "\x1b[31mdisk full\x1b[0m"
+        );
     }
 
     #[test]

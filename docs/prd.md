@@ -105,7 +105,7 @@ A definition is a set of tables, and boy reads the whole file into one object of
 
 There are no keys outside a table. All tables and keys have four letters; only the platform names in `[plat]` are longer.
 
-**Unknown keys:** a key boy does not know, a table or a key inside one, is left out with a warning that names the file and the key: `boy: defs/jq.toml: unknown key `main.sum`, ignored (check the spelling, or update boy with `boy u boy`)`. So a boy older than the registry still installs a program whose definition has a newer key, and a typo is still seen. In the registry itself an unknown key is an error: a test reads every file in `defs/` and fails on any, so a typo never reaches the registry. boy 0.8.7 and older reject unknown keys with `bad definition`.
+**Unknown keys:** a key boy does not know, a table or a key inside one, is left out with a warning that names the file and the key: `defs/jq.toml: unknown key `main.sum`, ignored (check the spelling, or update boy with `boy u boy`)`. So a boy older than the registry still installs a program whose definition has a newer key, and a typo is still seen. In the registry itself an unknown key is an error: a test reads every file in `defs/` and fails on any, so a typo never reaches the registry. boy 0.8.7 and older reject unknown keys with `bad definition`.
 
 Keys of `[main]`:
 
@@ -525,7 +525,7 @@ All requests, redirects included, must be `https`.
 
 **When the network fails:** a failure that may pass (no connection, a timeout, a busy server answering 5xx or 429) is tried again four times, after 1, 2, 4 and 8 seconds, and boy says so on each try. A server that goes silent for 30 seconds in the middle of an answer counts as a timeout; a slow download that still moves has no limit. A missing file (404) or a refusal is not tried again. If the host still does not answer, boy stops with one line that names it and says to check the internet connection, and does not ask that host again in the same run. Nothing is changed on a failed request.
 
-**Ctrl+C:** boy ends the step it is in, takes back what is not finished, as after an error, prints `boy: stopped by the user` and exits with 130. What `boy i` and `boy u` finished before stays. At a question it means no. A second Ctrl+C ends boy at once; the next command that changes the home cleans up `temp/`.
+**Ctrl+C:** boy ends the step it is in, takes back what is not finished, as after an error, prints `stopped by the user` and exits with 130. What `boy i` and `boy u` finished before stays. At a question it means no. A second Ctrl+C ends boy at once; the next command that changes the home cleans up `temp/`.
 
 All requests of a run share their connections, so `boy u` does not open a new one for each program.
 
@@ -551,17 +551,17 @@ boy i [name]@[vers]
 
 An unknown command points to it and exits with 2. There is no `--help` and no `--version`.
 
-**Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` (with `tell`) and the `boy:` of a warning are yellow, and the `boy:` of an error is red. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
+**Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` (with `tell`) and the first line of a warning are yellow, and the first line of an error is red, also of a `failed <name>` between others. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
 
 **Wording:** all output is in small letters, except names.
 
 - A result is a six-letter word and what it is about: `insert`, `remove`, `update`, `switch` (to another version), `accept` (an app taken over), `retain` (now kept, or kept while a newer version is out), `create` (`init.sh`), `failed` (not updated) and `missed` (not checked, no network).
 - A phrase that is always the same has 19 characters, like a line of the help. The phrases are together in `src/text.rs`, and a test counts them.
-- What has a name, a version or a path in it is a short line of its own above the phrase. An error or a warning starts with `boy:`; what to do comes last:
+- What has a name, a version or a path in it is a short line of its own above the phrase. An error or a warning starts with what went wrong, with no `error:` or `boy:` before it; what to do comes last:
 
 ```
 $ boy r abc
-boy: abc is not inserted
+abc is not inserted
 boy l to see others
 
 $ boy u zed
@@ -570,7 +570,7 @@ failed zed 1.30.0
 signatures mismatch
 the old app is kept
 check who signed it
-boy: some updates failed
+some updates failed
 ```
 
 Errors about a definition name the key to check and may be longer: they are for whoever writes it.
@@ -610,7 +610,7 @@ abc is not in the registry
 boy s to see others
 insert jq 1.8.2
 insert bat 0.25.0
-boy: some inserts failed
+some inserts failed
 ```
 
 **Several at once:** `boy i` and `boy u` look for up to 8 releases at once and download up to 4 files at once, checksums included. Everything else (questions, unpacking, links, `lock.toml`) is done for one program at a time, as soon as its file is here, so the results come in the order of the downloads. Two versions of one program, `boy i jq jq@1.7.1`, are done in turn. While a question is open no bar is drawn and other messages wait. What a host makes boy wait for is said once, not for each program. After Ctrl+C boy waits at most a second for the downloads to end.
@@ -619,7 +619,7 @@ boy: some inserts failed
 
 ```
 $ boy i conda
-boy: conda has a command python3
+conda has a command python3
 it is taken by python
 check bins in conda.toml
 nothing has changed
@@ -643,7 +643,7 @@ open a new terminal
 When that folder comes before `bins/`, its command is the one that runs, and boy warns:
 
 ```
-boy: another git is in /opt/local/bin
+another git is in /opt/local/bin
 PATH has that first
 check order in PATH
 ```

@@ -31,16 +31,16 @@ fn unknown_command_fails_and_points_to_the_help() {
     // Not a terminal, so no colour.
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "boy: unknown command x\nrun boy to see help\n"
+        "unknown command x\nrun boy to see help\n"
     );
 }
 
 #[test]
 fn a_missing_or_an_extra_word_is_said_with_the_right_form() {
     for (args, said) in [
-        (&["r"][..], "boy: the name is missing\nboy r [name]\n"),
-        (&["l", "x"], "boy: too many words here\nboy l\n"),
-        (&["s", "a", "b"], "boy: too many words here\nboy s [name]\n"),
+        (&["r"][..], "the name is missing\nboy r [name]\n"),
+        (&["l", "x"], "too many words here\nboy l\n"),
+        (&["s", "a", "b"], "too many words here\nboy s [name]\n"),
     ] {
         let out = boy(args);
         assert_eq!(out.status.code(), Some(1));
@@ -85,16 +85,13 @@ fn one_boy_at_a_time_and_ctrl_c_ends_the_wait() {
         .args(["-INT", &child.id().to_string()])
         .status();
     assert!(kill.unwrap().success());
-    assert_eq!(rest(said), "boy: stopped by the user\n");
+    assert_eq!(rest(said), "stopped by the user\n");
     assert_eq!(child.wait().unwrap().code(), Some(130));
     assert!(left.exists(), "the home was not its own to sweep");
 
     let (mut child, said) = start();
     drop(first);
-    assert_eq!(
-        rest(said),
-        "boy: zed is not inserted\nboy l to see others\n"
-    );
+    assert_eq!(rest(said), "zed is not inserted\nboy l to see others\n");
     assert_eq!(child.wait().unwrap().code(), Some(1));
     assert!(!left.exists(), "left by a boy that was killed");
 }

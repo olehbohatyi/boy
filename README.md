@@ -91,7 +91,7 @@ failed nope
 nope is not inserted
 boy l to see others
 remove ripgrep 16.0.0
-boy: some removes failed
+some removes failed
 ```
 
 ## Programs

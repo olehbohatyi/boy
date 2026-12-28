@@ -15,9 +15,15 @@ home="${BOY_HOME:-$HOME/.boy}"
 # Each argument is a line. Like boy itself: names on a line of their own, and below it
 # phrases of 19 characters.
 say() { printf '%s\n' "$@" >&2; }
+# An error: its first line is red on a terminal.
 fail() {
-    printf 'boy: ' >&2
-    say "$@"
+    if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+        printf '\033[31m%s\033[0m\n' "$1" >&2
+    else
+        say "$1"
+    fi
+    shift
+    [ $# -eq 0 ] || say "$@"
     exit 1
 }
 
