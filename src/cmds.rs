@@ -34,7 +34,7 @@ impl Fails {
         }
         // Ctrl+C is for the whole command.
         stop::check()?;
-        note!("failed {name}\n{}", told(&error));
+        fail!("failed {name}\n{}", told(&error));
         self.any = true;
         Ok(())
     }

@@ -79,7 +79,7 @@ fn main() -> ExitCode {
 }
 
 fn say_error(text: &str) {
-    eprintln!("{} {text}", talk::Color::Red.on_stderr("boy:"));
+    eprintln!("{}", talk::Color::Red.on_stderr(text));
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<()> {

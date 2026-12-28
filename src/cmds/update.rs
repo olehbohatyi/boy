@@ -144,7 +144,7 @@ impl Upgrades {
                 self.unchecked.push(name.to_string());
             }
             None => {
-                note!("failed {name} {version}\n{}", told(error));
+                fail!("failed {name} {version}\n{}", told(error));
                 self.failed.push(name.to_string());
             }
         }
