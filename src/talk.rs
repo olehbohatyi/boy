@@ -3,6 +3,7 @@
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use crate::line;
 use crate::stop;
 
 /// Print a warning: something was left out or left alone, and boy goes on. It looks like
@@ -17,12 +18,18 @@ macro_rules! warn {
     };
 }
 
-/// Print a message on stderr, in place of the line that says what boy is doing.
+/// Print a message on stderr, above the lines that say what boy is doing.
 macro_rules! note {
-    ($($arg:tt)*) => {{
-        $crate::line::clear();
-        eprintln!($($arg)*)
-    }};
+    ($($arg:tt)*) => {
+        $crate::line::say($crate::line::Out::Stderr, format!($($arg)*))
+    };
+}
+
+/// Print a result on stdout, above the lines that say what boy is doing.
+macro_rules! done {
+    ($($arg:tt)*) => {
+        $crate::line::say($crate::line::Out::Stdout, format!($($arg)*))
+    };
 }
 
 /// A colour for a word on a terminal. In a file or a pipe, and with `NO_COLOR` set, the
@@ -137,6 +144,7 @@ fn read_line(input: &mut impl BufRead) -> Option<String> {
 /// Ask a yes/no question. An empty answer means `default`; no answer at all (closed
 /// input) always means no, so a script never says yes by accident.
 pub fn ask(question: &str, default: bool, input: &mut impl BufRead) -> bool {
+    let _quiet = line::quiet();
     eprint!("{question}");
     match read_line(input) {
         None => {

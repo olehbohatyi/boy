@@ -154,7 +154,7 @@ impl Pending {
     /// Said once `init.sh` exists for the first time: boy never edits the shell's own files.
     pub fn announce(&self, home: &Home) {
         if self.old.is_none() {
-            println!(
+            done!(
                 "create {}\n{}\nsource \"{}\"",
                 show(&self.file),
                 text::SHELL_NEEDS,

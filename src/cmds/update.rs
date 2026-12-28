@@ -3,16 +3,18 @@
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
 
 use crate::apps;
 use crate::cmds::{for_each, insert};
+use crate::crew::{Crew, News};
 use crate::defs::{self, Def};
-use crate::from::Source;
-use crate::home::Home;
+use crate::home::{Home, Part};
 use crate::http;
 use crate::init;
+use crate::line;
 use crate::lock::{Entry, Keep, Lock};
 use crate::rels::Release;
 use crate::stop;
@@ -59,11 +61,11 @@ fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead, tty: bool)
     // 2. Upgrade.
     let answers: Option<&mut dyn BufRead> = if tty { Some(input) } else { None };
     let mut done = upgrade_all(home, &lock, names, Path::new(apps::FOLDER), answers);
+    stop::check()?;
     done.failed.extend(missing);
     if done.is_fresh() {
         println!("{}", text::FRESH);
     }
-    stop::check()?;
 
     // Whatever was updated, `init.sh` must match what is installed. This also makes
     // it after an update by a boy that did not write it yet.
@@ -128,8 +130,24 @@ struct Upgrades {
 impl Upgrades {
     /// Say what changed, such as `jq 1.7.1 -> 1.8.2`, as soon as it did.
     fn update(&mut self, change: String) {
-        println!("update {change}");
+        done!("update {change}");
         self.updated.push(change);
+    }
+
+    /// `name`, of the recorded `version`, could not be updated. Which host is down is said
+    /// once, at the end.
+    fn fail(&mut self, name: &str, version: &str, error: &anyhow::Error) {
+        match http::unreachable_host(error) {
+            Some(host) => {
+                note!("missed {name} {version}");
+                self.down.insert(host.to_string());
+                self.unchecked.push(name.to_string());
+            }
+            None => {
+                note!("failed {name} {version}\n{}", told(error));
+                self.failed.push(name.to_string());
+            }
+        }
     }
 
     /// Nothing was newer. When some programs could not be checked, boy cannot tell.
@@ -156,7 +174,8 @@ impl Upgrades {
 
 /// `boy u` leaves kept programs alone: it only tells about a newer version of those that
 /// have `tell`, and does not look at the others. `boy u <name>` asks before it updates a
-/// kept one. Each program is said as soon as it is done.
+/// kept one. Versions are looked for and files come down several at once (`Crew`); each
+/// program is changed and said as soon as it is its turn. After Ctrl+C the rest is left.
 fn upgrade_all(
     home: &Home,
     lock: &Lock,
@@ -165,36 +184,47 @@ fn upgrade_all(
     mut answers: Option<&mut dyn BufRead>,
 ) -> Upgrades {
     let mut done = Upgrades::default();
+    let mut crew = Crew::new(home);
+    let mut jobs = Vec::new();
     for (name, entry) in &lock.pkgs {
         let named = names.contains(&name.as_str());
         let wanted = named || (names.is_empty() && entry.keep != Keep::Quiet);
         if !wanted {
             continue;
         }
-        let ask = match &mut answers {
-            _ if !named => Ask::No,
-            Some(input) => Ask::User(&mut **input),
-            None => Ask::Nobody,
+        match Job::new(home, name, entry, named) {
+            Ok(job) => {
+                crew.find(jobs.len(), job.def.clone(), None);
+                jobs.push(job);
+            }
+            Err(e) => done.fail(name, &entry.version, &e),
+        }
+    }
+    while let Ok(Some((id, news))) = crew.next() {
+        let job = &mut jobs[id];
+        let step = match news {
+            News::Found(found) => found.and_then(|release| {
+                let ask = match &mut answers {
+                    _ if !job.named => Ask::No,
+                    Some(input) => Ask::User(&mut **input),
+                    None => Ask::Nobody,
+                };
+                if job.is_wanted(home, &release.version, ask, &mut done)? {
+                    insert::check(home, &release, Some(&job.entry), folder)?;
+                    crew.load(id, release);
+                }
+                Ok(())
+            }),
+            News::Loaded(release, part) => {
+                part.and_then(|part| job.put(home, &release, part, folder, &mut done))
+            }
         };
-        match upgrade(home, name, entry, folder, ask, &mut done) {
-            Ok(()) => {}
+        if let Err(e) = step {
             // Not a failure of this program; what was updated before it stays.
-            Err(_) if stop::asked() => {
-                done.unchecked.push(name.clone());
+            if stop::asked() {
                 break;
             }
-            // Which host is down is said once, at the end.
-            Err(e) => match http::unreachable_host(&e) {
-                Some(host) => {
-                    note!("missed {name} {}", entry.version);
-                    done.down.insert(host.to_string());
-                    done.unchecked.push(name.clone());
-                }
-                None => {
-                    note!("failed {name} {}\n{}", entry.version, told(&e));
-                    done.failed.push(name.clone());
-                }
-            },
+            done.fail(&job.name, &lock.pkgs[&job.name].version, &e);
         }
     }
     done
@@ -210,73 +240,146 @@ enum Ask<'a> {
     Nobody,
 }
 
-/// Install the latest release next to the current one and switch to it, or say what there
-/// is about a kept program. What changed goes to `done`.
-fn upgrade(
-    home: &Home,
-    name: &str,
-    entry: &Entry,
-    folder: &Path,
-    ask: Ask,
-    done: &mut Upgrades,
-) -> Result<()> {
-    let def = Def::load(&home.defs(), name)?;
-    insert::check_same_kind(name, entry, &def)?;
-    let mut entry = entry.clone();
-    // The same kind as the definition, checked above.
-    let newer = match entry.app().map(Path::to_path_buf) {
-        Some(path) => newer_app(home, &def, &mut entry, &path, done)?,
-        None => newer_version(&def, &entry)?,
-    };
-    let version = &entry.version;
+/// An installed program on its way to the latest release.
+struct Job {
+    name: String,
+    def: Arc<Def>,
+    /// The record of the installed version, corrected for an app that updated itself.
+    entry: Entry,
+    /// For an app, the version that is really there.
+    installed: Option<String>,
+    /// The user named it.
+    named: bool,
+}
 
-    let Some(latest) = newer else {
-        if entry.keep.is_on() && !matches!(ask, Ask::No) {
-            println!("{name} {version}\n{}", text::KEPT);
-            done.kept.push(name.to_string());
+impl Job {
+    /// What can be checked without the latest release.
+    fn new(home: &Home, name: &str, entry: &Entry, named: bool) -> Result<Self> {
+        let def = Def::load(&home.defs(), name)?;
+        insert::check_same_kind(name, entry, &def)?;
+        let installed = match entry.app() {
+            Some(path) if std::fs::symlink_metadata(path).is_err() => {
+                bail!("{} is gone\n{}", show(path), text::INSERT_AGAIN)
+            }
+            Some(path) => Some(apps::version_of(path, def.plst())?),
+            None => None,
+        };
+        Ok(Self {
+            name: name.to_string(),
+            def: Arc::new(def),
+            entry: entry.clone(),
+            installed,
+            named,
+        })
+    }
+
+    /// Whether to update to `latest`; about a kept program, say what there is. What
+    /// changed goes to `done`.
+    fn is_wanted(
+        &mut self,
+        home: &Home,
+        latest: &str,
+        ask: Ask,
+        done: &mut Upgrades,
+    ) -> Result<bool> {
+        let newer = match self.installed.clone() {
+            Some(installed) => self.is_newer_app(home, &installed, latest, done)?,
+            None => is_newer(latest, &self.entry),
+        };
+        let (name, version) = (&self.name, &self.entry.version);
+        if !self.entry.keep.is_on() {
+            return Ok(newer);
         }
-        return Ok(());
-    };
-    if entry.keep.is_on() {
-        match ask {
-            Ask::No => return tell(home, name, &entry, latest, done),
+        let yes = match ask {
+            Ask::No if newer => {
+                tell(home, name, &self.entry, latest, done)?;
+                return Ok(false);
+            }
+            Ask::No => return Ok(false),
+            _ if !newer => {
+                done!("{name} {version}\n{}", text::KEPT);
+                false
+            }
             Ask::Nobody => {
-                eprintln!("{name} {version} -> {latest}\n{}", text::NOBODY);
-                done.kept.push(name.to_string());
-                return Ok(());
+                note!("{name} {version} -> {latest}\n{}", text::NOBODY);
+                false
             }
             Ask::User(mut input) => {
-                eprintln!("{name} {version} -> {latest}");
-                let question = format!("{} [y/N] ", text::UPDATE_KEPT);
-                let yes = talk::ask(&question, false, &mut input);
+                let yes = {
+                    let _quiet = line::quiet();
+                    eprintln!("{name} {version} -> {latest}");
+                    let question = format!("{} [y/N] ", text::UPDATE_KEPT);
+                    talk::ask(&question, false, &mut input)
+                };
                 stop::check()?;
                 if !yes {
-                    println!("{}", text::KEPT);
-                    done.kept.push(name.to_string());
-                    return Ok(());
+                    done!("{}", text::KEPT);
                 }
+                yes
             }
+        };
+        if !yes {
+            done.kept.push(name.clone());
         }
+        Ok(yes)
     }
-    let release = Release::of(&def, &latest)?;
-    insert::put(home, &release, Keep::No, Some(&entry), folder)?;
-    done.update(format!("{name} {version} -> {latest}"));
-    if entry.keep.is_on() {
-        println!("{}", text::AS_USUAL);
+
+    /// Whether the app is older than `latest`. An app may update itself, so boy goes by
+    /// the version `installed` and corrects the record when it is not the recorded one; a
+    /// kept app stays kept (PRD section 6.5).
+    fn is_newer_app(
+        &mut self,
+        home: &Home,
+        installed: &str,
+        latest: &str,
+        done: &mut Upgrades,
+    ) -> Result<bool> {
+        let plan = plan_app(&self.entry.version, installed, latest)?;
+        if plan.correct {
+            self.entry.version = installed.to_string();
+            self.entry.file = Release::of(&self.def, installed)?.file;
+            record(home, &self.name, self.entry.clone())?;
+            done.update(format!(
+                "{} {} -> {installed} (by itself)",
+                self.name, plan.recorded
+            ));
+        }
+        Ok(plan.replace)
     }
-    Ok(())
+
+    /// Install `release`, downloaded as `part`, next to the current version and switch to
+    /// it.
+    fn put(
+        &self,
+        home: &Home,
+        release: &Release,
+        part: Part,
+        folder: &Path,
+        done: &mut Upgrades,
+    ) -> Result<()> {
+        insert::put(home, release, Keep::No, Some(&self.entry), folder, part)?;
+        done.update(format!(
+            "{} {} -> {}",
+            self.name, self.entry.version, release.version
+        ));
+        if self.entry.keep.is_on() {
+            done!("{}", text::AS_USUAL);
+        }
+        Ok(())
+    }
 }
 
 /// Tell once that `latest` is out, for a kept program with `tell`, and remember it.
-fn tell(home: &Home, name: &str, entry: &Entry, latest: String, done: &mut Upgrades) -> Result<()> {
-    if entry.keep == Keep::Tell(Some(latest.clone())) {
+fn tell(home: &Home, name: &str, entry: &Entry, latest: &str, done: &mut Upgrades) -> Result<()> {
+    let told = Keep::Tell(Some(latest.to_string()));
+    if entry.keep == told {
         return Ok(());
     }
     let mut entry = entry.clone();
-    entry.keep = Keep::Tell(Some(latest.clone()));
+    entry.keep = told;
     let news = format!("{name} {} ({latest} is out)", entry.version);
     record(home, name, entry)?;
-    println!("retain {news}");
+    done!("retain {news}");
     done.kept.push(news);
     Ok(())
 }
@@ -287,46 +390,15 @@ fn record(home: &Home, name: &str, entry: Entry) -> Result<()> {
     lock.save(&home.lock())
 }
 
-/// The latest release of a command-line program, when it is another one than the installed.
+/// Whether `latest` is another version than the installed one of a command-line program.
 /// For a kept program, not one that is older: the user may have chosen a version ahead of
 /// it. Versions that cannot be compared are only known to differ.
-fn newer_version(def: &Def, entry: &Entry) -> Result<Option<String>> {
-    let latest = Source::of(def).latest(def)?;
+fn is_newer(latest: &str, entry: &Entry) -> bool {
     let ahead = || {
-        defs::compare_versions(&latest, &entry.version)
+        defs::compare_versions(latest, &entry.version)
             .is_some_and(|order| order != std::cmp::Ordering::Greater)
     };
-    let same = latest == entry.version || (entry.keep.is_on() && ahead());
-    Ok((!same).then_some(latest))
-}
-
-/// The latest release of an app, when it is newer than the installed one. An app may update
-/// itself, so boy goes by the version installed at `path` and corrects `entry` and the
-/// record when it is not the recorded one; a kept app stays kept (PRD section 6.5).
-fn newer_app(
-    home: &Home,
-    def: &Def,
-    entry: &mut Entry,
-    path: &Path,
-    done: &mut Upgrades,
-) -> Result<Option<String>> {
-    let name = def.main.name.as_str();
-    if std::fs::symlink_metadata(path).is_err() {
-        bail!("{} is gone\n{}", show(path), text::INSERT_AGAIN);
-    }
-    let installed = apps::version_of(path, def.plst())?;
-    let latest = Source::of(def).latest(def)?;
-    let plan = plan_app(&entry.version, &installed, &latest)?;
-    if plan.correct {
-        entry.version = installed.clone();
-        entry.file = Release::of(def, &installed)?.file;
-        record(home, name, entry.clone())?;
-        done.update(format!(
-            "{name} {} -> {installed} (by itself)",
-            plan.recorded
-        ));
-    }
-    Ok(plan.replace.then_some(latest))
+    latest != entry.version && !(entry.keep.is_on() && ahead())
 }
 
 /// What `boy u` does with an app.
@@ -588,10 +660,8 @@ mod tests {
         lock.pkgs.insert("zed".into(), zed.clone());
         lock.save(&home.lock()).unwrap();
 
-        let mut done = Upgrades::default();
-        let err = upgrade(&home, "zed", &zed, &folder, Ask::Nobody, &mut done)
-            .unwrap_err()
-            .to_string();
+        let err = Job::new(&home, "zed", &zed, true).err().unwrap();
+        let err = err.to_string();
         assert!(err.ends_with("is gone\ninsert it once more"), "{err}");
         let done = upgrade_all(&home, &lock, &["zed"], &folder, None);
         assert_eq!(done.failed, ["zed"]);
@@ -638,6 +708,29 @@ mod tests {
             assert_eq!(command(&home, name), format!("{name} {at}"));
         }
         assert!(!home.pkgs().join("two").join("2.0").exists());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    /// More programs than files at once, with a host that is gone among them.
+    #[test]
+    fn many_programs_are_updated_at_once() {
+        let web = Web::new();
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "lost"];
+        let (_d, home) = home_with(&web, &names);
+        for name in names {
+            web.release(name, "2.0");
+        }
+        web.on(&fake::file_url("lost", "2.0"), Reply::Gone);
+
+        let done = run(&home, &[], None);
+
+        assert_eq!((done.updated.len(), done.unchecked.len()), (9, 1));
+        assert!(done.down.contains("lost.invalid"));
+        for name in &names[..9] {
+            assert_eq!(command(&home, name), format!("{name} 2.0"));
+            assert_eq!(version(&home, name), "2.0");
+        }
+        assert_eq!(command(&home, "lost"), "lost 1.0");
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 
@@ -815,8 +908,10 @@ mod tests {
         web.release("one", "2.0");
         web.release("two", "2.0");
 
-        let done = run(&home, &["one", "two"], Some("y\nyes\n"));
+        let mut done = run(&home, &["one", "two"], Some("y\nyes\n"));
 
+        // The one whose file is here first comes first.
+        done.updated.sort();
         assert_eq!(done.updated, ["one 1.0 -> 2.0", "two 1.0 -> 2.0"]);
         for name in ["one", "two"] {
             assert_eq!(entry_of(&home, name).keep, Keep::No);

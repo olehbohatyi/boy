@@ -1,11 +1,13 @@
 //! A fake web for tests: prepared answers instead of the network, for the thread of one
-//! test. Compiled only into tests. Everything in `http.rs` around a request (tries, what a
-//! failure means, writing the file) is the real code.
+//! test and the threads it starts (`share`, `join`). Compiled only into tests. Everything
+//! in `http.rs` around a request (tries, what a failure means, writing the file) is the
+//! real code.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 use ureq::http::{Request, Response};
@@ -27,13 +29,32 @@ pub enum Reply {
 }
 
 #[derive(Default)]
-struct State {
+pub struct State {
     replies: HashMap<String, Reply>,
     asked: Vec<String>,
 }
 
 thread_local! {
-    static WEB: RefCell<Option<State>> = const { RefCell::new(None) };
+    static WEB: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+/// A fake web that several threads ask.
+pub type Shared = Arc<Mutex<State>>;
+
+/// The fake web of this thread, for a thread that it starts.
+pub fn share() -> Option<Shared> {
+    WEB.with_borrow(Clone::clone)
+}
+
+/// Use the fake web that another thread shared.
+pub fn join(web: Option<Shared>) {
+    WEB.set(web);
+}
+
+fn with<T>(step: impl FnOnce(&mut State) -> T) -> T {
+    let web = share().expect("the fake web is on");
+    let mut state = web.lock().unwrap();
+    step(&mut state)
 }
 
 /// Whether this thread has a fake web.
@@ -52,8 +73,7 @@ pub fn answer(
     let url = request.uri().to_string();
     // The real check comes later, on the way to the network.
     assert!(url.starts_with("https://"), "not https: {url}");
-    let reply = WEB.with_borrow_mut(|web| {
-        let web = web.as_mut().expect("checked above");
+    let reply = with(|web| {
         web.asked.push(url.clone());
         web.replies.get(&url).cloned()
     });
@@ -85,24 +105,18 @@ pub struct Web(());
 
 impl Web {
     pub fn new() -> Self {
-        WEB.set(Some(State::default()));
+        WEB.set(Some(Shared::default()));
         Self(())
     }
 
     /// Answer `url` with `reply` from now on.
     pub fn on(&self, url: &str, reply: Reply) {
-        WEB.with_borrow_mut(|web| {
-            let web = web.as_mut().expect("the fake web is on");
-            web.replies.insert(url.to_string(), reply);
-        });
+        with(|web| web.replies.insert(url.to_string(), reply));
     }
 
     /// How many times `url` was asked for.
     pub fn asked(&self, url: &str) -> usize {
-        WEB.with_borrow(|web| {
-            let web = web.as_ref().expect("the fake web is on");
-            web.asked.iter().filter(|asked| *asked == url).count()
-        })
+        with(|web| web.asked.iter().filter(|asked| *asked == url).count())
     }
 
     /// Release `version` of the program that `definition(name)` describes and make it the

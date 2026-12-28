@@ -525,7 +525,7 @@ All requests, redirects included, must be `https`.
 
 **When the network fails:** a failure that may pass (no connection, a timeout, a busy server answering 5xx or 429) is tried again four times, after 1, 2, 4 and 8 seconds, and boy says so on each try. A server that goes silent for 30 seconds in the middle of an answer counts as a timeout; a slow download that still moves has no limit. A missing file (404) or a refusal is not tried again. If the host still does not answer, boy stops with one line that names it and says to check the internet connection, and does not ask that host again in the same run. Nothing is changed on a failed request.
 
-**Ctrl+C:** boy ends the step it is in, takes back what is not finished, as after an error, prints `boy: stopped by the user` and exits with 130. What `boy u` updated before stays updated. At a question it means no. A second Ctrl+C ends boy at once; the next command that changes the home cleans up `temp/`.
+**Ctrl+C:** boy ends the step it is in, takes back what is not finished, as after an error, prints `boy: stopped by the user` and exits with 130. What `boy i` and `boy u` finished before stays. At a question it means no. A second Ctrl+C ends boy at once; the next command that changes the home cleans up `temp/`.
 
 All requests of a run share their connections, so `boy u` does not open a new one for each program.
 
@@ -581,6 +581,15 @@ Errors about a definition name the key to check and may be longer: they are for 
 zed 1.33.0  ━━━━━━━━━━━━────────   62%   74 / 119 MB  8.2 MB/s
 ```
 
+Several programs have a line each, in columns, below the results:
+
+```
+insert jq 1.8.2
+bun 1.5.0   ━━━━━━━━━━━━────────   60%   15 / 25 MB  3.1 MB/s
+uv 0.14.0   ━━━━━━──────────────   30%  6.0 / 20 MB  2.4 MB/s
+gh 2.108.0  unpacking
+```
+
 | Command | Behavior |
 |---|---|
 | `boy i <name>` | Install the latest version and record it in `lock.toml`. |
@@ -591,20 +600,22 @@ zed 1.33.0  ━━━━━━━━━━━━────────   62%  
 | `boy u` | Refresh the registry, update every package that is not kept, tell about newer versions of the kept ones that have `tell`, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
 | `boy u <name>` | Update one package. For a kept one, ask first; with yes it is no longer kept. |
 
-**Several names:** `boy i`, `boy r` and `boy u` take any number of names, `boy i jq bat@0.25.0`, and do them one after another; the same word given twice counts once. One that fails is said, `failed <name>` and why, and the others go on. The command then ends with an error, `some inserts failed`, `some removes failed` or `some updates failed`. The registry is asked for at most once, also when that fails. `boy r` asks one question about the traces of all the removed programs, at the end. With a single name its error is the error of the command.
+**Several names:** `boy i`, `boy r` and `boy u` take any number of names, `boy i jq bat@0.25.0`, and the same word given twice counts once. One that fails is said, `failed <name>` and why, and the others go on. The command then ends with an error, `some inserts failed`, `some removes failed` or `some updates failed`. The registry is asked for at most once, also when that fails. `boy r` asks one question about the traces of all the removed programs, at the end. With a single name its error is the error of the command.
 
 ```
 $ boy i jq bat abc
-insert jq 1.8.2
-insert bat 0.25.0
 looking for updates
 failed abc
 abc is not in the registry
 boy s to see others
+insert jq 1.8.2
+insert bat 0.25.0
 boy: some inserts failed
 ```
 
-**A taken command:** two programs cannot have the same command in `bins/`. A test keeps the commands in the registry unique, so this comes only from a definition written by hand, or from a command that moved from one program to another. boy checks it before the download, on insert, update and taking over an app, and refuses: a program without one of its commands would be there only by half.
+**Several at once:** `boy i` and `boy u` look for up to 8 releases at once and download up to 4 files at once, checksums included. Everything else (questions, unpacking, links, `lock.toml`) is done for one program at a time, as soon as its file is here, so the results come in the order of the downloads. Two versions of one program, `boy i jq jq@1.7.1`, are done in turn. While a question is open no bar is drawn and other messages wait. What a host makes boy wait for is said once, not for each program. After Ctrl+C boy waits at most a second for the downloads to end.
+
+**A taken command:** two programs cannot have the same command in `bins/`. A test keeps the commands in the registry unique, so this comes only from a definition written by hand, or from a command that moved from one program to another. boy checks it before the download, and once more before the change, on insert, update and taking over an app, and refuses: a program without one of its commands would be there only by half.
 
 ```
 $ boy i conda

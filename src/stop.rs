@@ -36,6 +36,20 @@ pub fn listen() {
     }
 }
 
+/// In a thread that is not the main one: signals go to the main thread, where they also
+/// end a question that waits for its answer.
+pub fn leave_to_main() {
+    // SAFETY: the set lives until the calls return, and only this thread is changed.
+    unsafe {
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut signals);
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            libc::sigaddset(&mut signals, signal);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
+    }
+}
+
 /// Whether boy was asked to stop.
 pub fn asked() -> bool {
     ASKED.load(Ordering::Relaxed)

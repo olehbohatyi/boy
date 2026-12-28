@@ -4,11 +4,13 @@ mod bundle;
 
 use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
 use crate::apps;
-use crate::cmds::for_each;
+use crate::cmds::Fails;
+use crate::crew::{Crew, News};
 use crate::defs::{self, Def, Kind};
 use crate::from;
 use crate::home::{self, Home, Part};
@@ -30,48 +32,127 @@ use crate::undo::{Undo, link};
 /// kept. One that fails does not stop the others.
 pub fn insert_all(home: &Home, names: &[&str]) -> Result<()> {
     let mut stdin = std::io::stdin().lock();
-    let tty = std::io::stdin().is_terminal();
-    insert_each(home, names, if tty { Some(&mut stdin) } else { None })
-}
-
-/// `insert_all` with the answers read from `answers`: `None` when there is no terminal.
-fn insert_each(home: &Home, names: &[&str], mut answers: Option<&mut dyn BufRead>) -> Result<()> {
-    let mut fetched = None;
-    for_each(names, text::SOME_INSERTS, |arg| {
-        let (name, pin) = match arg.split_once('@') {
-            Some((name, version)) => (name, Some(version)),
-            None => (arg, None),
-        };
-        let answers = answers
-            .as_mut()
-            .map(|input| &mut **input as &mut dyn BufRead);
-        insert_into(
-            home,
-            name,
-            pin,
-            Path::new(apps::FOLDER),
-            answers,
-            &mut fetched,
-        )
-    })
+    let answers: Option<&mut dyn BufRead> = match std::io::stdin().is_terminal() {
+        true => Some(&mut stdin),
+        false => None,
+    };
+    insert_each(home, names, Path::new(apps::FOLDER), answers)
 }
 
 #[cfg(test)]
 pub fn insert(home: &Home, name: &str, pin: Option<&str>) -> Result<()> {
-    insert_into(home, name, pin, Path::new(apps::FOLDER), None, &mut None)
+    insert_into(home, name, pin, Path::new(apps::FOLDER), None)
 }
 
-/// Install one program. Apps go to `folder`, and answers come from `answers`: `None` when
-/// there is no terminal to ask on. `fetched` is how fetching the registry ended, if this
-/// run did it already: it is not tried again for the next name.
+#[cfg(test)]
 fn insert_into(
     home: &Home,
     name: &str,
     pin: Option<&str>,
     folder: &Path,
     answers: Option<&mut dyn BufRead>,
-    fetched: &mut Option<Result<(), String>>,
 ) -> Result<()> {
+    let arg = pin.map_or(name.to_string(), |version| format!("{name}@{version}"));
+    insert_each(home, &[&arg], folder, answers)
+}
+
+/// `insert_all` with apps in `folder` and the answers read from `answers`: `None` when
+/// there is no terminal. Releases are looked for and downloaded several at once (`Crew`);
+/// each program is put in place, one at a time, as soon as its file is here.
+fn insert_each(
+    home: &Home,
+    names: &[&str],
+    folder: &Path,
+    mut answers: Option<&mut dyn BufRead>,
+) -> Result<()> {
+    let mut fails = Fails::of(names);
+    let mut fetched = None;
+    let mut left = names;
+    while !left.is_empty() {
+        let (now, later) = left.split_at(different(left));
+        left = later;
+
+        let mut crew = Crew::new(home);
+        let mut wishes = Vec::new();
+        for arg in now {
+            match plan(home, arg, folder, again(&mut answers), &mut fetched) {
+                Ok(Some(wish)) => {
+                    crew.find(wishes.len(), wish.def.clone(), wish.version.clone());
+                    wishes.push(wish);
+                }
+                Ok(None) => {}
+                Err(e) => fails.add(arg, e)?,
+            }
+        }
+        while let Some((id, news)) = crew.next()? {
+            let wish = &wishes[id];
+            let step = match news {
+                News::Found(found) => found.and_then(|release| {
+                    wish.check(home, &release, folder)?;
+                    crew.load(id, release);
+                    Ok(())
+                }),
+                News::Loaded(release, part) => {
+                    part.and_then(|part| wish.put(home, release, part, folder, again(&mut answers)))
+                }
+            };
+            if let Err(e) = step {
+                fails.add(&wish.arg, e)?;
+            }
+        }
+    }
+    fails.end(text::SOME_INSERTS)
+}
+
+/// The same answers, for one more step.
+fn again<'a>(answers: &'a mut Option<&mut dyn BufRead>) -> Option<&'a mut dyn BufRead> {
+    match answers {
+        Some(input) => Some(&mut **input),
+        None => None,
+    }
+}
+
+/// How many of `args` from the start are different programs. `jq jq@1.7.1` are two wishes
+/// for one program, so the second waits until the first is done.
+fn different(args: &[&str]) -> usize {
+    let name = |arg: &'_ str| arg.split('@').next().map(str::to_string);
+    (1..args.len())
+        .find(|at| args[..*at].iter().any(|arg| name(arg) == name(args[*at])))
+        .unwrap_or(args.len())
+}
+
+/// A program to insert, once its release is here.
+struct Wish {
+    /// As the user wrote it.
+    arg: String,
+    def: Arc<Def>,
+    /// This version and not the latest one.
+    version: Option<String>,
+    /// The user asked for the version now.
+    pinned: bool,
+    keep: Keep,
+    /// The installed app is gone and comes back.
+    again: bool,
+    /// The record of the installed version.
+    previous: Option<Entry>,
+    /// An app put there by hand, to be taken over.
+    mine: Option<bundle::Mine>,
+}
+
+/// What can be done and refused for `arg` without its release. `None` when that was all.
+/// `fetched` is how fetching the registry ended, if this run did it already: it is not
+/// tried again for the next name.
+fn plan(
+    home: &Home,
+    arg: &str,
+    folder: &Path,
+    answers: Option<&mut dyn BufRead>,
+    fetched: &mut Option<Result<(), String>>,
+) -> Result<Option<Wish>> {
+    let (name, pin) = match arg.split_once('@') {
+        Some((name, version)) => (name, Some(version)),
+        None => (arg, None),
+    };
     if let Some(version) = pin {
         defs::check_version(version)?;
     }
@@ -84,7 +165,7 @@ fn insert_into(
                 Some(Ok(())) => {}
                 Some(Err(why)) => bail!("{why}"),
                 None => {
-                    eprintln!("{}", text::LOOKING);
+                    note!("{}", text::LOOKING);
                     let done = sync::refresh(home);
                     *fetched = Some(done.as_ref().map(drop).map_err(told));
                     done?;
@@ -106,13 +187,14 @@ fn insert_into(
         match pin {
             Some(version) if version == entry.version => {
                 if entry.keep.is_on() {
-                    println!("{name} {version}\n{}", text::KEPT);
+                    done!("{name} {version}\n{}", text::KEPT);
                 } else {
                     entry.keep = keep;
                     lock.save(&home.lock())?;
-                    println!("retain {name} {version}");
+                    done!("retain {name} {version}");
                 }
-                return ask_tell(home, name, answers);
+                ask_tell(home, name, answers)?;
+                return Ok(None);
             }
             Some(_) => previous = Some(entry.clone()),
             // The user deleted the app: it is inserted once more, a kept one as it was.
@@ -123,51 +205,84 @@ fn insert_into(
                 previous = Some(entry.clone());
             }
             None => {
-                println!("{name} {}\n{}", entry.version, text::ALREADY);
-                return Ok(());
+                done!("{name} {}\n{}", entry.version, text::ALREADY);
+                return Ok(None);
             }
         }
     }
 
+    let mut mine = None;
     match &previous {
         Some(old) => check_same_kind(name, old, &def)?,
         // An app put there by hand may be taken over (PRD section 6.5).
         None if def.main.kind == Kind::App => {
             let path = folder.join(&plat.path);
             if std::fs::symlink_metadata(&path).is_ok() {
-                return bundle::take_over(home, &def, pin, &path, folder, answers);
+                mine = Some(bundle::look(home, &def, &path, answers.is_some())?);
             }
         }
         None => {}
     }
+    Ok(Some(Wish {
+        arg: arg.to_string(),
+        version: pin.map(str::to_string).or(kept),
+        pinned: pin.is_some(),
+        def: Arc::new(def),
+        keep,
+        again,
+        previous,
+        mine,
+    }))
+}
 
-    let mark = keep.mark();
-    let release = from::release(&def, pin.or(kept.as_deref()))?;
-    put(home, &release, keep, previous.as_ref(), folder)?;
-    let version = &release.version;
+impl Wish {
+    /// Refuse `release` before its download, when it could not be put in place.
+    fn check(&self, home: &Home, release: &Release, folder: &Path) -> Result<()> {
+        match &self.mine {
+            // Checked by `look`.
+            Some(_) => Ok(()),
+            None => check(home, release, self.previous.as_ref(), folder),
+        }
+    }
 
-    let note = def.init.as_ref().and_then(|init| init.note.clone());
-    match previous {
-        Some(old) if !again => {
-            // An app was replaced in place; only a program leaves a folder behind.
-            if def.main.kind == Kind::Cli {
-                home.drop_version(name, &old.version);
+    /// Put `release`, downloaded as `part`, in place and say so.
+    fn put(
+        &self,
+        home: &Home,
+        release: Release,
+        part: Part,
+        folder: &Path,
+        answers: Option<&mut dyn BufRead>,
+    ) -> Result<()> {
+        if let Some(mine) = &self.mine {
+            return bundle::take_over(home, mine, &release, &part, self.pinned, folder, answers);
+        }
+        let mark = self.keep.mark();
+        let old = self.previous.as_ref();
+        put(home, &release, self.keep.clone(), old, folder, part)?;
+        let Release { name, version, .. } = &release;
+        match old {
+            Some(old) if !self.again => {
+                // An app was replaced in place; only a program leaves a folder behind.
+                if release.kind == Kind::Cli {
+                    home.drop_version(name, &old.version);
+                }
+                done!("switch {name} {} -> {version}{mark}", old.version);
             }
-            println!("switch {name} {} -> {version}{mark}", old.version);
+            _ => {
+                done!("insert {name} {version}{mark}");
+                path::say_others(home, name, &release.bins);
+            }
         }
-        _ => {
-            println!("insert {name} {version}{mark}");
-            path::say_others(home, name, &release.bins);
+        if let Some(note) = self.def.init.as_ref().and_then(|init| init.note.as_ref()) {
+            done!("{note}");
         }
+        // Only for a version asked for now: a kept app that is back is kept as it was.
+        if self.pinned {
+            ask_tell(home, name, answers)?;
+        }
+        Ok(())
     }
-    if let Some(note) = note {
-        println!("{note}");
-    }
-    // Only for a version asked for now: a kept app that is back is kept as it was.
-    if pin.is_some() {
-        ask_tell(home, name, answers)?;
-    }
-    Ok(())
 }
 
 /// Ask whether `boy u` tells about newer versions of `name`, which is kept, and record the
@@ -196,37 +311,50 @@ fn is_gone(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// Put one version in place, a program or an app. `old` is the record of the
-/// installed version, which an app replaces in `folder`.
+/// Refuse a release that cannot be put in place: a command of it is taken, or the app it
+/// replaces is running or not one to remove. Before the download, and once more before
+/// the change, because other programs are put in place meanwhile.
+pub fn check(home: &Home, release: &Release, old: Option<&Entry>, folder: &Path) -> Result<()> {
+    let app = folder.join(&release.path);
+    let mut ours = match release.kind {
+        Kind::Cli => vec![links_of(&release.name)],
+        Kind::App => vec![app],
+    };
+    let old = old.and_then(Entry::app);
+    ours.extend(old.map(Path::to_path_buf));
+    check_commands(home, release, &ours)?;
+    if let Some(path) = old
+        && apps::check_removable(folder, path)?
+    {
+        apps::check_not_running(path)?;
+    }
+    Ok(())
+}
+
+/// Put one version in place, a program or an app, from its file `part`. `old` is the
+/// record of the installed version, which an app replaces in `folder`.
 pub fn put(
     home: &Home,
     release: &Release,
     keep: Keep,
     old: Option<&Entry>,
     folder: &Path,
+    part: Part,
 ) -> Result<()> {
-    let app = folder.join(&release.path);
-    let mut ours = match release.kind {
-        Kind::Cli => vec![links_of(&release.name)],
-        Kind::App => vec![app],
-    };
-    ours.extend(old.and_then(Entry::app).map(Path::to_path_buf));
-    check_commands(home, release, &ours)?;
+    check(home, release, old, folder)?;
     match release.kind {
-        Kind::Cli => put_version(home, release, keep),
-        Kind::App => bundle::put_app(home, release, keep, old, folder),
+        Kind::Cli => put_version(home, release, keep, part),
+        Kind::App => bundle::put_app(home, release, keep, old, folder, &part),
     }
 }
 
-/// Download, verify and unpack one version into `pkgs/<name>/<version>/`, point the
-/// links at it and record it in the lock. Other versions in `pkgs/<name>/` stay.
-fn put_version(home: &Home, release: &Release, keep: Keep) -> Result<()> {
+/// Unpack one version into `pkgs/<name>/<version>/`, point the links at it and record it
+/// in the lock. Other versions in `pkgs/<name>/` stay.
+fn put_version(home: &Home, release: &Release, keep: Keep, part: Part) -> Result<()> {
     let Release { name, version, .. } = release;
     if version == defs::HOME {
         bail!("`{version}` is not a valid version");
     }
-
-    let part = fetch(home, release)?;
 
     // Unpack into a staging folder in temp/, then move it into pkgs/ in one step.
     let stage = home.temp().join(format!("{name}-{version}.d"));
@@ -421,8 +549,8 @@ fn check_commands(home: &Home, release: &Release, ours: &[PathBuf]) -> Result<()
 }
 
 /// Download one release file into `temp/` and verify it, so that nothing else ever
-/// holds a half or wrong file.
-fn fetch(home: &Home, release: &Release) -> Result<Part> {
+/// holds a half or wrong file. Runs in a thread of `Crew`.
+pub fn fetch(home: &Home, release: &Release) -> Result<Part> {
     let part = home
         .temp()
         .join(format!("{}-{}.part", release.name, release.version));
@@ -758,7 +886,7 @@ mod tests {
         web.release("two", "2.0");
 
         let names = ["nope", "one", "none", "two@1.0"];
-        let err = insert_each(&home, &names, None).unwrap_err();
+        let err = insert_each(&home, &names, Path::new("/nowhere"), None).unwrap_err();
 
         assert_eq!(err.to_string(), "some inserts failed");
         let lock = Lock::load(&home.lock()).unwrap();
@@ -773,9 +901,51 @@ mod tests {
 
         // Also when it cannot be fetched.
         web.on(sync::ARCHIVE, Reply::Status(404));
-        let err = insert_each(&home, &["nope", "none", "one"], None).unwrap_err();
+        let err =
+            insert_each(&home, &["nope", "none", "one"], Path::new("/nowhere"), None).unwrap_err();
         assert_eq!(err.to_string(), "some inserts failed");
         assert_eq!(web.asked(sync::ARCHIVE), 2);
+    }
+
+    /// Both are free before the downloads: the second must see what the first one took.
+    #[test]
+    fn two_programs_with_one_command_do_not_both_go_in() {
+        let web = Web::new();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        home.ensure().unwrap();
+        for name in ["one", "two"] {
+            let bins = format!("bins = [\"{name}\"]");
+            let same = format!("bins = [{{ same = \"{name}\" }}]");
+            let def = fake::definition(name).replace(&bins, &same);
+            std::fs::write(home.defs().join(format!("{name}.toml")), def).unwrap();
+            web.release(name, "1.0");
+        }
+
+        insert_each(&home, &["one", "two"], Path::new("/nowhere"), None).unwrap_err();
+
+        let lock = Lock::load(&home.lock()).unwrap();
+        assert_eq!(lock.pkgs.len(), 1);
+        let name = lock.pkgs.keys().next().unwrap();
+        let held = std::fs::read_to_string(home.bins().join("same")).unwrap();
+        assert_eq!(held, format!("{name} 1.0"));
+        assert_eq!((count(home.temp()), count(home.pkgs())), (0, 1));
+    }
+
+    #[test]
+    fn two_wishes_for_one_program_are_done_in_turn() {
+        assert_eq!(different(&["jq"]), 1);
+        assert_eq!(different(&["jq", "jqx", "fd@1.0"]), 3);
+        assert_eq!(different(&["fd", "jq", "jq@1.0", "bat"]), 2);
+
+        let (_d, home) = home_with("tool");
+        let web = Web::new();
+        web.release("tool", "1.0");
+        web.release("tool", "1.1");
+        insert_each(&home, &["tool", "tool@1.0"], Path::new("/nowhere"), None).unwrap();
+        let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
+        assert_eq!((entry.version.as_str(), entry.keep), ("1.0", Keep::Quiet));
+        assert!(!home.pkgs().join("tool/1.1").exists());
     }
 
     /// A definition without this system's platform stops before any network or change.
@@ -865,7 +1035,7 @@ mod tests {
         let insert = |pin: Option<&str>, answers: Option<&str>| {
             let mut left = answers.unwrap_or_default().as_bytes();
             let input: Option<&mut dyn BufRead> = answers.is_some().then_some(&mut left as _);
-            insert_into(&home, "tool", pin, Path::new("/nowhere"), input, &mut None).unwrap();
+            insert_into(&home, "tool", pin, Path::new("/nowhere"), input).unwrap();
             let keep = Lock::load(&home.lock()).unwrap().pkgs["tool"].keep.clone();
             (left.len(), keep)
         };

@@ -24,10 +24,11 @@ cargo test -- --ignored   # tests that hit the network
   - `src/defs/name.rs`: names, versions, platform keys and tag patterns.
 - `src/rels.rs`: `Release`, a definition with its version filled in: link, file, paths, commands, checksum. The only place that fills placeholders for an install; the code after it sees no templates.
 - `src/lock.rs`: `lock.toml`; `Keep` is whether a program is kept and whether `boy u` tells about newer versions (PRD §8, A kept program).
-- `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macros `warn!` for every warning and `note!` for any other message that may come while a line is drawn.
+- `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macros `warn!` for every warning, `note!` for any other message and `done!` for a result, both also while bars are drawn.
 - `src/text.rs`: the phrases that are always the same, each of 19 characters (a test counts them). A message is a short line with the names in it, then its phrases, each on a line of its own (PRD §8, Wording); `talk::told` prints an error that way.
 - `src/path.rs`: the same command in another folder of `PATH`, said after an insert.
-- `src/line.rs`: the line that says what boy is doing: the download bar and the word for a slow step.
+- `src/crew.rs`: several programs at once: threads look for releases (8) and download (4), the main thread gets their news and does all else, one program at a time. `insert` and `update` both work this way.
+- `src/line.rs`: the lines that say what boy is doing: a bar for each download and the word for a slow step. Everything printed meanwhile goes through it.
 - `src/stop.rs`: Ctrl+C: noted, then checked between steps and while reading or downloading, so the undo guard takes everything back.
 - `src/apps.rs`: putting a desktop app into `/Applications` (PRD §6.5).
 - `src/init.rs`: writing `<home>/init.sh` from the `[init]` tables of the installed programs (PRD §6.4).

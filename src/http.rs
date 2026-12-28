@@ -1,8 +1,9 @@
 //! HTTP shared by the sources: a blocking client, downloads, and what to do when a
 //! request fails. A failure that may pass (no connection, a timeout, a busy server) is
 //! tried again after 1, 2, 4 and 8 seconds. A host that stays unreachable is not asked
-//! again in the same run, so one dead connection costs one wait, not one per program. All
-//! requests share one client, which keeps the connection to a host open for the next one.
+//! again in the same run, so one dead connection costs one wait, not one per program.
+//! Several threads ask at once: they wait side by side, and what they wait for is said
+//! once. All requests share one client, which keeps connections open for the next ones.
 
 #[cfg(test)]
 pub mod fake;
@@ -34,6 +35,9 @@ const WAITS: [Duration; 4] = [
 /// Hosts that did not answer after all the tries.
 static DOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The hosts that make boy wait now, each with the number of the try that was said.
+static SAID: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+
 /// How long a server may be silent in the middle of an answer. A slow download that still
 /// moves has no limit.
 const SILENCE: Duration = Duration::from_secs(30);
@@ -51,6 +55,7 @@ fn client(silence: Duration, https_only: bool) -> Agent {
         .user_agent(USER_AGENT)
         .https_only(https_only)
         .max_redirects(REDIRECTS)
+        .max_idle_connections_per_host(crate::crew::FINDS)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_per_read(Some(silence));
     #[cfg(test)]
@@ -146,6 +151,24 @@ fn is_down(host: &str) -> bool {
     DOWN.lock().is_ok_and(|down| down.iter().any(|h| h == host))
 }
 
+/// Whether nobody has said yet that `host` makes boy wait for the try `tried`.
+fn is_news(host: &str, tried: usize) -> bool {
+    SAID.lock().is_ok_and(|mut said| {
+        let news = !said.iter().any(|(h, t)| h == host && *t == tried);
+        if news {
+            said.push((host.to_string(), tried));
+        }
+        news
+    })
+}
+
+/// `host` answers: when it fails later, that is news again.
+fn is_up(host: &str) {
+    if let Ok(mut said) = SAID.lock() {
+        said.retain(|(h, _)| h != host);
+    }
+}
+
 /// Run one request, trying again when the failure may pass.
 pub fn send<T>(url: &str, call: impl FnMut() -> Result<T, Failure>) -> Result<T> {
     attempt(url, &WAITS, pause, call)
@@ -171,18 +194,22 @@ fn attempt<T>(
     mut call: impl FnMut() -> Result<T, Failure>,
 ) -> Result<T> {
     let host = host_of(url);
-    if is_down(host) {
-        return Err(Unreachable {
-            host: host.to_string(),
-            timed_out: false,
-        }
-        .into());
-    }
     let mut tried = 0;
     loop {
         stop::check()?;
+        // Before each try: another thread may have given up meanwhile.
+        if is_down(host) {
+            return Err(Unreachable {
+                host: host.to_string(),
+                timed_out: false,
+            }
+            .into());
+        }
         let error = match call() {
-            Ok(value) => return Ok(value),
+            Ok(value) => {
+                is_up(host);
+                return Ok(value);
+            }
             Err(Failure::Local(error)) => return Err(error),
             Err(Failure::Request(error)) => error,
         };
@@ -197,11 +224,13 @@ fn attempt<T>(
             return Err(give_up(host, kind));
         };
         tried += 1;
-        note!(
-            "{problem}, again in {} s ({tried} of {})",
-            wait.as_secs(),
-            waits.len()
-        );
+        if is_news(host, tried) {
+            note!(
+                "{problem}, again in {} s ({tried} of {})",
+                wait.as_secs(),
+                waits.len()
+            );
+        }
         sleep(*wait);
     }
 }
@@ -359,6 +388,15 @@ mod tests {
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn what_a_host_makes_wait_for_is_said_once_until_it_answers() {
+        assert!(is_news("news.invalid", 1));
+        assert!(!is_news("news.invalid", 1));
+        assert!(is_news("news.invalid", 2) && is_news("other.invalid", 1));
+        is_up("news.invalid");
+        assert!(is_news("news.invalid", 1) && !is_news("other.invalid", 1));
+    }
 
     /// ureq applies this to every hop, so a redirect cannot leave `https` either.
     /// The request is refused before any connection.
