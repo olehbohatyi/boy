@@ -152,7 +152,7 @@ mod tests {
             "jq".into(),
             Entry {
                 version: "1.8.2".into(),
-                keep: false,
+                keep: crate::lock::Keep::No,
                 file: String::new(),
                 bins: vec![],
                 place: Place::Pkgs,

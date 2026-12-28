@@ -1,19 +1,19 @@
 //! `boy u [name]`: refresh the registry, upgrade packages, clear old versions.
 
 use std::collections::BTreeSet;
-use std::io::BufRead;
+use std::io::{BufRead, IsTerminal};
 use std::path::Path;
 
 use anyhow::{Result, bail};
 
 use crate::apps;
 use crate::cmds::{for_each, insert};
-use crate::defs::Def;
+use crate::defs::{self, Def};
 use crate::from::Source;
 use crate::home::Home;
 use crate::http;
 use crate::init;
-use crate::lock::{Entry, Lock};
+use crate::lock::{Entry, Keep, Lock};
 use crate::rels::Release;
 use crate::stop;
 use crate::sync;
@@ -22,11 +22,13 @@ use crate::text;
 
 /// Update each of `names`, or every program that is not kept when there are none.
 pub fn update(home: &Home, names: &[&str]) -> Result<()> {
-    update_with(home, names, &mut std::io::stdin().lock())
+    let tty = std::io::stdin().is_terminal();
+    update_with(home, names, &mut std::io::stdin().lock(), tty)
 }
 
-/// `update` with the answer to the cleanup question read from `input`.
-fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead) -> Result<()> {
+/// `update` with the answers read from `input`. A kept program is asked about only on a
+/// terminal, `tty`.
+fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead, tty: bool) -> Result<()> {
     home.ensure()?;
     let lock = Lock::load(&home.lock())?;
     let mut missing: Vec<String> = Vec::new();
@@ -55,7 +57,8 @@ fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead) -> Result<
     }
 
     // 2. Upgrade.
-    let mut done = upgrade_all(home, &lock, names, Path::new(apps::FOLDER));
+    let answers: Option<&mut dyn BufRead> = if tty { Some(input) } else { None };
+    let mut done = upgrade_all(home, &lock, names, Path::new(apps::FOLDER), answers);
     done.failed.extend(missing);
     if done.is_fresh() {
         println!("{}", text::FRESH);
@@ -113,6 +116,8 @@ fn refresh_init(home: &Home) -> Result<()> {
 #[derive(Debug, Default)]
 struct Upgrades {
     updated: Vec<String>,
+    /// Kept, and something was said about it.
+    kept: Vec<String>,
     failed: Vec<String>,
     /// Not checked at all, because the network did not answer.
     unchecked: Vec<String>,
@@ -121,9 +126,17 @@ struct Upgrades {
 }
 
 impl Upgrades {
+    /// Say what changed, such as `jq 1.7.1 -> 1.8.2`, as soon as it did.
+    fn update(&mut self, change: String) {
+        println!("update {change}");
+        self.updated.push(change);
+    }
+
     /// Nothing was newer. When some programs could not be checked, boy cannot tell.
     fn is_fresh(&self) -> bool {
-        self.updated.is_empty() && self.failed.is_empty() && self.unchecked.is_empty()
+        [&self.updated, &self.kept, &self.failed, &self.unchecked]
+            .iter()
+            .all(|names| names.is_empty())
     }
 
     /// The error that ends `boy u` when something could not be done.
@@ -141,31 +154,34 @@ impl Upgrades {
     }
 }
 
-/// `boy u` leaves kept packages (`keep = true`) alone; `boy u <name>` updates and
-/// clears `keep`, so without `names` this is all but the kept ones. An app that updates itself is handled by `upgrade_app`. Each program is
-/// said as soon as it is done.
-fn upgrade_all(home: &Home, lock: &Lock, names: &[&str], folder: &Path) -> Upgrades {
+/// `boy u` leaves kept programs alone: it only tells about a newer version of those that
+/// have `tell`, and does not look at the others. `boy u <name>` asks before it updates a
+/// kept one. Each program is said as soon as it is done.
+fn upgrade_all(
+    home: &Home,
+    lock: &Lock,
+    names: &[&str],
+    folder: &Path,
+    mut answers: Option<&mut dyn BufRead>,
+) -> Upgrades {
     let mut done = Upgrades::default();
     for (name, entry) in &lock.pkgs {
-        let wanted = if names.is_empty() {
-            !entry.keep
-        } else {
-            names.contains(&name.as_str())
-        };
+        let named = names.contains(&name.as_str());
+        let wanted = named || (names.is_empty() && entry.keep != Keep::Quiet);
         if !wanted {
             continue;
         }
-        match upgrade(home, name, entry, folder) {
+        let ask = match &mut answers {
+            _ if !named => Ask::No,
+            Some(input) => Ask::User(&mut **input),
+            None => Ask::Nobody,
+        };
+        match upgrade(home, name, entry, folder, ask, &mut done) {
+            Ok(()) => {}
             // Not a failure of this program; what was updated before it stays.
             Err(_) if stop::asked() => {
                 done.unchecked.push(name.clone());
                 break;
-            }
-            Ok(changes) => {
-                for change in changes {
-                    println!("update {change}");
-                    done.updated.push(change);
-                }
             }
             // Which host is down is said once, at the end.
             Err(e) => match http::unreachable_host(&e) {
@@ -184,52 +200,116 @@ fn upgrade_all(home: &Home, lock: &Lock, names: &[&str], folder: &Path) -> Upgra
     done
 }
 
-/// Install the latest release next to the current one and switch to it.
-/// Returns what changed, such as `jq 1.7.1 -> 1.8.2`; nothing when nothing did.
-fn upgrade(home: &Home, name: &str, entry: &Entry, folder: &Path) -> Result<Vec<String>> {
-    let def = Def::load(&home.defs(), name)?;
-    insert::check_same_kind(name, entry, &def)?;
-    // The same kind as the definition, checked above.
-    if let Some(path) = entry.app() {
-        return upgrade_app(home, &def, entry, path, folder);
-    }
-    let version = Source::of(&def).latest(&def)?;
-    if version == entry.version {
-        unpin(home, name, entry)?;
-        return Ok(Vec::new());
-    }
-    insert::put(
-        home,
-        &Release::of(&def, &version)?,
-        false,
-        Some(entry),
-        folder,
-    )?;
-    Ok(vec![format!("{name} {} -> {version}", entry.version)])
+/// What to do about a newer version of a kept program.
+enum Ask<'a> {
+    /// `boy u`: do not ask, only tell.
+    No,
+    /// `boy u <name>`: ask whether to update it.
+    User(&'a mut dyn BufRead),
+    /// `boy u <name>` without a terminal: it stays.
+    Nobody,
 }
 
-/// `boy u <name>` on a pinned package that is already the latest: just unpin.
-fn unpin(home: &Home, name: &str, entry: &Entry) -> Result<()> {
-    if entry.keep {
-        let mut lock = Lock::load(&home.lock())?;
-        if let Some(entry) = lock.pkgs.get_mut(name) {
-            entry.keep = false;
-            lock.save(&home.lock())?;
+/// Install the latest release next to the current one and switch to it, or say what there
+/// is about a kept program. What changed goes to `done`.
+fn upgrade(
+    home: &Home,
+    name: &str,
+    entry: &Entry,
+    folder: &Path,
+    ask: Ask,
+    done: &mut Upgrades,
+) -> Result<()> {
+    let def = Def::load(&home.defs(), name)?;
+    insert::check_same_kind(name, entry, &def)?;
+    let mut entry = entry.clone();
+    // The same kind as the definition, checked above.
+    let newer = match entry.app().map(Path::to_path_buf) {
+        Some(path) => newer_app(home, &def, &mut entry, &path, done)?,
+        None => newer_version(&def, &entry)?,
+    };
+    let version = &entry.version;
+
+    let Some(latest) = newer else {
+        if entry.keep.is_on() && !matches!(ask, Ask::No) {
+            println!("{name} {version}\n{}", text::KEPT);
+            done.kept.push(name.to_string());
         }
+        return Ok(());
+    };
+    if entry.keep.is_on() {
+        match ask {
+            Ask::No => return tell(home, name, &entry, latest, done),
+            Ask::Nobody => {
+                eprintln!("{name} {version} -> {latest}\n{}", text::NOBODY);
+                done.kept.push(name.to_string());
+                return Ok(());
+            }
+            Ask::User(mut input) => {
+                eprintln!("{name} {version} -> {latest}");
+                let question = format!("{} [y/N] ", text::UPDATE_KEPT);
+                let yes = talk::ask(&question, false, &mut input);
+                stop::check()?;
+                if !yes {
+                    println!("{}", text::KEPT);
+                    done.kept.push(name.to_string());
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let release = Release::of(&def, &latest)?;
+    insert::put(home, &release, Keep::No, Some(&entry), folder)?;
+    done.update(format!("{name} {version} -> {latest}"));
+    if entry.keep.is_on() {
+        println!("{}", text::AS_USUAL);
     }
     Ok(())
 }
 
-/// An app may update itself, so boy goes by the version installed at `path`: it
-/// corrects the record when the app updated itself, and replaces the app only when
-/// the latest release is newer than what is installed (PRD section 6.5).
-fn upgrade_app(
+/// Tell once that `latest` is out, for a kept program with `tell`, and remember it.
+fn tell(home: &Home, name: &str, entry: &Entry, latest: String, done: &mut Upgrades) -> Result<()> {
+    if entry.keep == Keep::Tell(Some(latest.clone())) {
+        return Ok(());
+    }
+    let mut entry = entry.clone();
+    entry.keep = Keep::Tell(Some(latest.clone()));
+    let news = format!("{name} {} ({latest} is out)", entry.version);
+    record(home, name, entry)?;
+    println!("retain {news}");
+    done.kept.push(news);
+    Ok(())
+}
+
+fn record(home: &Home, name: &str, entry: Entry) -> Result<()> {
+    let mut lock = Lock::load(&home.lock())?;
+    lock.pkgs.insert(name.to_string(), entry);
+    lock.save(&home.lock())
+}
+
+/// The latest release of a command-line program, when it is another one than the installed.
+/// For a kept program, not one that is older: the user may have chosen a version ahead of
+/// it. Versions that cannot be compared are only known to differ.
+fn newer_version(def: &Def, entry: &Entry) -> Result<Option<String>> {
+    let latest = Source::of(def).latest(def)?;
+    let ahead = || {
+        defs::compare_versions(&latest, &entry.version)
+            .is_some_and(|order| order != std::cmp::Ordering::Greater)
+    };
+    let same = latest == entry.version || (entry.keep.is_on() && ahead());
+    Ok((!same).then_some(latest))
+}
+
+/// The latest release of an app, when it is newer than the installed one. An app may update
+/// itself, so boy goes by the version installed at `path` and corrects `entry` and the
+/// record when it is not the recorded one; a kept app stays kept (PRD section 6.5).
+fn newer_app(
     home: &Home,
     def: &Def,
-    entry: &Entry,
+    entry: &mut Entry,
     path: &Path,
-    folder: &Path,
-) -> Result<Vec<String>> {
+    done: &mut Upgrades,
+) -> Result<Option<String>> {
     let name = def.main.name.as_str();
     if std::fs::symlink_metadata(path).is_err() {
         bail!("{} is gone\n{}", show(path), text::INSERT_AGAIN);
@@ -237,33 +317,16 @@ fn upgrade_app(
     let installed = apps::version_of(path, def.plst())?;
     let latest = Source::of(def).latest(def)?;
     let plan = plan_app(&entry.version, &installed, &latest)?;
-
-    let mut entry = entry.clone();
-    let mut said = Vec::new();
     if plan.correct {
         entry.version = installed.clone();
         entry.file = Release::of(def, &installed)?.file;
-        let mut lock = Lock::load(&home.lock())?;
-        lock.pkgs.insert(name.to_string(), entry.clone());
-        lock.save(&home.lock())?;
-        said.push(format!(
+        record(home, name, entry.clone())?;
+        done.update(format!(
             "{name} {} -> {installed} (by itself)",
             plan.recorded
         ));
     }
-    if plan.replace {
-        insert::put(
-            home,
-            &Release::of(def, &latest)?,
-            false,
-            Some(&entry),
-            folder,
-        )?;
-        said.push(format!("{name} {} -> {latest}", entry.version));
-    } else {
-        unpin(home, name, &entry)?;
-    }
-    Ok(said)
+    Ok(plan.replace.then_some(latest))
 }
 
 /// What `boy u` does with an app.
@@ -280,7 +343,7 @@ struct AppPlan {
 /// Decide from the recorded, installed and latest versions. Versions that cannot be
 /// compared change nothing: boy does not guess which is newer.
 fn plan_app(recorded: &str, installed: &str, latest: &str) -> Result<AppPlan> {
-    let Some(order) = crate::defs::compare_versions(latest, installed) else {
+    let Some(order) = defs::compare_versions(latest, installed) else {
         bail!(
             "cannot compare the installed version {installed} with the release {latest} \
              (check `tags`)"
@@ -355,6 +418,10 @@ mod tests {
                 failed: names(&["jq"]),
                 ..Default::default()
             },
+            Upgrades {
+                kept: names(&["jq"]),
+                ..Default::default()
+            },
             // Offline: nothing was checked, so nothing is claimed.
             Upgrades {
                 unchecked: names(&["jq"]),
@@ -388,7 +455,7 @@ mod tests {
     fn entry(version: &str) -> Entry {
         Entry {
             version: version.into(),
-            keep: false,
+            keep: Keep::No,
             file: String::new(),
             bins: vec![],
             place: Place::Pkgs,
@@ -521,11 +588,12 @@ mod tests {
         lock.pkgs.insert("zed".into(), zed.clone());
         lock.save(&home.lock()).unwrap();
 
-        let err = upgrade(&home, "zed", &zed, &folder)
+        let mut done = Upgrades::default();
+        let err = upgrade(&home, "zed", &zed, &folder, Ask::Nobody, &mut done)
             .unwrap_err()
             .to_string();
         assert!(err.ends_with("is gone\ninsert it once more"), "{err}");
-        let done = upgrade_all(&home, &lock, &["zed"], &folder);
+        let done = upgrade_all(&home, &lock, &["zed"], &folder, None);
         assert_eq!(done.failed, ["zed"]);
         assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["zed"], zed);
     }
@@ -562,7 +630,7 @@ mod tests {
             Reply::Data(b"other".to_vec()),
         );
 
-        let err = update_with(&home, &[], &mut "n\n".as_bytes()).unwrap_err();
+        let err = update_with(&home, &[], &mut "n\n".as_bytes(), true).unwrap_err();
 
         assert_eq!(err.to_string(), "some updates failed");
         for (name, at) in [("one", "2.0"), ("two", "1.0"), ("three", "2.0")] {
@@ -581,19 +649,19 @@ mod tests {
             web.release(name, "2.0");
         }
 
-        update_with(&home, &["one", "three"], &mut "n\n".as_bytes()).unwrap();
+        update_with(&home, &["one", "three"], &mut "n\n".as_bytes(), true).unwrap();
         let at = |name| version(&home, name);
         assert_eq!([at("one"), at("two"), at("three")], ["2.0", "1.0", "2.0"]);
 
         // One that is not there does not stop the other.
-        let err = update_with(&home, &["nope", "two"], &mut "n\n".as_bytes()).unwrap_err();
+        let err = update_with(&home, &["nope", "two"], &mut "n\n".as_bytes(), true).unwrap_err();
         assert_eq!(err.to_string(), "some updates failed");
         assert_eq!(at("two"), "2.0");
 
         // With nothing to update the network is not asked.
         let asked = web.asked(sync::ARCHIVE);
-        update_with(&home, &["nope", "none"], &mut "".as_bytes()).unwrap_err();
-        let err = update_with(&home, &["nope"], &mut "".as_bytes()).unwrap_err();
+        update_with(&home, &["nope", "none"], &mut "".as_bytes(), true).unwrap_err();
+        let err = update_with(&home, &["nope"], &mut "".as_bytes(), true).unwrap_err();
         assert!(err.to_string().starts_with("nope is not inserted"), "{err}");
         assert_eq!(web.asked(sync::ARCHIVE), asked);
     }
@@ -606,7 +674,7 @@ mod tests {
         web.on(&fake::file_url("away", "2.0"), Reply::Gone);
         let before = fake::contents(dir.path());
 
-        let err = update_with(&home, &[], &mut "".as_bytes()).unwrap_err();
+        let err = update_with(&home, &[], &mut "".as_bytes(), true).unwrap_err();
 
         assert_eq!(
             err.to_string(),
@@ -622,7 +690,7 @@ mod tests {
         web.release("tool", "2.0");
         web.on(sync::ARCHIVE, Reply::Status(404));
 
-        update_with(&home, &[], &mut "n\n".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "n\n".as_bytes(), true).unwrap();
 
         assert_eq!(command(&home, "tool"), "tool 2.0");
         assert!(home.defs().join("tool.toml").exists());
@@ -636,17 +704,272 @@ mod tests {
         web.release("tool", "2.0");
         let old = home.pkgs().join("tool").join("1.0");
 
-        update_with(&home, &[], &mut "".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "".as_bytes(), true).unwrap();
         assert_eq!(version(&home, "tool"), "1.0");
 
-        update_with(&home, &["tool"], &mut "n\n".as_bytes()).unwrap();
+        update_with(&home, &["tool"], &mut "y\nn\n".as_bytes(), true).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
-        assert_eq!((entry.version.as_str(), entry.keep), ("2.0", false));
+        assert_eq!((entry.version.as_str(), entry.keep), ("2.0", Keep::No));
         assert!(old.exists());
 
-        update_with(&home, &[], &mut "y\n".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "y\n".as_bytes(), true).unwrap();
         assert!(!old.exists());
         assert_eq!(command(&home, "tool"), "tool 2.0");
+    }
+
+    const LATEST: &str = "https://github.com/fake/tool/releases/latest";
+
+    fn keep(home: &Home, name: &str, keep: Keep) {
+        let mut lock = Lock::load(&home.lock()).unwrap();
+        lock.pkgs.get_mut(name).unwrap().keep = keep;
+        lock.save(&home.lock()).unwrap();
+    }
+
+    fn entry_of(home: &Home, name: &str) -> Entry {
+        Lock::load(&home.lock()).unwrap().pkgs[name].clone()
+    }
+
+    fn told_about(version: &str) -> Keep {
+        Keep::Tell(Some(version.into()))
+    }
+
+    /// The upgrade step alone, with `answers` typed on a terminal or `None` without one.
+    fn upgraded(home: &Home, names: &[&str], folder: &Path, answers: Option<&str>) -> Upgrades {
+        let lock = Lock::load(&home.lock()).unwrap();
+        let mut typed = answers.unwrap_or_default().as_bytes();
+        let input: Option<&mut dyn BufRead> = answers.is_some().then_some(&mut typed as _);
+        upgrade_all(home, &lock, names, folder, input)
+    }
+
+    /// `upgraded` for programs that are not apps.
+    fn run(home: &Home, names: &[&str], answers: Option<&str>) -> Upgrades {
+        upgraded(home, names, Path::new("/nowhere"), answers)
+    }
+
+    #[test]
+    fn a_quiet_program_is_not_looked_up() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["tool"]);
+        keep(&home, "tool", Keep::Quiet);
+        web.release("tool", "2.0");
+        let asked = web.asked(LATEST);
+
+        let done = run(&home, &[], Some(""));
+
+        assert!(done.is_fresh(), "{done:?}");
+        assert_eq!(web.asked(LATEST), asked);
+        assert_eq!(entry_of(&home, "tool").keep, Keep::Quiet);
+    }
+
+    #[test]
+    fn each_newer_version_is_told_once_and_nothing_is_updated() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["tool"]);
+        keep(&home, "tool", Keep::Tell(None));
+        // Nothing newer yet.
+        assert!(run(&home, &[], None).is_fresh());
+        assert_eq!(entry_of(&home, "tool").keep, Keep::Tell(None));
+
+        for latest in ["2.0", "2.1"] {
+            web.release("tool", latest);
+            let done = run(&home, &[], None);
+            assert_eq!(done.kept, [format!("tool 1.0 ({latest} is out)")]);
+            assert!(!done.is_fresh());
+            assert_eq!(entry_of(&home, "tool").keep, told_about(latest));
+
+            assert!(run(&home, &[], None).is_fresh(), "told already");
+        }
+        assert_eq!(command(&home, "tool"), "tool 1.0");
+        assert_eq!(web.asked(&fake::file_url("tool", "2.1")), 0);
+    }
+
+    #[test]
+    fn a_named_kept_program_stays_without_a_yes() {
+        let web = Web::new();
+        let (dir, home) = home_with(&web, &["tool"]);
+        web.release("tool", "2.0");
+        for kept in [Keep::Quiet, Keep::Tell(None), told_about("2.0")] {
+            keep(&home, "tool", kept);
+            let before = fake::contents(dir.path());
+            // No, Enter, closed input, and no terminal.
+            for answers in [Some("n\n"), Some("\n"), Some(""), None] {
+                let done = run(&home, &["tool"], answers);
+                assert_eq!((done.kept.len(), done.updated.len()), (1, 0));
+                assert!(done.problem().is_none());
+                assert_eq!(fake::contents(dir.path()), before, "{answers:?}");
+            }
+        }
+
+        // Input that is not a terminal is not an answer, whatever it says.
+        update_with(&home, &["tool"], &mut "y\n".as_bytes(), false).unwrap();
+        assert_eq!(entry_of(&home, "tool").keep, told_about("2.0"));
+        assert_eq!(version(&home, "tool"), "1.0");
+    }
+
+    #[test]
+    fn a_named_kept_program_with_a_yes_updates_and_is_no_longer_kept() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["one", "two"]);
+        keep(&home, "one", Keep::Quiet);
+        keep(&home, "two", told_about("2.0"));
+        web.release("one", "2.0");
+        web.release("two", "2.0");
+
+        let done = run(&home, &["one", "two"], Some("y\nyes\n"));
+
+        assert_eq!(done.updated, ["one 1.0 -> 2.0", "two 1.0 -> 2.0"]);
+        for name in ["one", "two"] {
+            assert_eq!(entry_of(&home, name).keep, Keep::No);
+            assert_eq!(command(&home, name), format!("{name} 2.0"));
+        }
+    }
+
+    #[test]
+    fn a_failed_update_of_a_kept_program_leaves_it_kept() {
+        let web = Web::new();
+        let (dir, home) = home_with(&web, &["tool"]);
+        keep(&home, "tool", told_about("2.0"));
+        web.release("tool", "2.0");
+        web.on(
+            &fake::file_url("tool", "2.0"),
+            Reply::Data(b"other".to_vec()),
+        );
+        let before = fake::contents(dir.path());
+
+        let done = run(&home, &["tool"], Some("y\n"));
+
+        assert_eq!(done.failed, ["tool"]);
+        assert_eq!(fake::contents(dir.path()), before);
+    }
+
+    /// The latest release is the kept version, or an older one: no question, still kept.
+    #[test]
+    fn a_kept_program_with_nothing_newer_stays_kept() {
+        let web = Web::new();
+        let (dir, home) = home_with(&web, &["tool"]);
+        keep(&home, "tool", Keep::Tell(None));
+        for latest in ["1.0", "1.0.0", "0.9"] {
+            web.release("tool", latest);
+            let before = fake::contents(dir.path());
+            assert!(run(&home, &[], None).is_fresh(), "{latest}");
+            let done = run(&home, &["tool"], Some("y\n"));
+            assert_eq!((done.kept.len(), done.updated.len()), (1, 0), "{latest}");
+            assert_eq!(fake::contents(dir.path()), before, "{latest}");
+        }
+    }
+
+    /// Which one is newer is not known, only that the latest release is another one.
+    #[test]
+    fn a_version_that_cannot_be_compared_is_told_once_and_asked_about() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["tool"]);
+        keep(&home, "tool", Keep::Tell(None));
+        web.release("tool", "1.0-2");
+
+        assert_eq!(run(&home, &[], None).kept, ["tool 1.0 (1.0-2 is out)"]);
+        assert!(run(&home, &[], None).is_fresh());
+        assert_eq!(run(&home, &["tool"], Some("n\n")).kept, ["tool"]);
+        let done = run(&home, &["tool"], Some("y\n"));
+        assert_eq!(done.updated, ["tool 1.0 -> 1.0-2"]);
+    }
+
+    #[test]
+    fn without_the_network_a_kept_program_is_missed_and_nothing_counts_as_told() {
+        let web = Web::new();
+        let (dir, home) = home_with(&web, &["tool"]);
+        let page = "https://keptaway.invalid/latest";
+        let def = fake::definition("tool")
+            .replace("repo = \"fake/tool\"\ntags = \"{version}\"\n", "")
+            + &format!("[vers]\ntext = \"{page}\"\n");
+        std::fs::write(home.defs().join("tool.toml"), def).unwrap();
+        web.on(page, Reply::Gone);
+        for (kept, names, missed) in [
+            (Keep::Quiet, &[][..], 0),
+            (Keep::Tell(None), &[], 1),
+            (Keep::Quiet, &["tool"], 1),
+        ] {
+            keep(&home, "tool", kept);
+            let before = fake::contents(dir.path());
+            let done = run(&home, names, Some("y\n"));
+            assert_eq!(done.unchecked.len(), missed);
+            assert_eq!(done.is_fresh(), missed == 0);
+            assert!(done.failed.is_empty() && done.kept.is_empty());
+            assert_eq!(fake::contents(dir.path()), before);
+        }
+    }
+
+    /// `Zed.app` of version `installed`, recorded as 1.0; the latest release is `latest`.
+    fn kept_app(installed: &str, latest: &str, keep: Keep) -> (tempfile::TempDir, Home, Web) {
+        let (dir, home) = home();
+        let plat = defs::platform_key();
+        std::fs::write(
+            home.defs().join("zed.toml"),
+            format!(
+                "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\nrepo = \"fake/zed\"\n\
+                 tags = \"{{version}}\"\n\
+                 [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
+            ),
+        )
+        .unwrap();
+        let app = dir.path().join("Applications/Zed.app");
+        apps::tests::app_with_version(&app, installed);
+        let mut zed = entry("1.0");
+        zed.keep = keep;
+        zed.file = "Zed.dmg".into();
+        zed.place = Place::App(app);
+        let mut lock = Lock::default();
+        lock.pkgs.insert("zed".into(), zed);
+        lock.save(&home.lock()).unwrap();
+        let web = Web::new();
+        web.release("zed", latest);
+        (dir, home, web)
+    }
+
+    /// A kept app that updated itself: what boy tells goes by the installed version.
+    #[test]
+    fn a_kept_app_that_updated_itself_is_recorded_and_stays_kept() {
+        // Quiet: not looked at.
+        let (dir, home, _web) = kept_app("1.1", "1.2", Keep::Quiet);
+        let folder = dir.path().join("Applications");
+        assert!(upgraded(&home, &[], &folder, None).is_fresh());
+        assert_eq!(version(&home, "zed"), "1.0");
+
+        // Named: the record is corrected, then the question.
+        let done = upgraded(&home, &["zed"], &folder, Some("n\n"));
+        assert_eq!(done.updated, ["zed 1.0 -> 1.1 (by itself)"]);
+        assert_eq!(done.kept, ["zed"]);
+        let zed = entry_of(&home, "zed");
+        assert_eq!((zed.version.as_str(), zed.keep), ("1.1", Keep::Quiet));
+
+        // Told: the record is corrected, and a release that is newer still is told once.
+        let (dir, home, _web) = kept_app("1.1", "1.2", Keep::Tell(None));
+        let folder = dir.path().join("Applications");
+        let done = upgraded(&home, &[], &folder, None);
+        assert_eq!(done.updated, ["zed 1.0 -> 1.1 (by itself)"]);
+        assert_eq!(done.kept, ["zed 1.1 (1.2 is out)"]);
+        let zed = entry_of(&home, "zed");
+        assert_eq!((zed.version.as_str(), zed.keep), ("1.1", told_about("1.2")));
+        assert!(upgraded(&home, &[], &folder, None).is_fresh());
+
+        // It updated itself to the latest: nothing to tell.
+        let (dir, home, _web) = kept_app("1.2", "1.2", Keep::Tell(None));
+        let done = upgraded(&home, &[], &dir.path().join("Applications"), None);
+        assert_eq!(done.updated, ["zed 1.0 -> 1.2 (by itself)"]);
+        assert!(done.kept.is_empty());
+        assert_eq!(entry_of(&home, "zed").keep, Keep::Tell(None));
+    }
+
+    #[test]
+    fn a_kept_app_ahead_of_the_release_or_not_comparable_is_not_told_about() {
+        let (dir, home, _web) = kept_app("1.0", "0.9", Keep::Tell(None));
+        assert!(upgraded(&home, &[], &dir.path().join("Applications"), None).is_fresh());
+
+        // As for any app: boy says so and changes nothing.
+        let (dir, home, _web) = kept_app("1.0", "1.1-beta", Keep::Tell(None));
+        let before = fake::contents(dir.path());
+        let done = upgraded(&home, &[], &dir.path().join("Applications"), None);
+        assert_eq!(done.failed, ["zed"]);
+        assert_eq!(fake::contents(dir.path()), before);
     }
 
     /// Hits the network; run with `cargo test -- --ignored`.
@@ -657,17 +980,17 @@ mod tests {
         insert::insert(&home, "jq", Some("1.7.1")).unwrap();
 
         // No answer to the cleanup question: old versions are kept.
-        update_with(&home, &[], &mut "".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "".as_bytes(), true).unwrap();
         let lock = Lock::load(&home.lock()).unwrap();
         assert_eq!(
             lock.pkgs["jq"].version, "1.7.1",
             "a kept version is left alone"
         );
 
-        update_with(&home, &["jq"], &mut "n\n".as_bytes()).unwrap();
+        update_with(&home, &["jq"], &mut "y\nn\n".as_bytes(), true).unwrap();
         let lock = Lock::load(&home.lock()).unwrap();
         assert_ne!(lock.pkgs["jq"].version, "1.7.1");
-        assert!(!lock.pkgs["jq"].keep);
+        assert_eq!(lock.pkgs["jq"].keep, Keep::No);
         assert!(
             home.pkgs().join("jq").join("1.7.1").exists(),
             "kept until answered yes"
@@ -675,7 +998,7 @@ mod tests {
         assert_eq!(stale_versions(&home, &lock).unwrap().len(), 1);
 
         // The next run asks again; `y` clears the old version.
-        update_with(&home, &[], &mut "y\n".as_bytes()).unwrap();
+        update_with(&home, &[], &mut "y\n".as_bytes(), true).unwrap();
         assert!(!home.pkgs().join("jq").join("1.7.1").exists());
     }
 }

@@ -6,13 +6,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use super::{check_commands, fetch};
+use super::{ask_tell, check_commands, fetch};
 use crate::apps;
 use crate::defs::{self, Def};
 use crate::from;
 use crate::home::Home;
 use crate::line::Step;
-use crate::lock::{Entry, Lock, Place};
+use crate::lock::{Entry, Keep, Lock, Place};
 use crate::pack::{Form, Opened};
 use crate::path as paths;
 use crate::rels::Release;
@@ -99,19 +99,22 @@ pub(super) fn take_over(
         bail!("{}", not_mine());
     }
 
-    let pinned = pin.is_some();
+    let keep = if pin.is_some() { Keep::Quiet } else { Keep::No };
+    let mark = keep.mark();
     if replace {
-        place_app(home, &release, pinned, &opened, Some(path), folder)?;
+        place_app(home, &release, keep, &opened, Some(path), folder)?;
     } else {
-        record_app(home, &installed, pinned, path)?;
+        record_app(home, &installed, keep, path)?;
     }
-    let pinned = if pinned { " (keep)" } else { "" };
     if replace {
-        println!("accept {name} {} -> {version}{pinned}", mine.version);
+        println!("accept {name} {} -> {version}{mark}", mine.version);
     } else {
-        println!("accept {name} {}{pinned}", mine.version);
+        println!("accept {name} {}{mark}", mine.version);
     }
     paths::say_others(home, name, &installed.bins);
+    if pin.is_some() {
+        ask_tell(home, name, Some(answers))?;
+    }
     Ok(())
 }
 
@@ -143,7 +146,7 @@ fn plan_take_over(
 pub(super) fn put_app(
     home: &Home,
     release: &Release,
-    pinned: bool,
+    keep: Keep,
     old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
@@ -156,7 +159,7 @@ pub(super) fn put_app(
     }
 
     let part = fetch(home, release)?;
-    install_app(home, release, pinned, &part, old_path, folder)?;
+    install_app(home, release, keep, &part, old_path, folder)?;
     if let Some(old) = old {
         let commands: Vec<String> = release.bins.iter().map(|(name, _)| name.clone()).collect();
         drop_old_links(home, old, &commands);
@@ -169,14 +172,14 @@ pub(super) fn put_app(
 fn install_app(
     home: &Home,
     release: &Release,
-    pinned: bool,
+    keep: Keep,
     part: &Path,
     old: Option<&Path>,
     folder: &Path,
 ) -> Result<()> {
     let opened = open(home, release, part)?;
     check_app(release, opened.app(), old)?;
-    place_app(home, release, pinned, &opened, old, folder)
+    place_app(home, release, keep, &opened, old, folder)
 }
 
 fn open(home: &Home, release: &Release, part: &Path) -> Result<Opened> {
@@ -211,7 +214,7 @@ fn check_app(release: &Release, app: &Path, old: Option<&Path>) -> Result<apps::
 fn place_app(
     home: &Home,
     release: &Release,
-    pinned: bool,
+    keep: Keep,
     opened: &Opened,
     old_path: Option<&Path>,
     folder: &Path,
@@ -227,14 +230,14 @@ fn place_app(
             apps::check_intact(copy)?;
             stop::check()
         },
-        |path| record_app(home, release, pinned, path),
+        |path| record_app(home, release, keep, path),
     )
 }
 
 /// Point the app's commands at the files inside the app at `path`, and record it.
 /// These are the only absolute links boy makes: the app is outside the boy folder.
 /// On an error the links are left as they were.
-fn record_app(home: &Home, release: &Release, pinned: bool, path: &Path) -> Result<()> {
+fn record_app(home: &Home, release: &Release, keep: Keep, path: &Path) -> Result<()> {
     let mut linked = Vec::new();
     let mut undo = Undo::default();
     for (command, file) in &release.bins {
@@ -243,7 +246,7 @@ fn record_app(home: &Home, release: &Release, pinned: bool, path: &Path) -> Resu
     }
     let entry = Entry {
         version: release.version.clone(),
-        keep: pinned,
+        keep,
         file: release.file.clone(),
         bins: linked,
         place: Place::App(path.to_path_buf()),
@@ -363,7 +366,7 @@ mod tests {
             ))
             .unwrap();
             let release = Release::of(&def, "2.0").unwrap();
-            let err = install_app(&home, &release, false, &dmg, None, &folder);
+            let err = install_app(&home, &release, Keep::No, &dmg, None, &folder);
             assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
             assert!(!home.lock().exists());
             err.unwrap_err().to_string()
@@ -478,7 +481,7 @@ mod tests {
         assert_ne!(entry.version, "4.1.4");
         assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), entry.version);
         assert_eq!(entry.app(), Some(app.as_path()));
-        assert!(!entry.keep);
+        assert_eq!(entry.keep, Keep::No);
 
         // Deleted by hand: inserted once more.
         std::fs::remove_dir_all(&app).unwrap();
@@ -489,17 +492,20 @@ mod tests {
         // The same version: recorded, the app is not touched.
         let third = Home::at(dir.path().join("third"));
         let before = std::fs::metadata(&app).unwrap().modified().unwrap();
-        let mut yes: &[u8] = b"y\n";
+        // Asked for by name it is kept, and a second question comes.
+        let mut yes: &[u8] = b"y\ny\n";
         insert_into(
             &third,
             "transmission",
-            None,
+            Some(&entry.version),
             &folder,
             Some(&mut yes),
             &mut None,
         )
         .unwrap();
-        assert_eq!(lock_of(&third).unwrap().version, entry.version);
+        let taken = lock_of(&third).unwrap();
+        assert_eq!(taken.version, entry.version);
+        assert_eq!(taken.keep, Keep::Tell(None));
         assert_eq!(std::fs::metadata(&app).unwrap().modified().unwrap(), before);
         assert_eq!(
             std::fs::read_link(third.bins().join("transmission")).unwrap(),
@@ -525,13 +531,13 @@ mod tests {
         let release = Release::of(&def, "2.0").unwrap();
         let old = Entry {
             version: "1.0".into(),
-            keep: false,
+            keep: Keep::No,
             file: "Zed.dmg".into(),
             bins: Vec::new(),
             place: Place::App(app.to_path_buf()),
         };
 
-        let err = put_app(&home, &release, false, Some(&old), &folder)
+        let err = put_app(&home, &release, Keep::No, Some(&old), &folder)
             .unwrap_err()
             .to_string();
 
@@ -553,7 +559,7 @@ mod tests {
         std::fs::write(home.defs().join("zed.toml"), def).unwrap();
         let mut lock = Lock::default();
         let mut entry = app_entry(&app, &[]);
-        entry.keep = true;
+        entry.keep = Keep::Tell(Some("1.1".into()));
         lock.pkgs.insert("zed".into(), entry.clone());
         lock.save(&home.lock()).unwrap();
         let web = Web::new();
@@ -595,7 +601,7 @@ mod tests {
     fn app_entry(app: &Path, commands: &[&str]) -> Entry {
         Entry {
             version: "1.0".into(),
-            keep: false,
+            keep: Keep::No,
             file: "Zed.dmg".into(),
             bins: commands.iter().map(|c| c.to_string()).collect(),
             place: Place::App(app.to_path_buf()),
@@ -620,7 +626,7 @@ mod tests {
         let (_dir, home, folder, app) = app_setup();
         let release = app_release("zed = \"Contents/cli\"");
 
-        record_app(&home, &release, false, &app).unwrap();
+        record_app(&home, &release, Keep::No, &app).unwrap();
 
         let at = home.bins().join("zed");
         assert_eq!(std::fs::read_link(&at).unwrap(), app.join("Contents/cli"));
@@ -640,7 +646,7 @@ mod tests {
         // `b` cannot be linked: a file is in the way.
         std::fs::write(home.bins().join("b"), "mine").unwrap();
 
-        assert!(record_app(&home, &release, false, &app).is_err());
+        assert!(record_app(&home, &release, Keep::No, &app).is_err());
 
         let a = std::fs::read_link(home.bins().join("a")).unwrap();
         assert_eq!(a, before);
@@ -661,7 +667,7 @@ mod tests {
         link(Path::new("../pkgs/foo/1.0/zed"), &home.bins().join("zed")).unwrap();
         let before = crate::http::fake::contents(dir.path());
 
-        let err = super::super::put(&home, &release, false, None, &folder).unwrap_err();
+        let err = super::super::put(&home, &release, Keep::No, None, &folder).unwrap_err();
 
         assert_eq!(
             err.to_string(),
@@ -676,7 +682,7 @@ mod tests {
         let (_dir, home, _folder, app) = app_setup();
         let release =
             app_release("a = \"Contents/cli\", b = \"Contents/other\", c = \"Contents/cli\"");
-        record_app(&home, &release, false, &app).unwrap();
+        record_app(&home, &release, Keep::No, &app).unwrap();
         // `c` was taken over by something else since.
         link(Path::new("elsewhere"), &home.bins().join("c")).unwrap();
 

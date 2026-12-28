@@ -20,6 +20,7 @@ phrases! {
     ANOTHER_BOY = "another boy is busy";
     ALREADY = "it is already there";
     KEPT = "it is kept as it is";
+    AS_USUAL = "it updates as usual";
     LEFT_OVER = "these are left over";
     GONE = "it was already gone";
     IN_PLACE = "it is left in place";
@@ -28,6 +29,8 @@ phrases! {
     TO_TRASH = "move them to Trash?";
     TAKE_OVER = "take over this app?";
     REPLACE = "take over, replace?";
+    TELL = "tell about updates?";
+    UPDATE_KEPT = "it is kept, update?";
     NOBODY = "nobody to ask, kept";
     // What is wrong.
     STOPPED = "stopped by the user";

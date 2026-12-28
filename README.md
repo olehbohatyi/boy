@@ -13,15 +13,19 @@ $ boy i ripgrep just jq@1.7.1
 insert ripgrep 16.0.0
 insert just 1.60.0
 insert jq 1.7.1 (keep)
+tell about updates? [y/N] y
 
 $ boy l
-jq       1.7.1   keep
+jq       1.7.1   keep, tell
 just     1.60.0
 ripgrep  16.0.0
 
 $ boy u jq
 looking for updates
+jq 1.7.1 -> 1.8.2
+it is kept, update? [y/N] y
 update jq 1.7.1 -> 1.8.2
+it updates as usual
 
 jq 1.7.1
 clear old versions? [Y/n]
@@ -72,9 +76,9 @@ boy i [name]@[vers]
 | `boy s` | show every program there is |
 | `boy s json` | search names, descriptions and commands |
 | `boy u` | update everything that is not kept, then offer to remove old versions |
-| `boy u jq just` | update only these, kept ones too, and no longer keep them |
+| `boy u jq just` | update only these; for a kept one it asks first, and with yes no longer keeps it |
 
-A kept version stays until you name it. So `boy i jq@1.7.1` is also the way back when a new version is bad.
+A kept version stays until you name it and say yes. So `boy i jq@1.7.1` is also the way back when a new version is bad. It asks `tell about updates?`: with yes, `boy u` tells once about each newer version, `retain jq 1.7.1 (1.8.2 is out)`; with no, it stays silent. To change the answer, run the same command again.
 
 ### Several programs at once
 

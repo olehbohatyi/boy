@@ -22,7 +22,7 @@ cargo test -- --ignored   # tests that hit the network
   - `src/defs/rule.rs`: what a definition must obey, checked when it is read.
   - `src/defs/name.rs`: names, versions, platform keys and tag patterns.
 - `src/rels.rs`: `Release`, a definition with its version filled in: link, file, paths, commands, checksum. The only place that fills placeholders for an install; the code after it sees no templates.
-- `src/lock.rs`: `lock.toml`.
+- `src/lock.rs`: `lock.toml`; `Keep` is whether a program is kept and whether `boy u` tells about newer versions (PRD §8, A kept program).
 - `src/talk.rs`: talking to the user: questions, colours, paths with `~` (`show`), and the macros `warn!` for every warning and `note!` for any other message that may come while a line is drawn.
 - `src/text.rs`: the phrases that are always the same, each of 19 characters (a test counts them). A message is a short line with the names in it, then its phrases, each on a line of its own (PRD §8, Wording); `talk::told` prints an error that way.
 - `src/path.rs`: the same command in another folder of `PATH`, said after an insert.

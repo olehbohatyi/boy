@@ -190,7 +190,7 @@ mod tests {
     fn entry(version: &str) -> Entry {
         Entry {
             version: version.into(),
-            keep: false,
+            keep: crate::lock::Keep::No,
             file: String::new(),
             bins: Vec::new(),
             place: Place::Pkgs,
