@@ -57,12 +57,14 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
 - The default location on first install is `~/.boy`.
 - **One boy at a time:** a command that changes the home (`i`, `r`, `u`, and the first `s`, which fetches the registry) locks the home folder until it ends. Another one prints `another boy is busy` and waits. The system lets go of the lock however boy ends. `boy l` and `boy s` only read and do not wait.
 - Under the lock nobody else uses `temp/`, so boy first deletes what a killed boy left there, and unmounts an image it left mounted. A program that was set aside there stays: it may be the only copy.
-- `lock.toml` records each package in a table of its own name: `vers`, the version, `keep = true` when boy keeps this version (section 8; without it boy updates the program), the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over:
+- `lock.toml` records each package in a table of its own name: `vers`, the version, `keep = true` when boy keeps this version (section 8; without it boy updates the program), `tell = true` when `boy u` tells about newer versions of a kept program, `said`, the last version it told about, the release file it came from, and the symlinks it created. For an app (section 6.5) it also records `kind = "app"` and the full path of the `.app` it copied or took over:
 
   ```toml
   [jq]
   vers = "1.7.1"
   keep = true
+  tell = true
+  said = "1.8.2"
   file = "jq-macos-amd64"
   bins = ["jq"]
 
@@ -74,7 +76,7 @@ boy itself is built with a low `MACOSX_DEPLOYMENT_TARGET` (10.12 for Intel; 11.0
   path = "/Applications/Zed.app"
   ```
 
-  boy 0.8.6 and older wrote `[pkgs.<name>]` tables and `pinned` instead of `keep`. boy still reads that form, and the next insert, update or remove writes the file in the form above. A boy older than 0.8.7 does not read the new form: it sees nothing installed. boy 0.8.7 to 0.8.12 wrote `version` instead of `vers`, and `keep = false` too; boy still reads that, but those versions cannot read `vers`.
+  boy 0.8.6 and older wrote `[pkgs.<name>]` tables and `pinned` instead of `keep`. boy still reads that form, and the next insert, update or remove writes the file in the form above. A boy older than 0.8.7 does not read the new form: it sees nothing installed. boy 0.8.7 to 0.8.12 wrote `version` instead of `vers`, and `keep = false` too; boy still reads that, but those versions cannot read `vers`. `tell` and `said` are written only when they are there: a program kept by an older boy is quiet.
 - The one place outside the boy folder boy ever writes is `/Applications`, and only for `kind = "app"`. Besides that app, boy removes only the traces a definition lists in `[data]` (section 6.6), only when the user says yes, and moves them to `~/.Trash`, which is the other place outside the boy folder it writes to.
 
 ## 6. Registry
@@ -475,7 +477,7 @@ macos-arm64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
   - **A newer release** (newer than the installed version, for example after the app was not opened for a while): boy replaces the app in the same way as on insert, but not while it is running: it asks to quit it first.
   - **The same version:** nothing to do.
   - **The app is gone** from its recorded path: boy says so; it does not install it again on its own. `boy i <name>` does, a kept app in its kept version.
-  - A kept app (`boy i <name>@<version>`, `keep = true`) is left alone by `boy u`, as any kept program; that is how to keep boy from updating an app. `boy i <name>@<version>` works as for any program.
+  - A kept app (`boy i <name>@<version>`, `keep = true`) is not updated by `boy u`, as any kept program (section 8, A kept program); that is how to keep boy from updating an app. Without `tell` boy does not look at it at all. With `tell`, or in `boy u <name>`, boy goes by the installed version here too: when the app updated itself, boy corrects the record, says so, and the app stays kept, now in that version; a release is told about or offered only when it is newer than the installed version. `boy i <name>@<version>` works as for any program.
 - **Not in v1:** `.tar.gz` and other archives for an app, `.pkg` installers, the App Store, and apps outside `/Applications`.
 
 ### 6.6 Traces of a program
@@ -548,11 +550,11 @@ boy i [name]@[vers]
 
 An unknown command points to it and exits with 2. There is no `--help` and no `--version`.
 
-**Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` and the `boy:` of a warning are yellow, and the `boy:` of an error is red. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
+**Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` (with `tell`) and the `boy:` of a warning are yellow, and the `boy:` of an error is red. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
 
 **Wording:** all output is in small letters, except names.
 
-- A result is a six-letter word and what it is about: `insert`, `remove`, `update`, `switch` (to another version), `accept` (an app taken over), `retain` (now kept), `create` (`init.sh`), `failed` (not updated) and `missed` (not checked, no network).
+- A result is a six-letter word and what it is about: `insert`, `remove`, `update`, `switch` (to another version), `accept` (an app taken over), `retain` (now kept, or kept while a newer version is out), `create` (`init.sh`), `failed` (not updated) and `missed` (not checked, no network).
 - A phrase that is always the same has 19 characters, like a line of the help. The phrases are together in `src/text.rs`, and a test counts them.
 - What has a name, a version or a path in it is a short line of its own above the phrase. An error or a warning starts with `boy:`; what to do comes last:
 
@@ -581,12 +583,12 @@ zed 1.33.0  ━━━━━━━━━━━━────────   62%  
 | Command | Behavior |
 |---|---|
 | `boy i <name>` | Install the latest version and record it in `lock.toml`. |
-| `boy i <name>@<version>` | Install that exact version and keep it (`keep = true`). If another version is installed, switch to this one and delete the old one (this is the rollback). |
+| `boy i <name>@<version>` | Install that exact version and keep it (`keep = true`). If another version is installed, switch to this one and delete the old one (this is the rollback). Then ask whether to tell about updates. |
 | `boy r <name>` | Remove the package folder and its symlinks, and drop it from `lock.toml`. For an app, also delete its `.app` from `/Applications`. If the definition has `[data]`, then ask whether to move its traces to the Trash too (section 6.6). |
 | `boy l` | List installed packages with their versions, marking kept ones. |
 | `boy s [query]` | Search the local registry copy by name, description and commands, ignoring case; without a query, list every program. No network, except that the very first search fetches the registry. |
-| `boy u` | Refresh the registry, update every package that is not kept, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
-| `boy u <name>` | Update one package. This also clears its `keep`. |
+| `boy u` | Refresh the registry, update every package that is not kept, tell about newer versions of the kept ones that have `tell`, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
+| `boy u <name>` | Update one package. For a kept one, ask first; with yes it is no longer kept. |
 
 **Several names:** `boy i`, `boy r` and `boy u` take any number of names, `boy i jq bat@0.25.0`, and do them one after another; the same word given twice counts once. One that fails is said, `failed <name>` and why, and the others go on. The command then ends with an error, `some inserts failed`, `some removes failed` or `some updates failed`. The registry is asked for at most once, also when that fails. `boy r` asks one question about the traces of all the removed programs, at the end. With a single name its error is the error of the command.
 
@@ -636,11 +638,12 @@ check order in PATH
 
 Nothing is said when `bins/` is not on `PATH` yet, or when the other file is a link to the one boy runs.
 
-`boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`. With nothing installed it prints `nothing is inserted`.
+`boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`, or `keep, tell` when `boy u` tells about newer versions. With nothing installed it prints `nothing is inserted`.
 
 ```
+bat        0.25.0  keep
 hyperfine  2.0.0
-jq         1.7.1   keep
+jq         1.7.1   keep, tell
 just       1.59.0
 ```
 
@@ -666,6 +669,56 @@ remove just 1.58.0
 ```
 
 Answering `n` keeps the old versions, and the next `boy u` asks again. An empty answer means yes; no answer at all (closed input, for example in a script) keeps them. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site.
+
+**A kept program:** some programs are kept for good, because newer versions do not work well here, and some only until a bug is fixed. So for each one the user chooses whether to hear about newer versions. After `boy i <name>@<version>` inserted a version, switched to it, took over an app or kept what was there, boy asks; the default is no. The same command for a version that is kept already asks again, which is how to change the answer. `boy i <name>` does not ask.
+
+```
+$ boy i jq@1.7.1
+switch jq 1.8.2 -> 1.7.1 (keep)
+tell about updates? [y/N] y
+
+$ boy i bat@0.25.0
+bat 0.25.0
+it is kept as it is
+tell about updates? [y/N] n
+```
+
+- **No:** `boy u` does not mention the program and does not ask the network about it.
+- **Yes:** `boy u` looks for the latest version, updates nothing, and tells about each newer version once. It remembers the last one it told about (`said`), so the next run is silent until another one is out.
+
+```
+$ boy u
+looking for updates
+retain jq 1.7.1 (1.8.2 is out)
+
+$ boy u
+looking for updates
+everything is fresh
+```
+
+`boy u <name>` shows both versions of a kept program and asks; the default is no, and then nothing changes. With yes boy updates it, and it is no longer kept. When nothing is newer, it stays kept.
+
+```
+$ boy u bat
+looking for updates
+bat 0.25.0 -> 0.26.1
+it is kept, update? [y/N] y
+update bat 0.25.0 -> 0.26.1
+it updates as usual
+
+bat 0.25.0
+clear old versions? [Y/n] y
+remove bat 0.25.0
+
+$ boy u just
+looking for updates
+just 1.59.0
+it is kept as it is
+```
+
+Without a terminal boy asks neither question: a program that is kept now is quiet, one that was kept already stays as it was, and `boy u <name>` prints both versions and `nobody to ask, kept`.
+
+A latest release that is older than the kept version is not told about or offered. When the two cannot be compared (`2.98.0-1`), boy does not say which one is newer, only that the other one is out, once; for an app it says that it cannot compare them, as for any app (section 6.5). When the network does not answer, the program is `missed` like any other, and nothing counts as told.
 
 ## 9. Install and Self-Update
 

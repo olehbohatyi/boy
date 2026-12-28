@@ -15,29 +15,36 @@ use crate::home::{self, Home, Part};
 use crate::http;
 use crate::init;
 use crate::line::Step;
-use crate::lock::{Entry, Lock, Place};
+use crate::lock::{Entry, Keep, Lock, Place};
 use crate::pack::{self, Form};
 use crate::path;
 use crate::rels::{self, Check, Release};
 use crate::stop;
 use crate::sums;
 use crate::sync;
-use crate::talk::{show, told};
+use crate::talk::{self, show, told};
 use crate::text;
 use crate::undo::{Undo, link};
 
 /// Install each of `names`: the latest release, or with `name@version` that exact version,
-/// pinned. One that fails does not stop the others.
+/// kept. One that fails does not stop the others.
 pub fn insert_all(home: &Home, names: &[&str]) -> Result<()> {
+    let mut stdin = std::io::stdin().lock();
+    let tty = std::io::stdin().is_terminal();
+    insert_each(home, names, if tty { Some(&mut stdin) } else { None })
+}
+
+/// `insert_all` with the answers read from `answers`: `None` when there is no terminal.
+fn insert_each(home: &Home, names: &[&str], mut answers: Option<&mut dyn BufRead>) -> Result<()> {
     let mut fetched = None;
     for_each(names, text::SOME_INSERTS, |arg| {
         let (name, pin) = match arg.split_once('@') {
             Some((name, version)) => (name, Some(version)),
             None => (arg, None),
         };
-        let mut stdin = std::io::stdin().lock();
-        let tty = std::io::stdin().is_terminal();
-        let answers: Option<&mut dyn BufRead> = if tty { Some(&mut stdin) } else { None };
+        let answers = answers
+            .as_mut()
+            .map(|input| &mut **input as &mut dyn BufRead);
         insert_into(
             home,
             name,
@@ -92,24 +99,27 @@ fn insert_into(
     let mut lock = Lock::load(&home.lock())?;
     // With another version installed, `name@version` switches to it (the rollback path).
     let mut previous: Option<Entry> = None;
+    // Asked for by name, a version is kept, and quiet until the user says to tell.
+    let mut keep = if pin.is_some() { Keep::Quiet } else { Keep::No };
     let (mut again, mut kept) = (false, None);
     if let Some(entry) = lock.pkgs.get_mut(name) {
         match pin {
             Some(version) if version == entry.version => {
-                if entry.keep {
+                if entry.keep.is_on() {
                     println!("{name} {version}\n{}", text::KEPT);
                 } else {
-                    entry.keep = true;
+                    entry.keep = keep;
                     lock.save(&home.lock())?;
                     println!("retain {name} {version}");
                 }
-                return Ok(());
+                return ask_tell(home, name, answers);
             }
             Some(_) => previous = Some(entry.clone()),
             // The user deleted the app: it is inserted once more, a kept one as it was.
             None if entry.app().is_some_and(is_gone) => {
                 again = true;
-                kept = entry.keep.then(|| entry.version.clone());
+                keep = entry.keep.clone();
+                kept = keep.is_on().then(|| entry.version.clone());
                 previous = Some(entry.clone());
             }
             None => {
@@ -131,12 +141,11 @@ fn insert_into(
         None => {}
     }
 
-    let pin = pin.or(kept.as_deref());
-    let release = from::release(&def, pin)?;
-    put(home, &release, pin.is_some(), previous.as_ref(), folder)?;
+    let mark = keep.mark();
+    let release = from::release(&def, pin.or(kept.as_deref()))?;
+    put(home, &release, keep, previous.as_ref(), folder)?;
     let version = &release.version;
 
-    let pinned = if pin.is_some() { " (keep)" } else { "" };
     let note = def.init.as_ref().and_then(|init| init.note.clone());
     match previous {
         Some(old) if !again => {
@@ -144,15 +153,40 @@ fn insert_into(
             if def.main.kind == Kind::Cli {
                 home.drop_version(name, &old.version);
             }
-            println!("switch {name} {} -> {version}{pinned}", old.version);
+            println!("switch {name} {} -> {version}{mark}", old.version);
         }
         _ => {
-            println!("insert {name} {version}{pinned}");
+            println!("insert {name} {version}{mark}");
             path::say_others(home, name, &release.bins);
         }
     }
     if let Some(note) = note {
         println!("{note}");
+    }
+    // Only for a version asked for now: a kept app that is back is kept as it was.
+    if pin.is_some() {
+        ask_tell(home, name, answers)?;
+    }
+    Ok(())
+}
+
+/// Ask whether `boy u` tells about newer versions of `name`, which is kept, and record the
+/// answer. Without a terminal it stays as it is.
+fn ask_tell(home: &Home, name: &str, answers: Option<&mut dyn BufRead>) -> Result<()> {
+    let Some(mut answers) = answers else {
+        return Ok(());
+    };
+    let tell = talk::ask(&format!("{} [y/N] ", text::TELL), false, &mut answers);
+    stop::check()?;
+    let mut lock = Lock::load(&home.lock())?;
+    if let Some(entry) = lock.pkgs.get_mut(name) {
+        entry.keep = match (tell, &entry.keep) {
+            // It told already: what was said is not said again.
+            (true, Keep::Tell(_)) => return Ok(()),
+            (true, _) => Keep::Tell(None),
+            (false, _) => Keep::Quiet,
+        };
+        lock.save(&home.lock())?;
     }
     Ok(())
 }
@@ -167,7 +201,7 @@ fn is_gone(path: &Path) -> bool {
 pub fn put(
     home: &Home,
     release: &Release,
-    pinned: bool,
+    keep: Keep,
     old: Option<&Entry>,
     folder: &Path,
 ) -> Result<()> {
@@ -179,14 +213,14 @@ pub fn put(
     ours.extend(old.and_then(Entry::app).map(Path::to_path_buf));
     check_commands(home, release, &ours)?;
     match release.kind {
-        Kind::Cli => put_version(home, release, pinned),
-        Kind::App => bundle::put_app(home, release, pinned, old, folder),
+        Kind::Cli => put_version(home, release, keep),
+        Kind::App => bundle::put_app(home, release, keep, old, folder),
     }
 }
 
 /// Download, verify and unpack one version into `pkgs/<name>/<version>/`, point the
 /// links at it and record it in the lock. Other versions in `pkgs/<name>/` stay.
-fn put_version(home: &Home, release: &Release, pinned: bool) -> Result<()> {
+fn put_version(home: &Home, release: &Release, keep: Keep) -> Result<()> {
     let Release { name, version, .. } = release;
     if version == defs::HOME {
         bail!("`{version}` is not a valid version");
@@ -206,14 +240,14 @@ fn put_version(home: &Home, release: &Release, pinned: bool) -> Result<()> {
         let _ = std::fs::remove_dir_all(&stage);
         return Err(e);
     }
-    place(home, release, pinned, stage)
+    place(home, release, keep, stage)
 }
 
 /// Move a release unpacked in `stage`, in `temp/`, into `pkgs/<name>/<version>/` and make
 /// it the installed one: links, `home`, `init.sh` and the lock change together. On an
 /// error the links and `home` go back to where they pointed, `init.sh` to what it held, a
 /// version folder that was there before comes back, and nothing of the release is left.
-fn place(home: &Home, release: &Release, pinned: bool, stage: PathBuf) -> Result<()> {
+fn place(home: &Home, release: &Release, keep: Keep, stage: PathBuf) -> Result<()> {
     let Release { name, version, .. } = release;
     let pkg = home.pkgs().join(name);
     let pkg_dir = pkg.join(version);
@@ -269,7 +303,7 @@ fn place(home: &Home, release: &Release, pinned: bool, stage: PathBuf) -> Result
         name.to_string(),
         Entry {
             version: version.to_string(),
-            keep: pinned,
+            keep,
             file: release.file.clone(),
             bins: linked,
             place: Place::Pkgs,
@@ -557,7 +591,7 @@ mod tests {
             "x".into(),
             Entry {
                 version: "0.9".into(),
-                keep: false,
+                keep: Keep::No,
                 file: "x".into(),
                 bins: vec!["x".into()],
                 place: Place::Pkgs,
@@ -570,7 +604,7 @@ mod tests {
         std::fs::write(stage.join("x"), "new").unwrap();
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
 
-        assert!(place(&home, &release, false, stage).is_err());
+        assert!(place(&home, &release, Keep::No, stage).is_err());
 
         assert_eq!(
             std::fs::read_link(home.bins().join("x")).unwrap(),
@@ -616,7 +650,7 @@ mod tests {
         // All goes well: the new files are there, and nothing else is left.
         let (_dir, home, stage) = ready_to_place();
         let file = old_folder(&home);
-        place(&home, &release, false, stage).unwrap();
+        place(&home, &release, Keep::No, stage).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
         assert_eq!(count(home.temp()), 0);
 
@@ -624,7 +658,7 @@ mod tests {
         let (_dir, home, stage) = ready_to_place();
         let file = old_folder(&home);
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
-        assert!(place(&home, &release, false, stage).is_err());
+        assert!(place(&home, &release, Keep::No, stage).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
         assert_eq!((count(home.temp()), count(home.bins())), (0, 0));
 
@@ -632,7 +666,7 @@ mod tests {
         let (_dir, home, stage) = ready_to_place();
         let file = old_folder(&home);
         std::fs::remove_dir_all(&stage).unwrap();
-        assert!(place(&home, &release, false, stage).is_err());
+        assert!(place(&home, &release, Keep::No, stage).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
         assert_eq!((count(home.temp()), count(home.bins())), (0, 0));
     }
@@ -644,14 +678,14 @@ mod tests {
         // `pkgs/x` cannot be made: a file has its name.
         let (_dir, home, stage) = ready_to_place();
         std::fs::write(home.pkgs().join("x"), "a file").unwrap();
-        assert!(place(&home, &release, false, stage).is_err());
+        assert!(place(&home, &release, Keep::No, stage).is_err());
         assert_eq!(count(home.temp()), 0);
         assert!(home.pkgs().join("x").is_file());
 
         // The lock cannot be saved: the folder of the program goes too.
         let (_dir, home, stage) = ready_to_place();
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
-        assert!(place(&home, &release, false, stage).is_err());
+        assert!(place(&home, &release, Keep::No, stage).is_err());
         assert_eq!((count(home.temp()), count(home.pkgs())), (0, 0));
     }
 
@@ -724,14 +758,14 @@ mod tests {
         web.release("two", "2.0");
 
         let names = ["nope", "one", "none", "two@1.0"];
-        let err = insert_all(&home, &names).unwrap_err();
+        let err = insert_each(&home, &names, None).unwrap_err();
 
         assert_eq!(err.to_string(), "some inserts failed");
         let lock = Lock::load(&home.lock()).unwrap();
         let there: Vec<_> = lock
             .pkgs
             .iter()
-            .map(|(name, e)| (name.as_str(), e.version.as_str(), e.keep))
+            .map(|(name, e)| (name.as_str(), e.version.as_str(), e.keep.is_on()))
             .collect();
         assert_eq!(there, [("one", "1.0", false), ("two", "1.0", true)]);
         // The registry is fetched once, not for each unknown name.
@@ -739,7 +773,7 @@ mod tests {
 
         // Also when it cannot be fetched.
         web.on(sync::ARCHIVE, Reply::Status(404));
-        let err = insert_all(&home, &["nope", "none", "one"]).unwrap_err();
+        let err = insert_each(&home, &["nope", "none", "one"], None).unwrap_err();
         assert_eq!(err.to_string(), "some inserts failed");
         assert_eq!(web.asked(sync::ARCHIVE), 2);
     }
@@ -807,7 +841,7 @@ mod tests {
         insert(&home, "tool", None).unwrap();
 
         let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
-        assert_eq!((entry.version.as_str(), entry.keep), ("1.1", false));
+        assert_eq!((entry.version.as_str(), entry.keep.is_on()), ("1.1", false));
         let command = home.bins().join("tool");
         assert_eq!(std::fs::read_to_string(&command).unwrap(), "tool 1.1");
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
@@ -815,10 +849,54 @@ mod tests {
         insert(&home, "tool", Some("1.0")).unwrap();
 
         let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
-        assert_eq!((entry.version.as_str(), entry.keep), ("1.0", true));
+        assert_eq!((entry.version.as_str(), entry.keep.is_on()), ("1.0", true));
         assert_eq!(std::fs::read_to_string(&command).unwrap(), "tool 1.0");
         assert!(!home.pkgs().join("tool").join("1.1").exists());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_version_asked_for_by_name_asks_whether_to_tell() {
+        let (_d, home) = home_with("tool");
+        let web = Web::new();
+        web.release("tool", "1.0");
+        web.release("tool", "1.1");
+        // The answers that were not read, and how the program is kept.
+        let insert = |pin: Option<&str>, answers: Option<&str>| {
+            let mut left = answers.unwrap_or_default().as_bytes();
+            let input: Option<&mut dyn BufRead> = answers.is_some().then_some(&mut left as _);
+            insert_into(&home, "tool", pin, Path::new("/nowhere"), input, &mut None).unwrap();
+            let keep = Lock::load(&home.lock()).unwrap().pkgs["tool"].keep.clone();
+            (left.len(), keep)
+        };
+        let said = Keep::Tell(Some("1.1".into()));
+        let tell_said = || {
+            let mut lock = Lock::load(&home.lock()).unwrap();
+            lock.pkgs.get_mut("tool").unwrap().keep = said.clone();
+            lock.save(&home.lock()).unwrap();
+        };
+
+        // Without a version there is no question, on insert and when it is there already.
+        assert_eq!(insert(None, Some("y\n")), (2, Keep::No));
+        assert_eq!(insert(None, Some("y\n")), (2, Keep::No));
+        // The version that is there is kept from now on.
+        assert_eq!(insert(Some("1.1"), Some("y\n")), (0, Keep::Tell(None)));
+        // A switch asks anew, and only a yes means yes.
+        assert_eq!(insert(Some("1.0"), Some("\n")), (0, Keep::Quiet));
+        // Kept already: the same command changes the answer.
+        assert_eq!(insert(Some("1.0"), Some("y\n")), (0, Keep::Tell(None)));
+        assert_eq!(insert(Some("1.0"), Some("n\n")), (0, Keep::Quiet));
+        assert_eq!(insert(Some("1.0"), None), (0, Keep::Quiet));
+        // Still a yes: what was told is not told again. Without a terminal nothing changes.
+        tell_said();
+        assert_eq!(insert(Some("1.0"), Some("y\n")), (0, said.clone()));
+        assert_eq!(insert(Some("1.0"), None), (0, said.clone()));
+        // Without a terminal a new version is quiet.
+        assert_eq!(insert(Some("1.1"), None), (0, Keep::Quiet));
+
+        // A first insert.
+        crate::cmds::remove::remove_from(&home, "tool", Path::new("/nowhere")).unwrap();
+        assert_eq!(insert(Some("1.0"), Some("y\n")), (0, Keep::Tell(None)));
     }
 
     /// Without `sums` the hash comes from the release page on GitHub. One that does not
@@ -1000,13 +1078,19 @@ mod tests {
         let home = Home::at(dir.path());
         insert(&home, "jq", Some("1.7.1")).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["jq"].clone();
-        assert_eq!((entry.version.as_str(), entry.keep), ("1.7.1", true));
+        assert_eq!(
+            (entry.version.as_str(), entry.keep.is_on()),
+            ("1.7.1", true)
+        );
         assert!(home.pkgs().join("jq").join("1.7.1").join("jq").exists());
 
         // Another version switches to it and drops the old one.
         insert(&home, "jq", Some("1.8.2")).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["jq"].clone();
-        assert_eq!((entry.version.as_str(), entry.keep), ("1.8.2", true));
+        assert_eq!(
+            (entry.version.as_str(), entry.keep.is_on()),
+            ("1.8.2", true)
+        );
         assert!(!home.pkgs().join("jq").join("1.7.1").exists());
         assert_eq!(
             std::fs::read_link(home.bins().join("jq")).unwrap(),

@@ -184,7 +184,7 @@ mod tests {
             name.into(),
             Entry {
                 version: version.into(),
-                keep: false,
+                keep: crate::lock::Keep::No,
                 file: String::new(),
                 bins: vec![name.into()],
                 place: Place::Pkgs,
@@ -363,7 +363,7 @@ mod tests {
             "zed".into(),
             Entry {
                 version: "1.0".into(),
-                keep: false,
+                keep: crate::lock::Keep::No,
                 file: "Zed.dmg".into(),
                 bins: vec!["zed".into()],
                 place: Place::App(path.to_path_buf()),
