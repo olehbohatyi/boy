@@ -160,6 +160,8 @@ fn inside(path: String) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{http, sums};
+    use anyhow::Context;
 
     fn program(main: &str, rest: &str, path: &str) -> Def {
         Def::parse(&format!(
@@ -219,6 +221,91 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 52, "{seen}");
+    }
+
+    /// The latest release of `def` for `plat`, with its file and its checksum on the web.
+    /// Nothing but the checksum is downloaded.
+    fn alive(def: &Def, plat: &Plat) -> Result<String> {
+        let version = match &def.vers {
+            Some(vers) => {
+                let part = plat.part.as_deref().unwrap_or_default();
+                vers.latest(&def.main.name, part, &plat.file)?
+            }
+            None => from::Source::of(def).latest(def)?,
+        };
+        let release = Release::on(def, plat, &version)?;
+        let Release { link, file, .. } = &release;
+        if !http::exists(link)? {
+            bail!("{version} has no file {link}");
+        }
+        let hash = match &release.sums {
+            Some(Check::File { sums, link, .. }) => {
+                let dir = tempfile::tempdir()?;
+                let path = dir.path().join("sums");
+                http::download(link, &path, None)?;
+                let text = sums::decode(&std::fs::read(&path)?)?;
+                sums.expected(&text, file)?.to_string()
+            }
+            Some(Check::Page { page, link, vars }) => {
+                let vars: Vec<_> = sums::VARS
+                    .into_iter()
+                    .zip(vars.iter().map(String::as_str))
+                    .collect();
+                page.read(link, &vars)?
+            }
+            Some(Check::Host { link }) => from::shown_sum(link, file)?
+                .with_context(|| format!("{version} has no checksum of {file} on {link}"))?,
+            None => return Ok(version),
+        };
+        // SHA-1 or SHA-256.
+        if ![40, 64].contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("{version} has a bad checksum of {file}: {hash}");
+        }
+        Ok(version)
+    }
+
+    /// Every program of the registry, on each of its platforms: the latest release has the
+    /// file and the checksum its definition names. Runs every day in CI (`links.yml`).
+    /// Hits the network; run with `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "network"]
+    fn every_link_of_the_registry_is_alive() {
+        const AT_ONCE: usize = 8;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defs");
+        let mut defs: Vec<Def> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| Def::parse(&std::fs::read_to_string(e.unwrap().path()).unwrap()).unwrap())
+            .collect();
+        defs.sort_by(|a, b| a.main.name.cmp(&b.main.name));
+        let all: Vec<_> = defs
+            .iter()
+            .flat_map(|def| def.plat.iter().map(move |(key, plat)| (def, key, plat)))
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let dead = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..AT_ONCE {
+                scope.spawn(|| {
+                    while let Some((def, key, plat)) =
+                        all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        let name = &def.main.name;
+                        match alive(def, plat) {
+                            Ok(version) => println!("{name} {version} {key}"),
+                            Err(e) => dead.lock().unwrap().push(format!("{name} {key}: {e:#}")),
+                        }
+                    }
+                });
+            }
+        });
+        let mut dead = dead.into_inner().unwrap();
+        dead.sort();
+        assert!(all.len() >= 100, "{}", all.len());
+        assert!(
+            dead.is_empty(),
+            "check these in defs/:\n{}",
+            dead.join("\n")
+        );
     }
 
     /// `docs/example.toml` shows every key, so it must stay a definition boy accepts.
