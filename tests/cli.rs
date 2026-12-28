@@ -98,3 +98,42 @@ fn one_boy_at_a_time_and_ctrl_c_ends_the_wait() {
     assert_eq!(child.wait().unwrap().code(), Some(1));
     assert!(!left.exists(), "left by a boy that was killed");
 }
+
+/// With nobody to ask, the traces stay and the user is told what to do with them.
+#[test]
+fn traces_stay_when_there_is_nobody_to_ask() {
+    let user = tempfile::tempdir().unwrap();
+    let home = user.path().join(".boy");
+    let trace = user.path().join(".cache/x");
+    for dir in [&home.join("defs"), &home.join("pkgs/x/1.0"), &trace] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(trace.join("f"), "abc").unwrap();
+    std::fs::write(
+        home.join("lock.toml"),
+        "[x]\nvers = \"1.0\"\nfile = \"x\"\nbins = []\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("defs/x.toml"),
+        "[main]\nname = \"x\"\ninfo = \"x\"\nrepo = \"a/b\"\nbins = [\"x\"]\n\
+         [data]\ndirs = [\"~/.cache/x\"]\n\
+         [plat]\nmacos-amd64 = { file = \"x\", path = \"x\" }\n",
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boy"))
+        .args(["r", "x"])
+        .env("HOME", user.path())
+        .env("BOY_HOME", &home)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "\nthese are left over\n~/.cache/x (3 B)\nnobody to ask, kept\nclear them yourself\n"
+    );
+    assert!(out.status.success());
+    assert!(trace.join("f").exists());
+}

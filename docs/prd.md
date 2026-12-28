@@ -496,7 +496,7 @@ dirs = [
 
 `dirs` is a list of folders or single files. `[data]` is allowed for `cli` and `app` programs alike (`[init]` is not for apps).
 
-- **Ask, never assume:** the traces are the user's settings, so boy does not delete them silently. After `boy r <name>` has removed the program as usual, boy lists the traces that exist, with their sizes, and asks `move them to Trash? [y/N]` (the default is no, as a wrong yes cannot be undone by boy). A trace that does not exist is not listed; if none exist, boy does not ask. With no terminal to answer on (a script), boy removes nothing and says so. There is no flag for it in v1.
+- **Ask, never assume:** the traces are the user's settings, so boy does not delete them silently. After `boy r <name>` has removed the program as usual, boy lists the traces that exist, with their sizes, and asks `move them to Trash? [y/N]` (the default is no, as a wrong yes cannot be undone by boy). A trace that does not exist is not listed; if none exist, boy does not ask. After a no, boy prints `clear them yourself`: the paths are still on the screen. With no terminal to answer on (a script), boy removes nothing and prints `nobody to ask, kept` and the same phrase. There is no flag for it in v1.
 - **Trash first:** with yes, boy moves each trace to the Trash (`~/.Trash`) and does not delete it for good, so a mistake can be undone. Emptying the Trash is up to the user. A name already in the Trash gets a number added.
 - **Limits, so that a definition cannot reach anything else:**
   - every path starts with `~/` and stays inside the user's home: no `..`, no `.`, no variables, no `*`;
