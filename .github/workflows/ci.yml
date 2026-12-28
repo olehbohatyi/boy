@@ -1,9 +1,12 @@
 name: ci
 
+# A change of only Markdown files builds nothing: no test reads them.
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md"]
   pull_request:
+    paths-ignore: ["**.md"]
 
 jobs:
   build:
