@@ -475,7 +475,7 @@ macos-arm64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
 - **Commands:** each pair in `bins` maps a command name to a file inside the app (section 6.2). boy makes `bins/<name>` a symlink to `/Applications/<App>.app/<file>`. This is the one **absolute** symlink boy makes, because the app is outside the boy folder. It does not break when the boy folder moves.
 - **Updates:** boy and the app's own updater may both update an app; boy reads the installed version first and acts on it:
   - **The app updated itself** (installed newer than `lock.toml`): boy only corrects the record and says so, `update zed 1.30.0 -> 1.33.0 (by itself)`. Nothing is downloaded.
-  - **A newer release** (newer than the installed version, for example after the app was not opened for a while): boy replaces the app in the same way as on insert, but not while it is running: it asks to quit it first.
+  - **A newer release** (newer than the installed version, for example after the app was not opened for a while): boy replaces the app in the same way as on insert, but not while it is running. Then it downloads nothing and says which version waits, `paused zed 1.30.0 -> 1.33.0` and `quit it, then retry`. That is not a failure: `boy u` does not end with `some updates failed`. An app without a newer release may run, boy does not look.
   - **The same version:** nothing to do.
   - **The app is gone** from its recorded path, or a link to it: boy repairs it like any program (section 8, A program that lost its files). To be rid of an app, use `boy r`. When only a link is gone, it is made again for the version of the app that is there.
   - A kept app (`boy i <name>@<version>`, `keep = true`) is not updated by `boy u`, as any kept program (section 8, A kept program); that is how to keep boy from updating an app. Without `tell` boy does not look at it at all. With `tell`, or in `boy u <name>`, boy goes by the installed version here too: when the app updated itself, boy corrects the record, says so, and the app stays kept, now in that version; a release is told about or offered only when it is newer than the installed version. `boy i <name>@<version>` works as for any program.
@@ -555,7 +555,7 @@ An unknown command points to it and exits with 2. There is no `--help` and no `-
 
 **Wording:** all output is in small letters, except names.
 
-- A result is a six-letter word and what it is about: `insert`, `remove`, `update`, `repair` (its files were gone, the version is the same), `switch` (to another version), `accept` (an app taken over), `retain` (now kept, or kept while a newer version is out), `create` (`init.sh`), `failed` (not updated) and `missed` (not checked, no network).
+- A result is a six-letter word and what it is about: `insert`, `remove`, `update`, `repair` (its files were gone, the version is the same), `switch` (to another version), `accept` (an app taken over), `retain` (now kept, or kept while a newer version is out), `create` (`init.sh`), `failed` (not updated, something is wrong), `paused` (not updated now, because the app is running) and `missed` (not checked, no network).
 - A phrase that is always the same has 19 characters, like a line of the help. The phrases are together in `src/text.rs`, and a test counts them.
 - What has a name, a version or a path in it is a short line of its own above the phrase. An error or a warning starts with what went wrong, with no `error:` or `boy:` before it; what to do comes last:
 

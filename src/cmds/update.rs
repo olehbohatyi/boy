@@ -124,6 +124,8 @@ struct Upgrades {
     /// Kept, and something was said about it.
     kept: Vec<String>,
     failed: Vec<String>,
+    /// Not updated now, because the app is running.
+    paused: Vec<String>,
     /// Not checked at all, because the network did not answer.
     unchecked: Vec<String>,
     /// The hosts that did not answer.
@@ -142,6 +144,18 @@ impl Upgrades {
         let change = format!("{name} {version}{}", keep.mark());
         done!("repair {change}");
         self.repaired.push(change);
+    }
+
+    /// `name`, an app that is running, stays at `version` until the user quits it. Nothing
+    /// is wrong, so it does not count as failed.
+    fn pause(&mut self, name: &str, version: &str, latest: &str) {
+        let change = match version == latest {
+            // A repair puts the same version back.
+            true => format!("{name} {version}"),
+            false => format!("{name} {version} -> {latest}"),
+        };
+        note!("paused {change}\n{}", text::QUIT_IT);
+        self.paused.push(change);
     }
 
     /// `name`, of the recorded `version`, could not be updated. Which host is down is said
@@ -167,6 +181,7 @@ impl Upgrades {
             &self.repaired,
             &self.kept,
             &self.failed,
+            &self.paused,
             &self.unchecked,
         ]
         .iter()
@@ -232,6 +247,7 @@ fn upgrade_all(
         let job = &mut jobs[id];
         let step = match news {
             News::Found(found) => found.and_then(|release| {
+                job.latest = Some(release.version.clone());
                 if job.repair {
                     insert::check(home, &release, Some(&job.entry), folder)?;
                     crew.load(id, release);
@@ -260,7 +276,12 @@ fn upgrade_all(
             if stop::asked() {
                 break;
             }
-            done.fail(&job.name, &lock.pkgs[&job.name].version, &e);
+            match &job.latest {
+                Some(latest) if e.is::<apps::Running>() => {
+                    done.pause(&job.name, job.version(), latest);
+                }
+                _ => done.fail(&job.name, &lock.pkgs[&job.name].version, &e),
+            }
         }
     }
     done
@@ -284,6 +305,8 @@ struct Job {
     entry: Entry,
     /// For an app, the version that is really there.
     installed: Option<String>,
+    /// The version to put in place, once it is found.
+    latest: Option<String>,
     /// The user named it.
     named: bool,
     /// Something of it is gone.
@@ -306,6 +329,7 @@ impl Job {
             def: Arc::new(def),
             entry: entry.clone(),
             installed,
+            latest: None,
             named,
             miss,
             repair: false,
@@ -569,6 +593,10 @@ mod tests {
             },
             Upgrades {
                 failed: names(&["jq"]),
+                ..Default::default()
+            },
+            Upgrades {
+                paused: names(&["zed 1 -> 2"]),
                 ..Default::default()
             },
             Upgrades {
@@ -1240,6 +1268,35 @@ mod tests {
         let done = upgraded(&home, &[], &dir.path().join("Applications"), None);
         assert_eq!(done.failed, ["zed"]);
         assert_eq!(fake::contents(dir.path()), before);
+    }
+
+    /// The versions are compared first: a running app is of interest only when there is a
+    /// newer release, and then it waits and is not a failure.
+    #[test]
+    fn a_running_app_is_paused_only_when_a_newer_release_is_out() {
+        let (dir, home, _web) = kept_app("1.0", "1.2", Keep::No);
+        let folder = dir.path().join("Applications");
+        let _running = apps::tests::Running::in_app(&folder.join("Zed.app"));
+        let before = fake::contents(dir.path());
+        let done = upgraded(&home, &[], &folder, None);
+        assert_eq!(done.paused, ["zed 1.0 -> 1.2"]);
+        assert!(done.failed.is_empty() && !done.is_fresh());
+        assert_eq!(done.problem(), None);
+        assert_eq!(fake::contents(dir.path()), before);
+
+        // It updated itself: that is recorded, and the line goes by the installed version.
+        let (dir, home, _web) = kept_app("1.1", "1.2", Keep::No);
+        let folder = dir.path().join("Applications");
+        let _running = apps::tests::Running::in_app(&folder.join("Zed.app"));
+        let done = upgraded(&home, &[], &folder, None);
+        assert_eq!(done.updated, ["zed 1.0 -> 1.1 (by itself)"]);
+        assert_eq!(done.paused, ["zed 1.1 -> 1.2"]);
+
+        // The latest already: nobody asks whether it is running.
+        let (dir, home, _web) = kept_app("1.0", "1.0", Keep::No);
+        let folder = dir.path().join("Applications");
+        let _running = apps::tests::Running::in_app(&folder.join("Zed.app"));
+        assert!(upgraded(&home, &[], &folder, None).is_fresh());
     }
 
     /// Hits the network; run with `cargo test -- --ignored`.
