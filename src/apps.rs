@@ -65,7 +65,20 @@ pub fn set_aside(path: &Path, undo: &mut Undo) -> Result<PathBuf> {
     Ok(aside)
 }
 
-/// Fail when a program from inside the app at `path` is running.
+/// The app at this path is running, so it cannot be replaced or removed now. An error of
+/// its own kind: for `boy u` it is not a failure.
+#[derive(Debug)]
+pub struct Running(PathBuf);
+
+impl std::fmt::Display for Running {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} is running\n{}", show(&self.0), text::QUIT_IT)
+    }
+}
+
+impl std::error::Error for Running {}
+
+/// Fail with `Running` when a program from inside the app at `path` is running.
 pub fn check_not_running(path: &Path) -> Result<()> {
     // The full path of every process' executable, one per line.
     let out = Command::new("/bin/ps")
@@ -80,7 +93,7 @@ pub fn check_not_running(path: &Path) -> Result<()> {
         .lines()
         .any(|line| line.starts_with(&inside));
     if running {
-        bail!("{} is running\n{}", show(path), text::QUIT_IT);
+        return Err(Running(path.to_path_buf()).into());
     }
     Ok(())
 }
