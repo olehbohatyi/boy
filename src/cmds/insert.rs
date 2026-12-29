@@ -605,12 +605,14 @@ fn check_commands(home: &Home, release: &Release, ours: &[PathBuf]) -> Result<()
             .pkgs
             .iter()
             .find(|(other, e)| *other != name && e.bins.contains(command));
-        let owner = match owner {
-            Some((other, _)) => other.clone(),
-            None => show(&target.unwrap_or(at)),
+        let (owner, todo) = match owner {
+            // Two programs of boy want it: one of the definitions is wrong.
+            Some((other, _)) => (other.clone(), format!("check bins in {name}.toml")),
+            // Not from boy: it is in the way.
+            None => (show(&at), text::MOVE_IT.to_string()),
         };
         bail!(
-            "{name} has a command {command}\nit is taken by {owner}\ncheck bins in {name}.toml\n{}",
+            "{name} has a command {command}\nit is taken by {owner}\n{todo}\n{}",
             text::UNCHANGED
         );
     }
@@ -931,7 +933,17 @@ mod tests {
         home.ensure().unwrap();
         let def = Def::parse(&fake::definition("jq")).unwrap();
         let release = Release::of(&def, "1.0").unwrap();
-        let free = || check_commands(&home, &release, &[links_of("jq")]).is_ok();
+        let taken = format!(
+            "jq has a command jq\nit is taken by {}\nmove it, then retry\nnothing has changed",
+            show(&home.bins().join("jq"))
+        );
+        let free = || match check_commands(&home, &release, &[links_of("jq")]) {
+            Ok(()) => true,
+            Err(e) => {
+                assert_eq!(e.to_string(), taken);
+                false
+            }
+        };
         let at = home.bins().join("jq");
         assert!(free());
         link(Path::new("../pkgs/jq/1.7/jq"), &at).unwrap();

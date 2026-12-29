@@ -688,8 +688,11 @@ mod tests {
 
         assert_eq!(
             err.to_string(),
-            "zed has a command zed\nit is taken by ../pkgs/foo/1.0/zed\n\
-             check bins in zed.toml\nnothing has changed"
+            format!(
+                "zed has a command zed\nit is taken by {}\n\
+                 move it, then retry\nnothing has changed",
+                show(&home.bins().join("zed"))
+            )
         );
         assert_eq!(crate::http::fake::contents(dir.path()), before);
     }
