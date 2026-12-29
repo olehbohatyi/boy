@@ -182,15 +182,20 @@ fn plan(
     let mut lock = Lock::load(&home.lock())?;
     // With another version installed, `name@version` switches to it (the rollback path).
     let mut previous: Option<Entry> = None;
-    // Asked for by name, a version is kept, and quiet until the user says to tell.
-    let mut keep = if pin.is_some() { Keep::Quiet } else { Keep::No };
+    // Asked for by name, a version is kept, and quiet until the user says to tell. One
+    // that was kept already stays kept as it was.
+    let mut keep = match lock.pkgs.get(name) {
+        Some(entry) if pin.is_some() && entry.keep.is_on() => entry.keep.clone(),
+        _ if pin.is_some() => Keep::Quiet,
+        _ => Keep::No,
+    };
     let mut repair = None;
     if let Some(entry) = lock.pkgs.get_mut(name) {
         match pin {
             Some(version) if version != entry.version => previous = Some(entry.clone()),
             _ if !scan(home, name, entry) => {
                 check_same_kind(name, entry, &def)?;
-                if pin.is_none() || entry.keep.is_on() {
+                if pin.is_none() {
                     keep = entry.keep.clone();
                 }
                 let version = installed(&def, entry)?;
@@ -304,22 +309,25 @@ impl Wish {
     }
 }
 
-/// Ask whether `boy u` tells about newer versions of `name`, which is kept, and record the
-/// answer. Without a terminal it stays as it is.
+/// Ask whether to change what `boy u` does about newer versions of `name`, which is kept:
+/// to tell about them, or to stop telling. Only a yes changes it, and without a terminal
+/// there is no question.
 fn ask_tell(home: &Home, name: &str, answers: Option<&mut dyn BufRead>) -> Result<()> {
     let Some(mut answers) = answers else {
         return Ok(());
     };
-    let tell = talk::ask(text::TELL, &mut answers);
-    stop::check()?;
     let mut lock = Lock::load(&home.lock())?;
-    if let Some(entry) = lock.pkgs.get_mut(name) {
-        entry.keep = match (tell, &entry.keep) {
-            // It told already: what was said is not said again.
-            (true, Keep::Tell(_)) => return Ok(()),
-            (true, _) => Keep::Tell(None),
-            (false, _) => Keep::Quiet,
-        };
+    let Some(entry) = lock.pkgs.get_mut(name) else {
+        return Ok(());
+    };
+    let (question, then) = match entry.keep {
+        Keep::Tell(_) => (text::MUTE, Keep::Quiet),
+        _ => (text::TELL, Keep::Tell(None)),
+    };
+    let yes = talk::ask(question, &mut answers);
+    stop::check()?;
+    if yes {
+        entry.keep = then;
         lock.save(&home.lock())?;
     }
     Ok(())
@@ -1201,18 +1209,17 @@ mod tests {
         assert_eq!(insert(None, Some("y\n")), (2, Keep::No));
         // The version that is there is kept from now on.
         assert_eq!(insert(Some("1.1"), Some("y\n")), (0, Keep::Tell(None)));
-        // A switch asks anew, and only a yes means yes.
+        // Now the question is whether to stop, and Enter changes nothing, on a switch too.
+        assert_eq!(insert(Some("1.1"), Some("\n")), (0, Keep::Tell(None)));
+        assert_eq!(insert(Some("1.0"), Some("\n")), (0, Keep::Tell(None)));
+        assert_eq!(insert(Some("1.0"), Some("y\n")), (0, Keep::Quiet));
         assert_eq!(insert(Some("1.0"), Some("\n")), (0, Keep::Quiet));
-        // Kept already: the same command changes the answer.
-        assert_eq!(insert(Some("1.0"), Some("y\n")), (0, Keep::Tell(None)));
-        assert_eq!(insert(Some("1.0"), Some("n\n")), (0, Keep::Quiet));
         assert_eq!(insert(Some("1.0"), None), (0, Keep::Quiet));
-        // Still a yes: what was told is not told again. Without a terminal nothing changes.
+        // What was told is not told again.
         tell_said();
-        assert_eq!(insert(Some("1.0"), Some("y\n")), (0, said.clone()));
+        assert_eq!(insert(Some("1.0"), Some("n\n")), (0, said.clone()));
         assert_eq!(insert(Some("1.0"), None), (0, said.clone()));
-        // Without a terminal a new version is quiet.
-        assert_eq!(insert(Some("1.1"), None), (0, Keep::Quiet));
+        assert_eq!(insert(Some("1.1"), None), (0, said.clone()));
 
         // A first insert.
         crate::cmds::remove::remove_from(&home, "tool", Path::new("/nowhere")).unwrap();

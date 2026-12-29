@@ -30,6 +30,7 @@ phrases! {
     TAKE_OVER = "take over this app?";
     REPLACE = "take over, replace?";
     TELL = "tell about updates?";
+    MUTE = "mute update notice?";
     UPDATE_KEPT = "it is kept, update?";
     NOBODY = "nobody to ask, kept";
     // What is wrong.
