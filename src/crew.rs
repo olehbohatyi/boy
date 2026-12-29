@@ -14,7 +14,7 @@ use anyhow::Result;
 use crate::cmds::insert;
 use crate::defs::Def;
 use crate::from;
-use crate::home::{Home, Part};
+use crate::home::{Home, Load};
 #[cfg(test)]
 use crate::http::fake;
 use crate::line;
@@ -34,8 +34,8 @@ const GRACE: Duration = Duration::from_secs(1);
 /// What a thread did for a program.
 pub enum News {
     Found(Result<Release>),
-    /// The release with its file, which is checked.
-    Loaded(Release, Result<Part>),
+    /// The release with its file.
+    Loaded(Release, Result<Load>),
 }
 
 pub struct Crew {
@@ -71,8 +71,8 @@ impl Crew {
     pub fn load(&mut self, id: usize, release: Release) {
         let home = self.home.clone();
         let task = self.task(id, move || {
-            let part = insert::fetch(&home, &release);
-            News::Loaded(release, part)
+            let load = insert::fetch(&home, &release);
+            News::Loaded(release, load)
         });
         self.loads.add(task);
     }
@@ -87,7 +87,7 @@ impl Crew {
             fake::join(web);
             // A panic goes on in the main thread, which would wait for this news forever.
             let news = catch_unwind(AssertUnwindSafe(work));
-            // Nobody listens after Ctrl+C: a file that came goes with its `Part`.
+            // Nobody listens after Ctrl+C: a file that came goes with its `Load`.
             let _ = sender.send((id, news));
         })
     }

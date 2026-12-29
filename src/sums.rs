@@ -81,18 +81,23 @@ impl Sums {
     }
 
     /// Check that `path` (downloaded as `file`) matches its hash in `text`, the
-    /// content of the checksum file.
-    pub fn verify(&self, path: &Path, text: &str, file: &str) -> Result<()> {
-        let expected = self.expected(text, file)?;
+    /// content of the checksum file. `false` when there is no hash of it.
+    pub fn verify(&self, path: &Path, text: &str, file: &str) -> Result<bool> {
+        let Some(expected) = self.expected(text, file)? else {
+            return Ok(false);
+        };
         let actual = match self {
             Self::Sha1(_) => hash_file::<Sha1>(path)?,
             _ => hash_file::<Sha256>(path)?,
         };
-        same(&actual, expected, file)
+        same(&actual, expected, file)?;
+        Ok(true)
     }
 
-    /// The hash of `file` in `text`, the content of the checksum file.
-    pub fn expected<'a>(&self, text: &'a str, file: &str) -> Result<&'a str> {
+    /// The hash of `file` in `text`, the content of the checksum file. `None` when a list
+    /// for the whole release does not have the file; a checksum file made for this one
+    /// must have it.
+    pub fn expected<'a>(&self, text: &'a str, file: &str) -> Result<Option<&'a str>> {
         let expected = match self {
             Self::List(_) => find(text, file),
             Self::Sha256(_) => find(text, file).or_else(|| lone_hash(text, 64)),
@@ -100,11 +105,12 @@ impl Sums {
             Self::Page(_) => bail!("`sums` is a table: its page gives the hash"),
         };
         match (self, expected) {
-            (_, Some(hash)) => Ok(hash),
+            (_, Some(hash)) => Ok(Some(hash)),
+            (Self::List(_), None) => Ok(None),
             (Self::Sha1(_), None) => {
                 bail!("the checksum file of `{file}` is not a bare SHA-1 hash (check `sums`)")
             }
-            (_, None) => bail!("`{file}` is not in the checksum file"),
+            (_, None) => bail!("`{file}` is not in its checksum file (check `sums`)"),
         }
     }
 }
@@ -262,7 +268,7 @@ mod tests {
     fn accepts_a_matching_file() {
         let f = file_with("hello\n");
         let sums = format!("{}  other\n{HELLO}  jq-macos-amd64\n", "0".repeat(64));
-        list().verify(f.path(), &sums, "jq-macos-amd64").unwrap();
+        assert!(list().verify(f.path(), &sums, "jq-macos-amd64").unwrap());
     }
 
     #[test]
@@ -276,10 +282,10 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_file_missing_from_the_list() {
+    fn a_file_missing_from_the_list_has_no_checksum() {
         let f = file_with("hello\n");
         let sums = format!("{HELLO}  jq-macos-arm64\n");
-        assert!(list().verify(f.path(), &sums, "jq-macos-amd64").is_err());
+        assert!(!list().verify(f.path(), &sums, "jq-macos-amd64").unwrap());
     }
 
     #[test]
@@ -312,7 +318,7 @@ mod tests {
         let f = file_with("hello\n");
         for sums in [HELLO.to_string(), format!("{HELLO}\r\n")] {
             sha256().verify(f.path(), &sums, "starship.tar.gz").unwrap();
-            assert!(list().verify(f.path(), &sums, "starship.tar.gz").is_err());
+            assert!(!list().verify(f.path(), &sums, "starship.tar.gz").unwrap());
         }
         let two = format!("{HELLO}\n{HELLO}\n");
         assert!(sha256().verify(f.path(), &two, "starship.tar.gz").is_err());
@@ -418,6 +424,6 @@ mod tests {
         ));
         let f = file_with("hello\n");
         let sums = format!("{HELLO_SHA1}  mill.sh\n");
-        assert!(list().verify(f.path(), &sums, "mill.sh").is_err());
+        assert!(!list().verify(f.path(), &sums, "mill.sh").unwrap());
     }
 }

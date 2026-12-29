@@ -28,8 +28,11 @@ pub struct Release {
     /// The folder `pkgs/<name>/home` points to inside the version folder, empty for the
     /// folder itself; `None` for a program without `[init]`.
     pub home: Option<PathBuf>,
-    /// `None` when there is nowhere to look for one: no `sums`, and not on GitHub.
+    /// The checksum the author publishes, as `sums` says.
     pub sums: Option<Check>,
+    /// The page of the host that shows a checksum of each file, for when the author has
+    /// none: only for files in a GitHub release.
+    pub shown: Option<String>,
     /// For an app: the `Info.plist` field with its version.
     pub plst: String,
 }
@@ -49,9 +52,6 @@ pub enum Check {
         link: String,
         vars: [String; 3],
     },
-    /// Shown by the host of the file on its release page, at `link`: the default for a
-    /// GitHub release, when the definition has no `sums`.
-    Host { link: String },
 }
 
 impl Release {
@@ -83,26 +83,24 @@ impl Release {
 
         let file = fill(&plat.file);
         let path = inside(fill(&plat.path))?;
-        let sums = match (&main.sums, &main.site) {
-            (Some(Sums::Page(page)), _) => Some(Check::Page {
+        let sums = main.sums.as_ref().map(|sums| match sums {
+            Sums::Page(page) => Check::Page {
                 page: page.clone(),
                 link: whole(page.link(), &file),
                 vars: [version, part, &file].map(String::from),
-            }),
-            (Some(sums @ (Sums::List(name) | Sums::Sha256(name) | Sums::Sha1(name))), _) => {
+            },
+            Sums::List(name) | Sums::Sha256(name) | Sums::Sha1(name) => {
                 let name = fill(name).replace("{file}", &file);
-                Some(Check::File {
+                Check::File {
                     sums: sums.clone(),
                     link: link(&name),
                     name,
-                })
+                }
             }
-            // The default for a GitHub release.
-            (None, None) => Some(Check::Host {
-                link: from::files_url(&main.repo, &def.tag_pattern().tag(version)),
-            }),
-            // A site of its own, and no checksum named.
-            (None, Some(_)) => None,
+        });
+        let shown = match &main.site {
+            Some(_) => None,
+            None => Some(from::files_url(&main.repo, &def.tag_pattern().tag(version))),
         };
         Ok(Self {
             name: main.name.clone(),
@@ -114,6 +112,7 @@ impl Release {
             path,
             home: home(def, version)?,
             sums,
+            shown,
             plst: def.plst().to_string(),
         })
     }
@@ -207,11 +206,10 @@ mod tests {
                     Some(Check::File { name, link, .. }) => {
                         texts.extend([name.clone(), link.clone()]);
                     }
-                    Some(Check::Page { link, .. } | Check::Host { link }) => {
-                        texts.push(link.clone());
-                    }
+                    Some(Check::Page { link, .. }) => texts.push(link.clone()),
                     None => {}
                 }
+                texts.extend(release.shown.clone());
                 for text in texts {
                     assert!(!text.contains(['{', '}']), "{name}: {text}");
                 }
@@ -244,7 +242,9 @@ mod tests {
                 let path = dir.path().join("sums");
                 http::download(link, &path, None)?;
                 let text = sums::decode(&std::fs::read(&path)?)?;
-                sums.expected(&text, file)?.to_string()
+                sums.expected(&text, file)?
+                    .with_context(|| format!("{version} has no {file} in {link}"))?
+                    .to_string()
             }
             Some(Check::Page { page, link, vars }) => {
                 let vars: Vec<_> = sums::VARS
@@ -253,9 +253,11 @@ mod tests {
                     .collect();
                 page.read(link, &vars)?
             }
-            Some(Check::Host { link }) => from::shown_sum(link, file)?
-                .with_context(|| format!("{version} has no checksum of {file} on {link}"))?,
-            None => return Ok(version),
+            None => match &release.shown {
+                Some(link) => from::shown_sum(link, file)?
+                    .with_context(|| format!("{version} has no checksum of {file} on {link}"))?,
+                None => return Ok(version),
+            },
         };
         // SHA-1 or SHA-256.
         if ![40, 64].contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {

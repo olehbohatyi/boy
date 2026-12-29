@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::{ask_tell, check_commands, link_commands};
+use super::{ask_tell, check_commands, link_commands, say_check};
 use crate::apps;
 use crate::defs::{self, Def};
-use crate::home::Home;
+use crate::home::{Home, Load};
 use crate::line::{self, Step};
 use crate::lock::{Entry, Keep, Lock, Place};
 use crate::pack::{Form, Opened};
@@ -79,7 +79,7 @@ pub(super) fn look(home: &Home, def: &Def, path: &Path, ask: bool) -> Result<Min
     })
 }
 
-/// Take over the app `mine`, with `release` downloaded as `part`: only when it has the
+/// Take over the app `mine`, with `release` downloaded as `load`: only when it has the
 /// bundle identifier and Team ID of the release's app, and only after a yes. An older app
 /// is replaced by the release; one of the same or a newer version is recorded as it is and
 /// not touched. On any error, or without a yes, `folder` and the lock are left as they were.
@@ -87,7 +87,7 @@ pub(super) fn take_over(
     home: &Home,
     mine: &Mine,
     release: &Release,
-    part: &Path,
+    load: &Load,
     pinned: bool,
     folder: &Path,
     answers: Option<&mut dyn BufRead>,
@@ -105,7 +105,7 @@ pub(super) fn take_over(
     // Once more: other programs were put in place during the download.
     check_commands(home, installed, std::slice::from_ref(path))?;
     // Open until the end: what is looked at now is what is copied after the yes.
-    let opened = open(home, release, part).with_context(refused)?;
+    let opened = open(home, release, &load.part).with_context(refused)?;
     let replace = check_app(release, opened.app(), None)
         .and_then(|theirs| plan_take_over(mine, &theirs, version, pinned))
         .with_context(refused)?;
@@ -134,6 +134,7 @@ pub(super) fn take_over(
     if replace {
         place_app(home, release, keep, &opened, Some(path), folder)?;
         done!("accept {name} {} -> {version}{mark}", mine.version);
+        say_check(release.kind, load.checked);
     } else {
         record_app(home, installed, keep, path)?;
         done!("accept {name} {}{mark}", mine.version);

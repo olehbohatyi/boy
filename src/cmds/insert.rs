@@ -13,13 +13,14 @@ use crate::cmds::Fails;
 use crate::crew::{Crew, News};
 use crate::defs::{self, Def, Kind};
 use crate::from;
-use crate::home::{self, Home, Part};
+use crate::home::{self, Home, Load, Part};
 use crate::http;
 use crate::init;
 use crate::line::Step;
 use crate::lock::{Entry, Keep, Lock, Place};
 use crate::pack::{self, Form};
 use crate::path;
+use crate::pick;
 use crate::rels::{self, Check, Release};
 use crate::scan::scan;
 use crate::stop;
@@ -93,8 +94,8 @@ fn insert_each(
                     crew.load(id, release);
                     Ok(())
                 }),
-                News::Loaded(release, part) => {
-                    part.and_then(|part| wish.put(home, release, part, folder, again(&mut answers)))
+                News::Loaded(release, load) => {
+                    load.and_then(|load| wish.put(home, release, load, folder, again(&mut answers)))
                 }
             };
             if let Err(e) = step {
@@ -255,18 +256,19 @@ impl Wish {
         }
     }
 
-    /// Put `release`, downloaded as `part`, in place and say so.
+    /// Put `release`, downloaded as `load`, in place and say so.
     fn put(
         &self,
         home: &Home,
         release: Release,
-        part: Part,
+        load: Load,
         folder: &Path,
         answers: Option<&mut dyn BufRead>,
     ) -> Result<()> {
         if let Some(mine) = &self.mine {
-            return bundle::take_over(home, mine, &release, &part, self.pinned, folder, answers);
+            return bundle::take_over(home, mine, &release, &load, self.pinned, folder, answers);
         }
+        let Load { part, checked } = load;
         let mark = self.keep.mark();
         let old = self.previous.as_ref();
         put(home, &release, self.keep.clone(), old, folder, part)?;
@@ -274,6 +276,7 @@ impl Wish {
         match old {
             Some(_) if self.repair => {
                 done!("repair {name} {version}{mark}");
+                say_check(release.kind, checked);
                 path::say_others(home, name, &release.bins);
             }
             Some(old) => {
@@ -282,9 +285,11 @@ impl Wish {
                     home.drop_version(name, &old.version);
                 }
                 done!("switch {name} {} -> {version}{mark}", old.version);
+                say_check(release.kind, checked);
             }
             None => {
                 done!("insert {name} {version}{mark}");
+                say_check(release.kind, checked);
                 path::say_others(home, name, &release.bins);
             }
         }
@@ -620,23 +625,26 @@ fn check_commands(home: &Home, release: &Release, ours: &[PathBuf]) -> Result<()
 }
 
 /// Download one release file into `temp/` and verify it, so that nothing else ever
-/// holds a half or wrong file. Runs in a thread of `Crew`.
-pub fn fetch(home: &Home, release: &Release) -> Result<Part> {
+/// holds a half or wrong file. Runs in a thread of `Crew`, so what there is to say about
+/// the checksum waits for the result line of the program (`say_check`).
+pub fn fetch(home: &Home, release: &Release) -> Result<Load> {
     let part = home
         .temp()
         .join(format!("{}-{}.part", release.name, release.version));
     let part = Part(part);
     http::download(&release.link, &part, Some(&release.title()))?;
-    check_sums(home, release, &part)?;
-    Ok(part)
+    let checked = check_sums(home, release, &part)?;
+    Ok(Load { part, checked })
 }
 
-fn say_no_sum(release: &Release) {
-    let name = &release.name;
-    match release.kind {
-        Kind::Cli => warn!("{name} has no checksum\n{}", text::UNVERIFIED),
+/// Below the line that says a program is in place: its file had no checksum to be
+/// `checked` with.
+pub fn say_check(kind: Kind, checked: bool) {
+    match kind {
+        _ if checked => {}
+        Kind::Cli => warn!("{}\n{}", text::NO_SUM, text::UNVERIFIED),
         // `check_app` checks it.
-        Kind::App => note!("{name} has no checksum\n{}", text::BY_SIGNATURE),
+        Kind::App => note!("{}\n{}", text::NO_SUM, text::BY_SIGNATURE),
     }
 }
 
@@ -674,43 +682,55 @@ fn stage_release(part: &Path, stage: &Path, release: &Release) -> Result<()> {
     Ok(())
 }
 
-/// Verify the download against its checksum, or warn when the program publishes none.
-fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
+/// Verify the download against its checksum: the one the author publishes, else the one
+/// GitHub shows. `false` when there is neither, whatever the version is.
+fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<bool> {
+    let own = match &release.sums {
+        Some(check) => check_own(home, release, check, part)?,
+        None => false,
+    };
+    if own {
+        return Ok(true);
+    }
+    let Some(link) = &release.shown else {
+        return Ok(false);
+    };
+    let Some(hash) = from::shown_sum(link, &release.file)? else {
+        return Ok(false);
+    };
+    let _step = Step::new(&release.title(), "checking");
+    sums::verify_hash(part, &hash, &release.file)?;
+    Ok(true)
+}
+
+/// Verify the download as `sums` of the definition says. `false` when there is no checksum
+/// of the file there. One that does not fit, or a host that does not answer, is an error.
+fn check_own(home: &Home, release: &Release, check: &Check, part: &Path) -> Result<bool> {
     let Release {
         name,
         version,
         file,
         ..
     } = release;
-    match &release.sums {
-        None => {
-            say_no_sum(release);
-            Ok(())
-        }
-        Some(Check::Host { link }) => {
-            let Some(hash) = from::shown_sum(link, file)? else {
-                say_no_sum(release);
-                return Ok(());
-            };
-            let _step = Step::new(&release.title(), "checking");
-            sums::verify_hash(part, &hash, file)
-        }
-        Some(Check::Page { page, link, vars }) => {
+    match check {
+        Check::Page { page, link, vars } => {
             let vars: Vec<(&str, &str)> = sums::VARS
                 .into_iter()
                 .zip(vars.iter().map(String::as_str))
                 .collect();
-            let hash = page
-                .read(link, &vars)
-                .with_context(|| format!("no checksum of `{file}` (check `sums`)"))?;
+            let hash = match page.read(link, &vars) {
+                Err(e) if e.is::<http::Missing>() || e.is::<pick::Nothing>() => return Ok(false),
+                hash => hash.with_context(|| format!("no checksum of `{file}` (check `sums`)"))?,
+            };
             let _step = Step::new(&release.title(), "checking");
-            sums::verify_hash(part, &hash, file)
+            sums::verify_hash(part, &hash, file)?;
+            Ok(true)
         }
-        Some(Check::File {
+        Check::File {
             sums,
             name: sums_file,
             link,
-        }) => {
+        } => {
             let sums_path = home.temp().join(format!("{name}-{version}.sums"));
             let text = http::download(link, &sums_path, None).and_then(|()| {
                 std::fs::read(&sums_path)
@@ -720,7 +740,10 @@ fn check_sums(home: &Home, release: &Release, part: &Path) -> Result<()> {
             });
             // Also after a download that broke halfway.
             let _ = std::fs::remove_file(&sums_path);
-            let text = text?;
+            let text = match text {
+                Err(e) if e.is::<http::Missing>() => return Ok(false),
+                text => text?,
+            };
             let _step = Step::new(&release.title(), "checking");
             sums.verify(part, &text, file)
         }
@@ -1249,6 +1272,70 @@ mod tests {
         }
     }
 
+    /// Whatever the version is: a checksum that is nowhere is said, and the program goes in.
+    #[test]
+    fn a_checksum_that_is_not_there_does_not_stop_the_program() {
+        let (_d, home) = home_with("tool");
+        let def = Def::load(&home.defs(), "tool").unwrap();
+        let web = Web::new();
+        web.release("tool", "1.0");
+        let release = Release::of(&def, "1.0").unwrap();
+        let checked = || fetch(&home, &release).map(|load| load.checked);
+        assert!(checked().unwrap());
+
+        let list = fake::sums_url("tool", "1.0");
+        let other = format!("{}  other.tar.gz\n", "0".repeat(64));
+        for none in [Reply::Status(404), Reply::Data(other.into_bytes())] {
+            web.on(&list, none);
+            assert!(!checked().unwrap());
+        }
+        insert(&home, "tool", None).unwrap();
+        assert!(home.bins().join("tool").exists());
+
+        // Whether there is one is not known.
+        web.on(&list, Reply::Status(503));
+        assert!(checked().is_err());
+
+        // GitHub shows one of its own: that one counts, and must fit.
+        let hash = "0".repeat(64);
+        let page = "https://github.com/fake/tool/releases/expanded_assets/1.0";
+        let item = format!(
+            "<li><a href=\"/fake/tool/releases/download/1.0/tool-1.0.tar.gz\">x</a>\
+             <span>sha256:{hash}</span></li>"
+        );
+        web.on(page, Reply::Data(item.into_bytes()));
+        web.on(&list, Reply::Status(404));
+        let release = Release {
+            shown: Some(page.into()),
+            ..release
+        };
+        let err = fetch(&home, &release).err().unwrap().to_string();
+        assert!(err.contains("a checksum mismatch"), "{err}");
+    }
+
+    /// A page such as a manifest, which has old versions no more.
+    #[test]
+    fn a_page_without_the_checksum_is_one_that_is_not_there() {
+        let (_d, home) = home_with("tool");
+        let table = "sums = { json = \"https://tool.invalid/sums.json\", pick = \".[$version]\" }";
+        let text = fake::definition("tool").replace("sums = \"SHA256SUMS\"", table);
+        let release = Release::of(&Def::parse(&text).unwrap(), "1.0").unwrap();
+        let web = Web::new();
+        web.release("tool", "1.0");
+        let page = "https://tool.invalid/sums.json";
+        for none in [
+            Reply::Status(404),
+            Reply::Data(b"{\"2.0\": \"x\"}".to_vec()),
+        ] {
+            web.on(page, none);
+            assert!(!fetch(&home, &release).unwrap().checked);
+        }
+        for bad in ["not json", "{\"1.0\": \"x\"}"] {
+            web.on(page, Reply::Data(bad.into()));
+            assert!(fetch(&home, &release).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn a_clean_home_gets_the_registry_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -1274,7 +1361,6 @@ mod tests {
         // A program of its own for each, because a broken host counts as down later.
         let cases = [
             ("wrongsum", "a checksum mismatch", 1),
-            ("nosum", "is not in the checksum file", 1),
             ("nofile", "not found: https://nofile.invalid", 1),
             ("busy", "busy.invalid answered 503", 5),
             ("cut", "cannot reach cut.invalid", 5),
@@ -1294,7 +1380,6 @@ mod tests {
                     let line = format!("{hash}  {name}-2.0.tar.gz\n");
                     web.on(&sums, Reply::Data(line.into_bytes()));
                 }
-                "nosum" => web.on(&sums, Reply::Data(format!("{hash}  x\n").into_bytes())),
                 "nofile" => web.on(&file, Reply::Status(404)),
                 "busy" => web.on(&file, Reply::Status(503)),
                 "cut" => web.on(&file, Reply::Cut(b"half".to_vec())),

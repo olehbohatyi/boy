@@ -34,6 +34,7 @@ phrases! {
     NOBODY = "nobody to ask, kept";
     // What is wrong.
     STOPPED = "stopped by the user";
+    NO_SUM = "checksum is missing";
     UNVERIFIED = "inserted unverified";
     BY_SIGNATURE = "signature checks it";
     MISMATCH = "a checksum mismatch";
