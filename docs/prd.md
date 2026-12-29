@@ -755,7 +755,7 @@ remove jq 1.7.1
 remove just 1.58.0
 ```
 
-A switch to another version leaves the old one too, so it is in this list, also when it is the newer one. Without a yes the old versions stay, and the next `boy u` asks again. `boy i jq@1.7.1` takes such a version from the disk. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site, unless it was named above:
+A switch to another version leaves the old one too, so it is in this list, also when it is the newer one. Without a yes the old versions stay, and the next `boy u` asks again. `boy i jq@1.7.1` takes such a version from the disk, and so does `boy u` when the latest release is there: it asks the site only for the number of the latest version, and downloads the file only when it is not on the disk. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site, unless it was named above:
 
 ```
 $ boy u
