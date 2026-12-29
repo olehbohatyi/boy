@@ -294,9 +294,11 @@ impl Wish {
 
     fn say_switch(&self, home: &Home, release: &Release, old: &Entry) {
         let Release { name, version, .. } = release;
-        // An app was replaced in place; only a program leaves a folder behind.
+        // The old version stays, so that the way back needs no download, until the user
+        // says to clear it (`boy u`). Only links to commands it alone has go. An app was
+        // replaced in place.
         if release.kind == Kind::Cli {
-            home.drop_version(name, &old.version);
+            home.unlink_into(&links_of(name).join(&old.version), &[]);
         }
         let mark = self.keep.mark();
         done!("switch {name} {} -> {version}{mark}", old.version);
@@ -1107,7 +1109,7 @@ mod tests {
         insert_each(&home, &["tool", "tool@1.0"], Path::new("/nowhere"), None).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
         assert_eq!((entry.version.as_str(), entry.keep), ("1.0", Keep::Quiet));
-        assert!(!home.pkgs().join("tool/1.1").exists());
+        assert!(home.pkgs().join("tool/1.1").exists());
     }
 
     /// A definition without this system's platform stops before any network or change.
@@ -1183,7 +1185,7 @@ mod tests {
         let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
         assert_eq!((entry.version.as_str(), entry.keep.is_on()), ("1.0", true));
         assert_eq!(std::fs::read_to_string(&command).unwrap(), "tool 1.0");
-        assert!(!home.pkgs().join("tool").join("1.1").exists());
+        assert!(home.pkgs().join("tool").join("1.1").exists());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
     }
 
@@ -1535,14 +1537,14 @@ mod tests {
         );
         assert!(home.pkgs().join("jq").join("1.7.1").join("jq").exists());
 
-        // Another version switches to it and drops the old one.
+        // Another version switches to it, and the old one stays.
         insert(&home, "jq", Some("1.8.2")).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["jq"].clone();
         assert_eq!(
             (entry.version.as_str(), entry.keep.is_on()),
             ("1.8.2", true)
         );
-        assert!(!home.pkgs().join("jq").join("1.7.1").exists());
+        assert!(home.pkgs().join("jq").join("1.7.1").exists());
         assert_eq!(
             std::fs::read_link(home.bins().join("jq")).unwrap(),
             Path::new("../pkgs/jq/1.8.2/jq")

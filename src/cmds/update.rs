@@ -1005,7 +1005,15 @@ mod tests {
         assert_eq!(command(&home, "tool"), "tool 1.0");
         let entry = entry_of(&home, "tool");
         assert_eq!((entry.version.as_str(), entry.keep), ("1.0", Keep::Quiet));
-        assert!(!home.pkgs().join("tool").join("2.0").exists());
+
+        // And forward again: what a switch leaves behind stays too.
+        std::os::unix::fs::symlink("../pkgs/tool/1.0/tool", home.bins().join("gone")).unwrap();
+        insert::insert(&home, "tool", Some("2.0")).unwrap();
+        assert_eq!(web.asked(&fake::file_url("tool", "2.0")), 1);
+        assert_eq!(command(&home, "tool"), "tool 2.0");
+        assert!(old.exists());
+        // But no link to a command that only the old version has.
+        assert!(std::fs::symlink_metadata(home.bins().join("gone")).is_err());
 
         // A folder without the command is not that version: it is downloaded.
         // Kept now, so the first answer is to update it.
