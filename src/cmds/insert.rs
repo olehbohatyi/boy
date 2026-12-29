@@ -21,6 +21,7 @@ use crate::lock::{Entry, Keep, Lock, Place};
 use crate::pack::{self, Form};
 use crate::path;
 use crate::rels::{self, Check, Release};
+use crate::scan::scan;
 use crate::stop;
 use crate::sums;
 use crate::sync;
@@ -131,8 +132,8 @@ struct Wish {
     /// The user asked for the version now.
     pinned: bool,
     keep: Keep,
-    /// The installed app is gone and comes back.
-    again: bool,
+    /// Something of the installed version is gone: that version comes back.
+    repair: bool,
     /// The record of the installed version.
     previous: Option<Entry>,
     /// An app put there by hand, to be taken over.
@@ -182,10 +183,27 @@ fn plan(
     let mut previous: Option<Entry> = None;
     // Asked for by name, a version is kept, and quiet until the user says to tell.
     let mut keep = if pin.is_some() { Keep::Quiet } else { Keep::No };
-    let (mut again, mut kept) = (false, None);
+    let mut repair = None;
     if let Some(entry) = lock.pkgs.get_mut(name) {
         match pin {
-            Some(version) if version == entry.version => {
+            Some(version) if version != entry.version => previous = Some(entry.clone()),
+            _ if !scan(home, name, entry) => {
+                check_same_kind(name, entry, &def)?;
+                if pin.is_none() || entry.keep.is_on() {
+                    keep = entry.keep.clone();
+                }
+                let version = installed(&def, entry)?;
+                if relink(home, &def, entry, &version, keep.clone())? {
+                    done!("repair {name} {version}{}", keep.mark());
+                    if pin.is_some() {
+                        ask_tell(home, name, answers)?;
+                    }
+                    return Ok(None);
+                }
+                previous = Some(entry.clone());
+                repair = Some(version);
+            }
+            Some(version) => {
                 if entry.keep.is_on() {
                     done!("{name} {version}\n{}", text::KEPT);
                 } else {
@@ -196,16 +214,8 @@ fn plan(
                 ask_tell(home, name, answers)?;
                 return Ok(None);
             }
-            Some(_) => previous = Some(entry.clone()),
-            // The user deleted the app: it is inserted once more, a kept one as it was.
-            None if entry.app().is_some_and(is_gone) => {
-                again = true;
-                keep = entry.keep.clone();
-                kept = keep.is_on().then(|| entry.version.clone());
-                previous = Some(entry.clone());
-            }
             None => {
-                done!("{name} {}\n{}", entry.version, text::ALREADY);
+                done!("{name} {}\n{}", entry.version, text::IN_ORDER);
                 return Ok(None);
             }
         }
@@ -225,11 +235,11 @@ fn plan(
     }
     Ok(Some(Wish {
         arg: arg.to_string(),
-        version: pin.map(str::to_string).or(kept),
+        repair: repair.is_some(),
+        version: repair.or(pin.map(str::to_string)),
         pinned: pin.is_some(),
         def: Arc::new(def),
         keep,
-        again,
         previous,
         mine,
     }))
@@ -262,14 +272,18 @@ impl Wish {
         put(home, &release, self.keep.clone(), old, folder, part)?;
         let Release { name, version, .. } = &release;
         match old {
-            Some(old) if !self.again => {
+            Some(_) if self.repair => {
+                done!("repair {name} {version}{mark}");
+                path::say_others(home, name, &release.bins);
+            }
+            Some(old) => {
                 // An app was replaced in place; only a program leaves a folder behind.
                 if release.kind == Kind::Cli {
                     home.drop_version(name, &old.version);
                 }
                 done!("switch {name} {} -> {version}{mark}", old.version);
             }
-            _ => {
+            None => {
                 done!("insert {name} {version}{mark}");
                 path::say_others(home, name, &release.bins);
             }
@@ -277,7 +291,7 @@ impl Wish {
         if let Some(note) = self.def.init.as_ref().and_then(|init| init.note.as_ref()) {
             done!("{note}");
         }
-        // Only for a version asked for now: a kept app that is back is kept as it was.
+        // Only for a version asked for now: a kept program that is back is kept as it was.
         if self.pinned {
             ask_tell(home, name, answers)?;
         }
@@ -306,9 +320,69 @@ fn ask_tell(home: &Home, name: &str, answers: Option<&mut dyn BufRead>) -> Resul
     Ok(())
 }
 
-/// Whether there is nothing at `path`.
-fn is_gone(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+/// The version a repair brings back: the recorded one, or for an app that is there its
+/// own, because it may have updated itself.
+pub fn installed(def: &Def, entry: &Entry) -> Result<String> {
+    match entry.app() {
+        Some(path) if path.is_dir() => apps::version_of(path, def.plst()),
+        _ => Ok(entry.version.clone()),
+    }
+}
+
+/// Repair a program without a download, when only its links are gone: make them again for
+/// `version`, which is there. `false`, and nothing is changed, when a file is gone too.
+pub fn relink(home: &Home, def: &Def, entry: &Entry, version: &str, keep: Keep) -> Result<bool> {
+    let release = Release::of(def, version)?;
+    let name = &release.name;
+    let (folder, target) = match entry.app() {
+        Some(app) => (app.to_path_buf(), app.to_path_buf()),
+        None => (
+            home.pkgs().join(name).join(version),
+            links_of(name).join(version),
+        ),
+    };
+    let there = |(_, file): &(String, PathBuf)| folder.join(file).is_file();
+    // An app may have no commands.
+    if !folder.is_dir() || !release.bins.iter().all(there) {
+        return Ok(false);
+    }
+    let ours = match entry.app() {
+        Some(app) => app.to_path_buf(),
+        None => links_of(name),
+    };
+    check_commands(home, &release, &[ours])?;
+    let mut undo = Undo::default();
+    let bins = link_commands(home, &release, &target, &mut undo)?;
+    let mut lock = Lock::load(&home.lock())?;
+    let entry = Entry {
+        version: version.to_string(),
+        keep,
+        file: release.file.clone(),
+        bins: bins.clone(),
+        place: entry.place.clone(),
+    };
+    lock.pkgs.insert(name.clone(), entry);
+    lock.save(&home.lock())?;
+    undo.keep();
+    // Commands the definition no longer has.
+    home.unlink_into(&target, &bins);
+    Ok(true)
+}
+
+/// Point a link in `bins/` at the file of each command of `release`, which is in
+/// `folder`. Returns the commands.
+fn link_commands(
+    home: &Home,
+    release: &Release,
+    folder: &Path,
+    undo: &mut Undo,
+) -> Result<Vec<String>> {
+    let mut linked = Vec::new();
+    for (command, file) in &release.bins {
+        undo.link(&folder.join(file), &home.bins().join(command))?;
+        linked.push(command.clone());
+    }
+    Ok(linked)
 }
 
 /// Refuse a release that cannot be put in place: a command of it is taken, or the app it
@@ -414,12 +488,7 @@ fn place(home: &Home, release: &Release, keep: Keep, stage: PathBuf) -> Result<(
     undo.rename(&stage, &pkg_dir)
         .with_context(|| format!("cannot move into {}", show(&pkg_dir)))?;
 
-    let mut linked = Vec::new();
-    for (bin, rel) in &release.bins {
-        let target = ours.join(version).join(rel);
-        undo.link(&target, &home.bins().join(bin))?;
-        linked.push(bin.clone());
-    }
+    let linked = link_commands(home, release, &ours.join(version), &mut undo)?;
     match &link_to {
         Some(target) => undo.link(target, &home_link)?,
         // A program that no longer has `[init]` loses the link.
@@ -1023,6 +1092,52 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&command).unwrap(), "tool 1.0");
         assert!(!home.pkgs().join("tool").join("1.1").exists());
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_program_that_lost_something_is_repaired_in_its_version() {
+        let (_d, home) = home_with("tool");
+        let web = Web::new();
+        web.release("tool", "1.0");
+        insert(&home, "tool", None).unwrap();
+        // A newer one is for `boy u`.
+        web.release("tool", "1.1");
+        let command = home.bins().join("tool");
+        let file = home.pkgs().join("tool/1.0/tool");
+        let downloads = || web.asked(&fake::file_url("tool", "1.0"));
+        let before = fake::contents(home.root());
+
+        // All is there.
+        insert(&home, "tool", None).unwrap();
+        assert_eq!(downloads(), 1);
+
+        // Only the link is gone: its file is still there.
+        std::fs::remove_file(&command).unwrap();
+        insert(&home, "tool", None).unwrap();
+        assert_eq!(
+            (downloads(), fake::contents(home.root())),
+            (1, before.clone())
+        );
+
+        std::fs::remove_file(&file).unwrap();
+        insert(&home, "tool", None).unwrap();
+        assert_eq!(
+            (downloads(), fake::contents(home.root())),
+            (2, before.clone())
+        );
+
+        // Nothing but `lock.toml`, as on a new Mac.
+        std::fs::remove_dir_all(home.pkgs()).unwrap();
+        std::fs::remove_dir_all(home.bins()).unwrap();
+        insert(&home, "tool", None).unwrap();
+        assert_eq!((downloads(), fake::contents(home.root())), (3, before));
+
+        // Asked for by name, it is kept from now on.
+        std::fs::remove_file(&file).unwrap();
+        insert(&home, "tool", Some("1.0")).unwrap();
+        assert_eq!(std::fs::read_to_string(&command).unwrap(), "tool 1.0");
+        let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
+        assert_eq!(entry.keep, Keep::Quiet);
     }
 
     #[test]

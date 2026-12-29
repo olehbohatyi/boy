@@ -1,27 +1,40 @@
 //! `boy l`.
 
+use std::collections::BTreeSet;
+
 use anyhow::Result;
 
 use crate::home::Home;
 use crate::lock::{Keep, Lock};
+use crate::scan::scan;
 use crate::talk::{self, Color};
 use crate::text;
 
 pub fn listed(home: &Home) -> Result<()> {
     let lock = Lock::load(&home.lock())?;
-    talk::print(&render(&lock, talk::color()));
+    let miss: BTreeSet<&str> = lock
+        .pkgs
+        .iter()
+        .filter(|(name, entry)| !scan(home, name, entry))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    talk::print(&render(&lock, &miss, talk::color()));
+    if !miss.is_empty() {
+        eprintln!("\n{}", text::REPAIR_ALL);
+    }
     Ok(())
 }
 
-/// One line per package, names and versions in aligned columns:
+/// One line per package, names and versions in aligned columns; those in `miss` are not
+/// whole any more:
 ///
 /// ```text
 /// bat        0.25.0  keep
 /// hyperfine  2.0.0
 /// jq         1.7.1   keep, tell
-/// just       1.59.0
+/// just       1.59.0  miss
 /// ```
-fn render(lock: &Lock, color: bool) -> String {
+fn render(lock: &Lock, miss: &BTreeSet<&str>, color: bool) -> String {
     if lock.pkgs.is_empty() {
         return format!("{}\n", text::NONE_INSERTED);
     }
@@ -34,11 +47,15 @@ fn render(lock: &Lock, color: bool) -> String {
         .unwrap_or(0);
     let mut out = String::new();
     for (name, entry) in &lock.pkgs {
-        let mark = match entry.keep {
-            Keep::No => String::new(),
-            Keep::Quiet => Color::Yellow.paint("keep", color),
-            Keep::Tell(_) => Color::Yellow.paint("keep, tell", color),
+        let mut marks = match entry.keep {
+            Keep::No => vec![],
+            Keep::Quiet => vec![Color::Yellow.paint("keep", color)],
+            Keep::Tell(_) => vec![Color::Yellow.paint("keep, tell", color)],
         };
+        if miss.contains(name.as_str()) {
+            marks.push(Color::Red.paint("miss", color));
+        }
+        let mark = marks.join(", ");
         let line = format!("{name:name_w$}  {:ver_w$}  {mark}", entry.version);
         out.push_str(line.trim_end());
         out.push('\n');
@@ -63,7 +80,10 @@ mod tests {
 
     #[test]
     fn empty() {
-        assert_eq!(render(&Lock::default(), false), "nothing is inserted\n");
+        assert_eq!(
+            render(&Lock::default(), &BTreeSet::new(), false),
+            "nothing is inserted\n"
+        );
     }
 
     #[test]
@@ -76,11 +96,11 @@ mod tests {
         lock.pkgs
             .insert("hyperfine".into(), entry("2.0.0", Keep::No));
         assert_eq!(
-            render(&lock, false),
-            "bat        0.25.0  keep\n\
+            render(&lock, &BTreeSet::from(["bat", "just"]), false),
+            "bat        0.25.0  keep, miss\n\
              hyperfine  2.0.0\n\
              jq         1.7.1   keep, tell\n\
-             just       1.59.0\n"
+             just       1.59.0  miss\n"
         );
     }
 }

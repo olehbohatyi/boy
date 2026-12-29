@@ -72,13 +72,33 @@ boy i [name]@[vers]
 | `boy i jq just fd` | install several programs |
 | `boy i jq@1.7.1` | install this version, or switch to it, and keep it |
 | `boy r jq just` | remove programs, then ask once about their settings and caches |
-| `boy l` | show what is installed |
+| `boy l` | show what is installed, and what has lost its files |
 | `boy s` | show every program there is |
 | `boy s json` | search names, descriptions and commands |
-| `boy u` | update everything that is not kept, then offer to remove old versions |
+| `boy u` | update everything that is not kept, repair what has lost its files, then offer to remove old versions |
 | `boy u jq just` | update only these; for a kept one it asks first, and with yes no longer keeps it |
 
 A kept version stays until you name it and say yes. So `boy i jq@1.7.1` is also the way back when a new version is bad. It asks `tell about updates?`: with yes, `boy u` tells once about each newer version, `retain jq 1.7.1 (1.8.2 is out)`; with no, it stays silent. To change the answer, run the same command again.
+
+### When files are gone
+
+`lock.toml` lists what you installed. If files of a program were deleted, `boy l` marks it `miss`, and `boy u` brings it back:
+
+```
+$ boy l
+bat      0.27.0  miss
+jq       1.8.2
+ripgrep  14.1.0  keep, miss
+
+boy u to repair all
+
+$ boy u
+looking for updates
+repair bat 0.27.0
+repair ripgrep 14.1.0 (keep)
+```
+
+`boy i bat` repairs only that one. To move to a new Mac, install `boy` there, copy your `lock.toml` into `~/.boy` and run `boy u`. To get rid of a program use `boy r`: an app that you only drag to the Trash comes back with the next `boy u`.
 
 ### Several programs at once
 

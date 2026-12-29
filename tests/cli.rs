@@ -38,9 +38,12 @@ fn unknown_command_fails_and_points_to_the_help() {
 #[test]
 fn a_missing_or_an_extra_word_is_said_with_the_right_form() {
     for (args, said) in [
-        (&["r"][..], "the name is missing\nboy r [name]\n"),
-        (&["l", "x"], "too many words here\nboy l\n"),
-        (&["s", "a", "b"], "too many words here\nboy s [name]\n"),
+        (&["r"][..], "the name is missing\nboy r [name] remove\n"),
+        (&["l", "x"], "too many words here\nboy l for full list\n"),
+        (
+            &["s", "a", "b"],
+            "too many words here\nboy s [name] search\n",
+        ),
     ] {
         let out = boy(args);
         assert_eq!(out.status.code(), Some(1));

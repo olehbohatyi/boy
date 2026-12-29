@@ -477,7 +477,7 @@ macos-arm64 = { file = "Zed-aarch64.dmg", path = "Zed.app" }
   - **The app updated itself** (installed newer than `lock.toml`): boy only corrects the record and says so, `update zed 1.30.0 -> 1.33.0 (by itself)`. Nothing is downloaded.
   - **A newer release** (newer than the installed version, for example after the app was not opened for a while): boy replaces the app in the same way as on insert, but not while it is running: it asks to quit it first.
   - **The same version:** nothing to do.
-  - **The app is gone** from its recorded path: boy says so; it does not install it again on its own. `boy i <name>` does, a kept app in its kept version.
+  - **The app is gone** from its recorded path, or a link to it: boy repairs it like any program (section 8, A program that lost its files). To be rid of an app, use `boy r`. When only a link is gone, it is made again for the version of the app that is there.
   - A kept app (`boy i <name>@<version>`, `keep = true`) is not updated by `boy u`, as any kept program (section 8, A kept program); that is how to keep boy from updating an app. Without `tell` boy does not look at it at all. With `tell`, or in `boy u <name>`, boy goes by the installed version here too: when the app updated itself, boy corrects the record, says so, and the app stays kept, now in that version; a release is told about or offered only when it is newer than the installed version. `boy i <name>@<version>` works as for any program.
 - **Not in v1:** `.tar.gz` and other archives for an app, `.pkg` installers, the App Store, and apps outside `/Applications`.
 
@@ -551,11 +551,11 @@ boy i [name]@[vers]
 
 An unknown command points to it and exits with 2. There is no `--help` and no `--version`.
 
-**Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` (with `tell`) and the first line of a warning are yellow, and the first line of an error is red, also of a `failed <name>` between others. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
+**Output:** paths in the user's home start with `~`, in error messages too. On a terminal the installed version in `boy s` is green, `keep` (with `tell`) and the first line of a warning are yellow, and `miss` and the first line of an error are red, also of a `failed <name>` between others. In a file or a pipe, or with `NO_COLOR` set, there is no colour.
 
 **Wording:** all output is in small letters, except names.
 
-- A result is a six-letter word and what it is about: `insert`, `remove`, `update`, `switch` (to another version), `accept` (an app taken over), `retain` (now kept, or kept while a newer version is out), `create` (`init.sh`), `failed` (not updated) and `missed` (not checked, no network).
+- A result is a six-letter word and what it is about: `insert`, `remove`, `update`, `repair` (its files were gone, the version is the same), `switch` (to another version), `accept` (an app taken over), `retain` (now kept, or kept while a newer version is out), `create` (`init.sh`), `failed` (not updated) and `missed` (not checked, no network).
 - A phrase that is always the same has 19 characters, like a line of the help. The phrases are together in `src/text.rs`, and a test counts them.
 - What has a name, a version or a path in it is a short line of its own above the phrase. An error or a warning starts with what went wrong, with no `error:` or `boy:` before it; what to do comes last:
 
@@ -592,12 +592,12 @@ gh 2.108.0  unpacking
 
 | Command | Behavior |
 |---|---|
-| `boy i <name>` | Install the latest version and record it in `lock.toml`. |
+| `boy i <name>` | Install the latest version and record it in `lock.toml`. If it is installed, look whether its files are there and repair it when not. |
 | `boy i <name>@<version>` | Install that exact version and keep it (`keep = true`). If another version is installed, switch to this one and delete the old one (this is the rollback). Then ask whether to tell about updates. |
 | `boy r <name>` | Remove the package folder and its symlinks, and drop it from `lock.toml`. For an app, also delete its `.app` from `/Applications`. If the definition has `[data]`, then ask whether to move its traces to the Trash too (section 6.6). |
-| `boy l` | List installed packages with their versions, marking kept ones. |
+| `boy l` | List installed packages with their versions, marking kept ones and those that lost their files. |
 | `boy s [query]` | Search the local registry copy by name, description and commands, ignoring case; without a query, list every program. No network, except that the very first search fetches the registry. |
-| `boy u` | Refresh the registry, update every package that is not kept, tell about newer versions of the kept ones that have `tell`, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
+| `boy u` | Refresh the registry, update every package that is not kept, repair those that lost their files, tell about newer versions of the kept ones that have `tell`, then clean up. For an app this also corrects the record when the app updated itself (section 6.5). |
 | `boy u <name>` | Update one package. For a kept one, ask first; with yes it is no longer kept. |
 
 **Several names:** `boy i`, `boy r` and `boy u` take any number of names, `boy i jq bat@0.25.0`, and the same word given twice counts once. One that fails is said, `failed <name>` and why, and the others go on. The command then ends with an error, `some inserts failed`, `some removes failed` or `some updates failed`. The registry is asked for at most once, also when that fails. `boy r` asks one question about the traces of all the removed programs, at the end. With a single name its error is the error of the command.
@@ -614,6 +614,22 @@ some inserts failed
 ```
 
 **Several at once:** `boy i` and `boy u` look for up to 8 releases at once and download up to 4 files at once, checksums included. Everything else (questions, unpacking, links, `lock.toml`) is done for one program at a time, as soon as its file is here, so the results come in the order of the downloads. Two versions of one program, `boy i jq jq@1.7.1`, are done in turn. While a question is open no bar is drawn and other messages wait. What a host makes boy wait for is said once, not for each program. After Ctrl+C boy waits at most a second for the downloads to end.
+
+**A program that lost its files:** `lock.toml` says what should be there, but files can be deleted by hand, and on a new Mac with a copied `lock.toml` there are none yet. boy looks (`scan`) whether the folder in `pkgs/`, or the app, is there, and in `bins/` a link to a file in it for each command. It does not look into the files. `boy l` and `boy u` do this for every program, `boy i <name>` and `boy u <name>` only for those named; `boy r` and `boy s` do not.
+
+- **`boy l`** changes nothing: it marks the program `miss` and says `boy u to repair all`.
+- **`boy u`** updates the program when a newer version is out; that brings everything. Otherwise it repairs it.
+- **`boy i <name>`** repairs it, also when a newer version is out. When all is there, it says `every file in place`.
+- **A repair never changes the version.** It downloads the recorded version again, or only makes the links again when the files are there. A kept program is not updated but is repaired, and stays kept.
+- **When that version cannot be had any more**, the repair fails like any insert, the others go on, and the record stays. boy never drops a record on its own; `boy r` does.
+
+```
+$ boy u
+looking for updates
+repair jq 1.8.2
+repair ripgrep 14.1.0 (keep)
+update uv 0.14.0 -> 0.15.0
+```
 
 **A taken command:** two programs cannot have the same command in `bins/`. A test keeps the commands in the registry unique, so this comes only from a definition written by hand, or from a command that moved from one program to another. boy checks it before the download, and once more before the change, on insert, update and taking over an app, and refuses: a program without one of its commands would be there only by half.
 
@@ -650,13 +666,15 @@ check order in PATH
 
 Nothing is said when `bins/` is not on `PATH` yet, or when the other file is a link to the one boy runs.
 
-`boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`, or `keep, tell` when `boy u` tells about newer versions. With nothing installed it prints `nothing is inserted`.
+`boy l` prints one line per package, sorted by name, in aligned columns; kept packages are marked `keep`, or `keep, tell` when `boy u` tells about newer versions, and those that lost their files `miss`. With nothing installed it prints `nothing is inserted`.
 
 ```
 bat        0.25.0  keep
 hyperfine  2.0.0
 jq         1.7.1   keep, tell
-just       1.59.0
+just       1.59.0  miss
+
+boy u to repair all
 ```
 
 `boy s` prints one line per program, sorted by name, with its description; installed programs have their version after the name, cut to 12 characters (`boy l` shows all of it). When none of the programs found is installed, there is no column for it. In the registry a name has at most 12 characters and `info` at most 50, so a line fits into 80. With no match it prints `no program is found`.
