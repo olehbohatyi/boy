@@ -14,8 +14,9 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
+use ureq::http::Response;
 use ureq::typestate::WithoutBody;
-use ureq::{Agent, RequestBuilder};
+use ureq::{Agent, Body, RequestBuilder};
 
 use crate::line::{Bar, Step};
 use crate::stop;
@@ -262,16 +263,37 @@ pub fn exists(url: &str) -> Result<bool> {
 /// Download `url` into `dest`, streaming to disk. An interrupted download starts again.
 /// With a `title`, such as `zed 1.33.0`, a bar shows how far it is.
 pub fn download(url: &str, dest: &Path, title: Option<&str>) -> Result<()> {
-    send(url, || save(get(url), dest, title))
+    send(url, || save(get(url).call()?, dest, title))
 }
 
-/// Send `request` and write the body of the answer into `dest`.
-fn save(
-    request: RequestBuilder<WithoutBody>,
-    dest: &Path,
-    title: Option<&str>,
-) -> Result<(), Failure> {
-    let mut resp = request.call()?;
+/// What a server says about a file that boy had before.
+pub enum Answer {
+    /// It is the same: nothing was downloaded.
+    Same,
+    /// It came down; with its `ETag`, the mark to ask with the next time.
+    New(Option<String>),
+}
+
+/// Download `url` into `dest`, unless it is still the file with the mark `seen`.
+pub fn download_new(url: &str, dest: &Path, seen: Option<&str>) -> Result<Answer> {
+    send(url, || {
+        let request = match seen {
+            Some(mark) => get(url).header("if-none-match", mark),
+            None => get(url),
+        };
+        let resp = request.call()?;
+        if resp.status() == 304 {
+            return Ok(Answer::Same);
+        }
+        let mark = resp.headers().get("etag").and_then(|v| v.to_str().ok());
+        let mark = mark.map(str::to_string);
+        save(resp, dest, None)?;
+        Ok(Answer::New(mark))
+    })
+}
+
+/// Write the body of `resp` into `dest`.
+fn save(mut resp: Response<Body>, dest: &Path, title: Option<&str>) -> Result<(), Failure> {
     let mut file = std::fs::File::create(dest)
         .map_err(|e| Failure::local(e, format!("cannot create {}", show(dest))))?;
     let mut sink = Sink {
@@ -352,7 +374,7 @@ mod tests {
         let (url, _) = server("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf");
         let dir = tempfile::tempdir().unwrap();
         let agent = client(Duration::from_millis(200), false);
-        match save(agent.get(&url), &dir.path().join("f"), None) {
+        match save(agent.get(&url).call().unwrap(), &dir.path().join("f"), None) {
             Err(Failure::Request(e)) => {
                 assert_eq!(classify(&e), Kind::Offline { timed_out: true }, "{e}");
             }

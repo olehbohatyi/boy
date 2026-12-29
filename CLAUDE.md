@@ -43,7 +43,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/sums.rs`: checks against a release's checksum file (SHA-256; SHA-1 for per-file `.sha1`), or a SHA-256 that a jq query reads out of a page (`sums = { json, pick }`).
 - `src/pack.rs`: unpacking `.tar.gz`, `.tar.xz` and `.zip`, and copying an app out of a `.dmg` or a `.zip` (unpacked with `ditto -x -k`, which keeps the signature).
   - `src/pack/image.rs`: mounting a `.dmg` with `diskutil` or `hdiutil`, their time limits, and closing it again.
-- `src/sync.rs`: the local registry copy, refreshed from this repository's archive by direct link.
+- `src/sync.rs`: the local registry copy, refreshed from this repository's archive by direct link, only when it changed (`defs/mark` holds its `ETag`).
 - `src/undo.rs`: the undo guard: each step records how to take it back, and an early return takes them all back.
 - `src/cmds.rs`, `src/cmds/`: the commands `insert`, `listed`, `remove`, `search`, `update`; `for_each` in `cmds.rs` does several names of one command.
   - `src/cmds/insert/bundle.rs`: the app side of `insert`: placing, recording and taking over an app.
