@@ -733,7 +733,7 @@ remove just 1.58.0
 
 Without a yes the old versions stay, and the next `boy u` asks again. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site.
 
-**A kept program:** some programs are kept for good, because newer versions do not work well here, and some only until a bug is fixed. So for each one the user chooses whether to hear about newer versions. After `boy i <name>@<version>` inserted a version, switched to it, took over an app or kept what was there, boy asks; the default is no. The same command for a version that is kept already asks again, which is how to change the answer. `boy i <name>` does not ask.
+**A kept program:** some programs are kept for good, because newer versions do not work well here, and some only until a bug is fixed. So for each one the user chooses whether to hear about newer versions. After `boy i <name>@<version>` inserted a version, switched to it, took over an app or kept what was there, boy asks; the default is no. The same command for a version that is kept already asks again, which is how to change the answer: when boy tells already, the question is the opposite one, `mute update notice?`, so that Enter leaves everything as it was. A switch to another version keeps the choice too. `boy i <name>` does not ask.
 
 ```
 $ boy i jq@1.7.1
@@ -744,6 +744,11 @@ $ boy i bat@0.25.0
 bat 0.25.0
 it is kept as it is
 tell about updates? [y/N] n
+
+$ boy i jq@1.7.1
+jq 1.7.1
+it is kept as it is
+mute update notice? [y/N] n
 ```
 
 - **No:** `boy u` does not mention the program and does not ask the network about it.
@@ -779,7 +784,7 @@ just 1.59.0
 it is kept as it is
 ```
 
-Without a terminal boy asks neither question: a program that is kept now is quiet, one that was kept already stays as it was, and `boy u <name>` prints both versions and `nobody to ask, kept`.
+Without a terminal boy asks neither question: a program that is kept from now on is quiet, one that was kept already stays as it was, and `boy u <name>` prints both versions and `nobody to ask, kept`.
 
 A latest release that is older than the kept version is not told about or offered. When the two cannot be compared (`2.98.0-1`), boy does not say which one is newer, only that the other one is out, once; for an app it says that it cannot compare them, as for any app (section 6.5). When the network does not answer, the program is `missed` like any other, and nothing counts as told.
 

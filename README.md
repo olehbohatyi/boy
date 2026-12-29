@@ -78,7 +78,7 @@ boy i [name]@[vers]
 | `boy u` | update everything that is not kept, repair what has lost its files, then offer to remove old versions |
 | `boy u jq just` | update only these; for a kept one it asks first, and with yes no longer keeps it |
 
-A kept version stays until you name it and say yes. So `boy i jq@1.7.1` is also the way back when a new version is bad. It asks `tell about updates?`: with yes, `boy u` tells once about each newer version, `retain jq 1.7.1 (1.8.2 is out)`; with no, it stays silent. To change the answer, run the same command again.
+A kept version stays until you name it and say yes. So `boy i jq@1.7.1` is also the way back when a new version is bad. It asks `tell about updates?`: with yes, `boy u` tells once about each newer version, `retain jq 1.7.1 (1.8.2 is out)`; with no, it stays silent. To change the answer, run the same command again: when it tells already, it asks `mute update notice?`.
 
 ### When files are gone
 
