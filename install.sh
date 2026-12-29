@@ -93,13 +93,10 @@ offer_startup() {
     # The script itself is usually on stdin (curl | sh), so ask on the terminal.
     # Both checks run in subshells: a failed redirect on a builtin would end this shell.
     if [ -n "$rc" ] && (: </dev/tty) 2>/dev/null; then
-        printf '%s\nadd it to %s? [Y/n] ' "$line" "$(show "$rc")" >&2
-        if answer=$( (read -r reply </dev/tty && printf '%s' "$reply") 2>/dev/null); then
-            [ -n "$answer" ] || answer=y
-        else
-            answer=n
-        fi
+        printf '%s\nadd it to %s? [y/N] ' "$line" "$(show "$rc")" >&2
+        answer=$( (read -r reply </dev/tty && printf '%s' "$reply") 2>/dev/null) || answer=n
     fi
+    # Only a yes changes anything, as in boy itself.
     case "$answer" in
         y | Y | yes | YES | Yes)
             printf '\n# boy\n%s\n' "$line" >>"$rc"

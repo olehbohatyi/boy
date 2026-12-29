@@ -123,7 +123,7 @@ pub(super) fn take_over(
             eprintln!("{} {}", show(path), mine.version);
             text::TAKE_OVER
         };
-        talk::ask(&format!("{question} [y/N] "), false, &mut answers)
+        talk::ask(question, &mut answers)
     };
     stop::check()?;
     if !yes {

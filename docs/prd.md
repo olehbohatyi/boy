@@ -594,6 +594,8 @@ insert fd 10.5.2
 some inserts failed
 ```
 
+**Questions:** each is `[y/N]`, in `install.sh` too. Only a yes changes anything: Enter pressed by accident, any other answer and no answer at all (closed input, for example in a script) leave everything as it is.
+
 Errors about a definition name the key to check and may be longer: they are for whoever writes it.
 
 **Progress:** while a release file comes down, one line on the terminal shows how far it is. After it a word names each slow step: `checking`, `unpacking`, `copying`. The line is drawn over itself and gone when the step ends, so only the results stay. A download without a known size shows only what has come and the speed. Without a terminal nothing of this is printed.
@@ -724,12 +726,12 @@ update jq 1.7.1 -> 1.8.2
 update just 1.58.0 -> 1.59.0
 
 jq 1.7.1, just 1.58.0
-clear old versions? [Y/n] y
+clear old versions? [y/N] y
 remove jq 1.7.1
 remove just 1.58.0
 ```
 
-Answering `n` keeps the old versions, and the next `boy u` asks again. An empty answer means yes; no answer at all (closed input, for example in a script) keeps them. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site.
+Without a yes the old versions stay, and the next `boy u` asks again. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site.
 
 **A kept program:** some programs are kept for good, because newer versions do not work well here, and some only until a bug is fixed. So for each one the user chooses whether to hear about newer versions. After `boy i <name>@<version>` inserted a version, switched to it, took over an app or kept what was there, boy asks; the default is no. The same command for a version that is kept already asks again, which is how to change the answer. `boy i <name>` does not ask.
 
@@ -768,7 +770,7 @@ update bat 0.25.0 -> 0.26.1
 it updates as usual
 
 bat 0.25.0
-clear old versions? [Y/n] y
+clear old versions? [y/N] y
 remove bat 0.25.0
 
 $ boy u just

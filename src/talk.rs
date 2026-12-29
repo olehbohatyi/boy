@@ -153,21 +153,17 @@ fn read_line(input: &mut impl BufRead) -> Option<String> {
     (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned())
 }
 
-/// Ask a yes/no question. An empty answer means `default`; no answer at all (closed
-/// input) always means no, so a script never says yes by accident.
-pub fn ask(question: &str, default: bool, input: &mut impl BufRead) -> bool {
+/// Ask a yes/no question. Only a yes changes anything: an empty answer, such as Enter
+/// pressed by accident, and no answer at all (closed input) mean no.
+pub fn ask(question: &str, input: &mut impl BufRead) -> bool {
     let _quiet = line::quiet();
-    eprint!("{question}");
+    eprint!("{question} [y/N] ");
     match read_line(input) {
         None => {
             eprintln!();
             false
         }
-        Some(line) => match line.trim().to_lowercase().as_str() {
-            "" => default,
-            "y" | "yes" => true,
-            _ => false,
-        },
+        Some(line) => matches!(line.trim().to_lowercase().as_str(), "y" | "yes"),
     }
 }
 
@@ -229,14 +225,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_answer_is_the_default_and_closed_input_is_no() {
-        for default in [true, false] {
-            assert_eq!(ask("? ", default, &mut "\n".as_bytes()), default);
-            assert!(ask("? ", default, &mut "Y\n".as_bytes()));
-            assert!(ask("? ", default, &mut "yes\n".as_bytes()));
-            assert!(!ask("? ", default, &mut "n\n".as_bytes()));
-            assert!(!ask("? ", default, &mut "no\n".as_bytes()));
-            assert!(!ask("? ", default, &mut "".as_bytes()), "closed input");
+    fn only_a_yes_is_a_yes() {
+        for yes in ["y\n", "Y\n", "yes\n", " y \n"] {
+            assert!(ask("?", &mut yes.as_bytes()), "{yes:?}");
+        }
+        for no in ["\n", "n\n", "no\n", "maybe\n", ""] {
+            assert!(!ask("?", &mut no.as_bytes()), "{no:?}");
         }
     }
 }

@@ -310,7 +310,7 @@ fn ask_tell(home: &Home, name: &str, answers: Option<&mut dyn BufRead>) -> Resul
     let Some(mut answers) = answers else {
         return Ok(());
     };
-    let tell = talk::ask(&format!("{} [y/N] ", text::TELL), false, &mut answers);
+    let tell = talk::ask(text::TELL, &mut answers);
     stop::check()?;
     let mut lock = Lock::load(&home.lock())?;
     if let Some(entry) = lock.pkgs.get_mut(name) {
