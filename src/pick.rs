@@ -110,10 +110,22 @@ fn load_error(errors: &load::Errors<&str, ()>) -> String {
     }
 }
 
+/// The error of a query that runs well and finds nothing: no value, or `null`.
+#[derive(Debug)]
+pub struct Nothing(String);
+
+impl std::fmt::Display for Nothing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "`{}` gave no value", self.0)
+    }
+}
+
+impl std::error::Error for Nothing {}
+
 /// The text of the one value a query gave.
 fn text_of(code: &str, value: Option<Val>) -> Result<String> {
     let text = match value {
-        None => bail!("`{code}` gave no value"),
+        None | Some(Val::Null) => return Err(Nothing(code.to_string()).into()),
         Some(Val::TStr(s)) => String::from_utf8_lossy(&s).into_owned(),
         Some(num @ Val::Num(_)) => num.to_string(),
         Some(other) => bail!("`{code}` gave `{other}`, not a string or a number"),
@@ -190,7 +202,7 @@ mod tests {
             (".items[].jdkVersion", "more than one value"),
             (".items[] | select(.jdkVersion == \"99\")", "no value"),
             (".items", "not a string or a number"),
-            (".nothing", "not a string or a number"),
+            (".nothing", "no value"),
             ("\" \"", "empty string"),
             ("error(\"boom\")", "failed"),
         ] {

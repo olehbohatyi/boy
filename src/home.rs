@@ -156,6 +156,13 @@ impl Drop for Part {
     }
 }
 
+/// A release file that came down.
+pub struct Load {
+    pub part: Part,
+    /// It fits its checksum. `false` when there is none anywhere.
+    pub checked: bool,
+}
+
 /// Delete a folder nothing needs any more; a failure only leaves clutter, so it warns.
 /// Returns whether the folder is gone.
 pub fn discard(dir: &Path) -> bool {

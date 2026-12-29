@@ -258,7 +258,7 @@ A program is downloaded, checked and unpacked in `temp/`, and only then put in p
 ## Good to know
 
 - `boy` writes only to `~/.boy`. The exceptions are apps, which go to `/Applications`, and the Trash, after your yes.
-- Many authors publish no checksums. Then `boy` takes the one GitHub shows for each file. Old releases, from before the middle of 2025, have none there: `boy` says `fd has no checksum` and installs unverified.
+- Many authors publish no checksums. Then `boy` takes the one GitHub shows for each file. Old releases, from before the middle of 2025, have none there: `boy` installs and says `checksum is missing`, `inserted unverified`.
 - Up to four files come down at once, each with its own bar. A program is inserted as soon as its file is here, so the order may differ from yours. In a script there is no bar and no colour.
 - `boy` does not install what a program needs. `sbt` needs Java, and its description says so.
 - There is one installed version of a program at a time.

@@ -11,7 +11,7 @@ use crate::apps;
 use crate::cmds::{for_each, insert};
 use crate::crew::{Crew, News};
 use crate::defs::{self, Def};
-use crate::home::{Home, Part};
+use crate::home::{Home, Load};
 use crate::http;
 use crate::init;
 use crate::line;
@@ -267,8 +267,8 @@ fn upgrade_all(
                 }
                 Ok(())
             }),
-            News::Loaded(release, part) => {
-                part.and_then(|part| job.put(home, &release, part, folder, &mut done))
+            News::Loaded(release, load) => {
+                load.and_then(|load| job.put(home, &release, load, folder, &mut done))
             }
         };
         if let Err(e) = step {
@@ -441,21 +441,23 @@ impl Job {
         Ok(plan.replace)
     }
 
-    /// Install `release`, downloaded as `part`, next to the current version and switch to
+    /// Install `release`, downloaded as `load`, next to the current version and switch to
     /// it, or in its place for a repair.
     fn put(
         &self,
         home: &Home,
         release: &Release,
-        part: Part,
+        load: Load,
         folder: &Path,
         done: &mut Upgrades,
     ) -> Result<()> {
+        let Load { part, checked } = load;
         if self.repair {
             let keep = self.keep(home)?;
             let old = Some(&self.entry);
             insert::put(home, release, keep.clone(), old, folder, part)?;
             done.repair(&self.name, &release.version, &keep);
+            insert::say_check(release.kind, checked);
             return Ok(());
         }
         insert::put(home, release, Keep::No, Some(&self.entry), folder, part)?;
@@ -463,6 +465,7 @@ impl Job {
             "{} {} -> {}",
             self.name, self.entry.version, release.version
         ));
+        insert::say_check(release.kind, checked);
         if self.entry.keep.is_on() {
             done!("{}", text::AS_USUAL);
         }

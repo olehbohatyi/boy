@@ -96,6 +96,18 @@ impl std::fmt::Display for Unreachable {
 
 impl std::error::Error for Unreachable {}
 
+/// The error for a link that leads to nothing (404).
+#[derive(Debug)]
+pub struct Missing(String);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not found: {}", self.0)
+    }
+}
+
+impl std::error::Error for Missing {}
+
 /// The host an error says cannot be reached, if that is what went wrong.
 pub fn unreachable_host(error: &anyhow::Error) -> Option<&str> {
     error.downcast_ref::<Unreachable>().map(|e| e.host.as_str())
@@ -255,7 +267,7 @@ fn give_up(host: &str, kind: Kind) -> anyhow::Error {
 
 fn final_error(url: &str, error: &ureq::Error) -> anyhow::Error {
     match error {
-        ureq::Error::StatusCode(404) => anyhow!("not found: {url}"),
+        ureq::Error::StatusCode(404) => Missing(url.to_string()).into(),
         other => anyhow!("request to {url} failed: {other}"),
     }
 }
