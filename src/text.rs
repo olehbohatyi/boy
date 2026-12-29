@@ -32,6 +32,7 @@ phrases! {
     TELL = "tell about updates?";
     MUTE = "mute update notice?";
     UPDATE_KEPT = "it is kept, update?";
+    REMOVE_BOY = "remove boy, really?";
     NOBODY = "nobody to ask, kept";
     // What is wrong.
     STOPPED = "stopped by the user";
@@ -67,6 +68,7 @@ phrases! {
     LIST_ALL = "boy l for full list";
     FROM_BOY = "to have it from boy";
     RESTART = "restart the Mac now";
+    GET_BACK = "to get it back, run";
     NEW_TERMINAL = "open a new terminal";
     PATH_ORDER = "check order in PATH";
     CLEAR_THEM = "clear them yourself";

@@ -239,7 +239,9 @@ move them to Trash? [y/N]
 
 Enter means no. With `y` they go to the Trash, so a mistake can be undone.
 
-To remove `boy` itself, first remove your apps with `boy r`, since they are in `/Applications`. Then delete `~/.boy` and the `source` line.
+`boy r boy` asks, and then removes only `boy`: your programs stay and work. The install script brings it back into the same folder.
+
+To remove everything, first remove your apps with `boy r`, since they are in `/Applications`. Then delete `~/.boy` and the `source` line.
 
 ## When something goes wrong
 
