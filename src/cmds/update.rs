@@ -17,6 +17,7 @@ use crate::init;
 use crate::line;
 use crate::lock::{Entry, Keep, Lock};
 use crate::rels::Release;
+use crate::scan::scan;
 use crate::stop;
 use crate::sync;
 use crate::talk::{self, show, told};
@@ -98,7 +99,8 @@ fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead, tty: bool)
 fn refresh_init(home: &Home) -> Result<()> {
     let lock = Lock::load(&home.lock())?;
     for (name, entry) in &lock.pkgs {
-        if entry.app().is_some() {
+        // One that could not be repaired has nothing to link to.
+        if entry.app().is_some() || !home.pkgs().join(name).join(&entry.version).is_dir() {
             continue;
         }
         // One program that cannot get its link must not keep `init.sh` from the others.
@@ -118,6 +120,7 @@ fn refresh_init(home: &Home) -> Result<()> {
 #[derive(Debug, Default)]
 struct Upgrades {
     updated: Vec<String>,
+    repaired: Vec<String>,
     /// Kept, and something was said about it.
     kept: Vec<String>,
     failed: Vec<String>,
@@ -132,6 +135,13 @@ impl Upgrades {
     fn update(&mut self, change: String) {
         done!("update {change}");
         self.updated.push(change);
+    }
+
+    /// Say that `name` is whole again, in the same `version`.
+    fn repair(&mut self, name: &str, version: &str, keep: &Keep) {
+        let change = format!("{name} {version}{}", keep.mark());
+        done!("repair {change}");
+        self.repaired.push(change);
     }
 
     /// `name`, of the recorded `version`, could not be updated. Which host is down is said
@@ -150,11 +160,17 @@ impl Upgrades {
         }
     }
 
-    /// Nothing was newer. When some programs could not be checked, boy cannot tell.
+    /// Nothing was newer or gone. When some programs could not be checked, boy cannot tell.
     fn is_fresh(&self) -> bool {
-        [&self.updated, &self.kept, &self.failed, &self.unchecked]
-            .iter()
-            .all(|names| names.is_empty())
+        [
+            &self.updated,
+            &self.repaired,
+            &self.kept,
+            &self.failed,
+            &self.unchecked,
+        ]
+        .iter()
+        .all(|names| names.is_empty())
     }
 
     /// The error that ends `boy u` when something could not be done.
@@ -174,7 +190,8 @@ impl Upgrades {
 
 /// `boy u` leaves kept programs alone: it only tells about a newer version of those that
 /// have `tell`, and does not look at the others. `boy u <name>` asks before it updates a
-/// kept one. Versions are looked for and files come down several at once (`Crew`); each
+/// kept one. A program that is not whole any more (`scan`) and does not get a newer version
+/// is repaired in the version it has, a kept one too. Versions are looked for and files come down several at once (`Crew`); each
 /// program is changed and said as soon as it is its turn. After Ctrl+C the rest is left.
 fn upgrade_all(
     home: &Home,
@@ -188,22 +205,38 @@ fn upgrade_all(
     let mut jobs = Vec::new();
     for (name, entry) in &lock.pkgs {
         let named = names.contains(&name.as_str());
-        let wanted = named || (names.is_empty() && entry.keep != Keep::Quiet);
-        if !wanted {
+        if !named && !names.is_empty() {
             continue;
         }
-        match Job::new(home, name, entry, named) {
-            Ok(job) => {
-                crew.find(jobs.len(), job.def.clone(), None);
-                jobs.push(job);
-            }
-            Err(e) => done.fail(name, &entry.version, &e),
+        let miss = !scan(home, name, entry);
+        // Its newer versions are of no interest.
+        let quiet = !named && entry.keep == Keep::Quiet;
+        if quiet && !miss {
+            continue;
+        }
+        let step = Job::new(home, name, entry, named, miss).and_then(|mut job| {
+            let pin = match quiet {
+                true if job.relink(home, &mut done)? => return Ok(()),
+                true => Some(job.back()),
+                false => None,
+            };
+            crew.find(jobs.len(), job.def.clone(), pin);
+            jobs.push(job);
+            Ok(())
+        });
+        if let Err(e) = step {
+            done.fail(name, &entry.version, &e);
         }
     }
     while let Ok(Some((id, news))) = crew.next() {
         let job = &mut jobs[id];
         let step = match news {
             News::Found(found) => found.and_then(|release| {
+                if job.repair {
+                    insert::check(home, &release, Some(&job.entry), folder)?;
+                    crew.load(id, release);
+                    return Ok(());
+                }
                 let ask = match &mut answers {
                     _ if !job.named => Ask::No,
                     Some(input) => Ask::User(&mut **input),
@@ -212,6 +245,9 @@ fn upgrade_all(
                 if job.is_wanted(home, &release.version, ask, &mut done)? {
                     insert::check(home, &release, Some(&job.entry), folder)?;
                     crew.load(id, release);
+                } else if job.miss && !job.relink(home, &mut done)? {
+                    let version = job.back();
+                    crew.find(id, job.def.clone(), Some(version));
                 }
                 Ok(())
             }),
@@ -250,18 +286,19 @@ struct Job {
     installed: Option<String>,
     /// The user named it.
     named: bool,
+    /// Something of it is gone.
+    miss: bool,
+    /// It gets the version it has once more, not a newer one.
+    repair: bool,
 }
 
 impl Job {
     /// What can be checked without the latest release.
-    fn new(home: &Home, name: &str, entry: &Entry, named: bool) -> Result<Self> {
+    fn new(home: &Home, name: &str, entry: &Entry, named: bool, miss: bool) -> Result<Self> {
         let def = Def::load(&home.defs(), name)?;
         insert::check_same_kind(name, entry, &def)?;
         let installed = match entry.app() {
-            Some(path) if std::fs::symlink_metadata(path).is_err() => {
-                bail!("{} is gone\n{}", show(path), text::INSERT_AGAIN)
-            }
-            Some(path) => Some(apps::version_of(path, def.plst())?),
+            Some(_) => Some(insert::installed(&def, entry)?),
             None => None,
         };
         Ok(Self {
@@ -270,7 +307,38 @@ impl Job {
             entry: entry.clone(),
             installed,
             named,
+            miss,
+            repair: false,
         })
+    }
+
+    /// The version that is there, or was.
+    fn version(&self) -> &str {
+        self.installed.as_deref().unwrap_or(&self.entry.version)
+    }
+
+    /// From now on it is repaired; returns the version to look for.
+    fn back(&mut self) -> String {
+        self.repair = true;
+        self.version().to_string()
+    }
+
+    /// Repair it without a download, if only links are gone.
+    fn relink(&self, home: &Home, done: &mut Upgrades) -> Result<bool> {
+        let keep = self.keep(home)?;
+        let version = self.version();
+        let whole = insert::relink(home, &self.def, &self.entry, version, keep.clone())?;
+        if whole {
+            done.repair(&self.name, version, &keep);
+        }
+        Ok(whole)
+    }
+
+    /// As it is in the lock now: `tell` may have changed it since.
+    fn keep(&self, home: &Home) -> Result<Keep> {
+        let lock = Lock::load(&home.lock())?;
+        let entry = lock.pkgs.get(&self.name).unwrap_or(&self.entry);
+        Ok(entry.keep.clone())
     }
 
     /// Whether to update to `latest`; about a kept program, say what there is. What
@@ -296,6 +364,8 @@ impl Job {
                 return Ok(false);
             }
             Ask::No => return Ok(false),
+            // It is repaired, and that is said.
+            _ if !newer && self.miss => return Ok(false),
             _ if !newer => {
                 done!("{name} {version}\n{}", text::KEPT);
                 false
@@ -348,7 +418,7 @@ impl Job {
     }
 
     /// Install `release`, downloaded as `part`, next to the current version and switch to
-    /// it.
+    /// it, or in its place for a repair.
     fn put(
         &self,
         home: &Home,
@@ -357,6 +427,13 @@ impl Job {
         folder: &Path,
         done: &mut Upgrades,
     ) -> Result<()> {
+        if self.repair {
+            let keep = self.keep(home)?;
+            let old = Some(&self.entry);
+            insert::put(home, release, keep.clone(), old, folder, part)?;
+            done.repair(&self.name, &release.version, &keep);
+            return Ok(());
+        }
         insert::put(home, release, Keep::No, Some(&self.entry), folder, part)?;
         done.update(format!(
             "{} {} -> {}",
@@ -484,6 +561,10 @@ mod tests {
         for done in [
             Upgrades {
                 updated: names(&["jq 1 -> 2"]),
+                ..Default::default()
+            },
+            Upgrades {
+                repaired: names(&["jq 1"]),
                 ..Default::default()
             },
             Upgrades {
@@ -642,17 +723,21 @@ mod tests {
         assert!(stale_versions(&home, &lock).unwrap().is_empty());
     }
 
+    /// An app deleted by hand comes back too, in its version when nothing is newer.
     #[test]
-    fn a_gone_app_is_said_before_any_network() {
+    fn a_gone_app_is_looked_for_in_its_version() {
+        let web = Web::new();
         let (dir, home) = home();
-        // The repository does not exist, so asking the network would fail with
-        // another error.
-        std::fs::write(
-            home.defs().join("zed.toml"),
-            "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\n\
-             repo = \"nobody/zed\"\n[plat]\n",
-        )
-        .unwrap();
+        let plat = defs::platform_key();
+        let def = format!(
+            "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\nrepo = \"fake/zed\"\n\
+             tags = \"{{version}}\"\nsite = \"https://zed.invalid/{{version}}/{{file}}\"\n\
+             [plat]\n{plat} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n"
+        );
+        std::fs::write(home.defs().join("zed.toml"), def).unwrap();
+        web.release("zed", "1.0");
+        let file = "https://zed.invalid/1.0/Zed.dmg";
+        web.on(file, Reply::Status(404));
         let folder = dir.path().join("Applications");
         let mut lock = Lock::default();
         let mut zed = entry("1.0");
@@ -660,11 +745,9 @@ mod tests {
         lock.pkgs.insert("zed".into(), zed.clone());
         lock.save(&home.lock()).unwrap();
 
-        let err = Job::new(&home, "zed", &zed, true).err().unwrap();
-        let err = err.to_string();
-        assert!(err.ends_with("is gone\ninsert it once more"), "{err}");
-        let done = upgrade_all(&home, &lock, &["zed"], &folder, None);
-        assert_eq!(done.failed, ["zed"]);
+        let done = upgrade_all(&home, &lock, &[], &folder, None);
+
+        assert_eq!((done.failed, web.asked(file)), (names(&["zed"]), 1));
         assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["zed"], zed);
     }
 
@@ -852,6 +935,98 @@ mod tests {
         assert!(done.is_fresh(), "{done:?}");
         assert_eq!(web.asked(LATEST), asked);
         assert_eq!(entry_of(&home, "tool").keep, Keep::Quiet);
+    }
+
+    /// Delete the files of `name`, as a user may do by hand.
+    fn lose(home: &Home, name: &str) {
+        std::fs::remove_dir_all(home.pkgs().join(name)).unwrap();
+    }
+
+    #[test]
+    fn what_is_gone_is_repaired_and_a_newer_version_is_an_update() {
+        let web = Web::new();
+        let all = ["fresh", "gone", "link", "newer", "whole"];
+        let (_d, home) = home_with(&web, &all);
+        let files = |name| web.asked(&fake::file_url(name, "1.0"));
+        web.release("newer", "2.0");
+        lose(&home, "gone");
+        lose(&home, "newer");
+        std::fs::remove_file(home.bins().join("link")).unwrap();
+
+        let done = run(&home, &[], None);
+
+        assert_eq!(done.updated, ["newer 1.0 -> 2.0"]);
+        let mut repaired = done.repaired;
+        repaired.sort();
+        assert_eq!(repaired, ["gone 1.0", "link 1.0"]);
+        assert_eq!((files("gone"), files("link"), files("whole")), (2, 1, 1));
+        for name in all {
+            let at = if name == "newer" { "2.0" } else { "1.0" };
+            assert_eq!(command(&home, name), format!("{name} {at}"));
+            assert_eq!(version(&home, name), at);
+        }
+        assert!(run(&home, &[], None).is_fresh());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
+    /// Only the program that is named is looked at.
+    #[test]
+    fn another_program_that_is_gone_is_left_alone() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["one", "two"]);
+        lose(&home, "one");
+        lose(&home, "two");
+
+        assert_eq!(run(&home, &["one"], None).repaired, ["one 1.0"]);
+        assert!(!home.pkgs().join("two").exists());
+    }
+
+    #[test]
+    fn a_kept_program_is_repaired_in_its_version_and_stays_kept() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["tool"]);
+        web.release("tool", "2.0");
+        for (before, names, answers, after) in [
+            (Keep::Quiet, &[][..], None, Keep::Quiet),
+            (Keep::Tell(None), &[], None, told_about("2.0")),
+            // Not updated after a no.
+            (Keep::Quiet, &["tool"], Some("n\n"), Keep::Quiet),
+        ] {
+            keep(&home, "tool", before.clone());
+            lose(&home, "tool");
+            let asked = web.asked(LATEST);
+
+            let done = run(&home, names, answers);
+
+            assert_eq!(done.repaired, ["tool 1.0 (keep)"]);
+            assert_eq!(command(&home, "tool"), "tool 1.0");
+            assert_eq!(entry_of(&home, "tool").keep, after);
+            // Nobody wants to hear about a newer one.
+            let quiet = before == Keep::Quiet && names.is_empty();
+            assert_eq!(web.asked(LATEST) == asked, quiet);
+        }
+    }
+
+    #[test]
+    fn a_version_that_is_not_there_any_more_fails_and_stays_in_the_lock() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["other", "tool"]);
+        keep(&home, "tool", Keep::Quiet);
+        lose(&home, "tool");
+        lose(&home, "other");
+        web.on(
+            "https://tool.invalid/1.0/tool-1.0.tar.gz",
+            Reply::Status(404),
+        );
+
+        let done = run(&home, &[], None);
+
+        assert_eq!(
+            (done.failed, done.repaired),
+            (names(&["tool"]), names(&["other 1.0"]))
+        );
+        assert_eq!(entry_of(&home, "tool").version, "1.0");
+        assert!(!home.bins().join("tool").exists());
     }
 
     #[test]

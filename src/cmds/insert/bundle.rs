@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::{ask_tell, check_commands};
+use super::{ask_tell, check_commands, link_commands};
 use crate::apps;
 use crate::defs::{self, Def};
 use crate::home::Home;
@@ -256,12 +256,8 @@ fn place_app(
 /// These are the only absolute links boy makes: the app is outside the boy folder.
 /// On an error the links are left as they were.
 fn record_app(home: &Home, release: &Release, keep: Keep, path: &Path) -> Result<()> {
-    let mut linked = Vec::new();
     let mut undo = Undo::default();
-    for (command, file) in &release.bins {
-        undo.link(&path.join(file), &home.bins().join(command))?;
-        linked.push(command.clone());
-    }
+    let linked = link_commands(home, release, path, &mut undo)?;
     let entry = Entry {
         version: release.version.clone(),
         keep,
@@ -536,7 +532,7 @@ mod tests {
 
     /// An app the user deleted by hand: `boy i` does not say that it is there already.
     #[test]
-    fn a_deleted_app_is_inserted_once_more() {
+    fn a_deleted_app_is_repaired() {
         use crate::http::fake::{Reply, Web};
         let (_dir, home, folder, app) = app_setup();
         let def = format!(
@@ -556,7 +552,7 @@ mod tests {
             "https://github.com/a/zed/releases/tag/v1.0",
             Reply::Data(Vec::new()),
         );
-        // A kept app comes back in its version.
+        // It comes back in its version.
         let file = "https://gone.invalid/1.0/Zed.dmg";
         web.on(file, Reply::Status(404));
         let insert = || insert_into(&home, "zed", None, &folder, None);
@@ -568,6 +564,38 @@ mod tests {
         insert().unwrap_err();
         assert_eq!(web.asked(file), 1);
         assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["zed"], entry);
+    }
+
+    /// The app updated itself since, so the recorded version must not replace it.
+    #[test]
+    fn a_lost_link_to_an_app_is_made_again_for_the_version_that_is_there() {
+        let (_dir, home, folder, app) = app_setup();
+        let def = format!(
+            "[main]\nname = \"zed\"\nkind = \"app\"\ninfo = \"x\"\nrepo = \"a/zed\"\n\
+             bins = [{{ zed = \"cli\" }}]\n\
+             [plat]\n{} = {{ file = \"Zed.dmg\", path = \"Zed.app\" }}\n",
+            defs::platform_key()
+        );
+        std::fs::write(home.defs().join("zed.toml"), def).unwrap();
+        std::fs::create_dir_all(app.join("Contents")).unwrap();
+        std::fs::write(app.join("cli"), "x").unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key>\
+             <string>1.5</string></dict></plist>",
+        )
+        .unwrap();
+        let mut lock = Lock::default();
+        lock.pkgs.insert("zed".into(), app_entry(&app, &["zed"]));
+        lock.save(&home.lock()).unwrap();
+        // Any request panics.
+        let _web = crate::http::fake::Web::new();
+
+        insert_into(&home, "zed", None, &folder, None).unwrap();
+
+        let link = std::fs::read_link(home.bins().join("zed")).unwrap();
+        assert_eq!(link, app.join("cli"));
+        assert_eq!(Lock::load(&home.lock()).unwrap().pkgs["zed"].version, "1.5");
     }
 
     /// An app whose commands are `links`, written as `a = "file", b = "file"`.

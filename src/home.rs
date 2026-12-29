@@ -159,7 +159,11 @@ impl Drop for Part {
 /// Delete a folder nothing needs any more; a failure only leaves clutter, so it warns.
 /// Returns whether the folder is gone.
 pub fn discard(dir: &Path) -> bool {
-    let gone = std::fs::remove_dir_all(dir);
+    let gone = match std::fs::remove_dir_all(dir) {
+        // Deleted by hand before.
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        done => done,
+    };
     if let Err(e) = &gone {
         warn!("cannot delete {}: {e}", show(dir));
     }

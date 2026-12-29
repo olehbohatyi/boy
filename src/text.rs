@@ -18,7 +18,7 @@ phrases! {
     NONE_FOUND = "no program is found";
     NO_PROGRAM = "there is no program";
     ANOTHER_BOY = "another boy is busy";
-    ALREADY = "it is already there";
+    IN_ORDER = "every file in place";
     KEPT = "it is kept as it is";
     AS_USUAL = "it updates as usual";
     LEFT_OVER = "these are left over";
@@ -59,7 +59,8 @@ phrases! {
     CHECK_SIGNER = "check who signed it";
     MOVE_IT = "move it, then retry";
     QUIT_IT = "quit it, then retry";
-    INSERT_AGAIN = "insert it once more";
+    REPAIR_ALL = "boy u to repair all";
+    LIST_ALL = "boy l for full list";
     FROM_BOY = "to have it from boy";
     RESTART = "restart the Mac now";
     NEW_TERMINAL = "open a new terminal";

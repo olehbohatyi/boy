@@ -18,6 +18,7 @@ mod page;
 mod path;
 mod pick;
 mod rels;
+mod scan;
 mod stop;
 mod sums;
 mod sync;
@@ -32,15 +33,20 @@ use anyhow::{Result, bail};
 
 use cmds::{insert, listed, remove, search, update};
 
+// Lines of the help that are also said when a command is not used like that.
+const INSERT: &str = "boy i [name] insert";
+const REMOVE: &str = "boy r [name] remove";
+const SEARCH: &str = "boy s [name] search";
+
 /// Every line has 19 characters, with a version such as `0.9.0`.
 fn help() -> String {
     format!(
         "stable: boy @ {}\n\
          \n\
-         boy i [name] insert\n\
-         boy r [name] remove\n\
+         {INSERT}\n\
+         {REMOVE}\n\
          boy l        listed\n\
-         boy s [name] search\n\
+         {SEARCH}\n\
          boy u [name] update\n\
          \n\
          boy i [name]@[vers]\n",
@@ -98,11 +104,12 @@ fn run(cmd: &str, args: &[&str]) -> Result<()> {
         _ => None,
     };
     match (cmd, args) {
-        ("i" | "r", []) => bail!("{}\nboy {cmd} [name]", text::NO_NAME),
+        ("i", []) => bail!("{}\n{INSERT}", text::NO_NAME),
+        ("r", []) => bail!("{}\n{REMOVE}", text::NO_NAME),
         ("i", names) => insert::insert_all(&home, names),
-        ("s", [_, _, ..]) => bail!("{}\nboy {cmd} [name]", text::TOO_MANY),
+        ("s", [_, _, ..]) => bail!("{}\n{SEARCH}", text::TOO_MANY),
         ("l", []) => listed::listed(&home),
-        ("l", _) => bail!("{}\nboy l", text::TOO_MANY),
+        ("l", _) => bail!("{}\n{}", text::TOO_MANY, text::LIST_ALL),
         ("r", names) => remove::remove(&home, names),
         ("s", []) => search::search(&home, None),
         ("s", [query]) => search::search(&home, Some(query)),
