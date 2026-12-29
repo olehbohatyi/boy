@@ -13,16 +13,35 @@ use crate::home::{self, Home};
 use crate::init;
 use crate::lock::{Entry, Lock};
 use crate::stop;
-use crate::talk::show;
+use crate::talk::{self, show};
 use crate::text;
 use crate::undo::Undo;
+
+/// The name of boy in its own registry.
+const BOY: &str = "boy";
+
+/// How boy is installed. It finds the home that `boy r boy` left and goes back into it.
+const INSTALL: &str = "curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | sh";
 
 /// Remove each of `names`, then ask once about the traces of all that are gone. One that
 /// fails does not stop the others.
 pub fn remove(home: &Home, names: &[&str]) -> Result<()> {
+    let tty = std::io::stdin().is_terminal();
+    remove_with(home, names, &mut std::io::stdin().lock(), tty)
+}
+
+/// `remove` with the answers read from `input`; without a terminal, `tty`, there is nobody
+/// to ask.
+fn remove_with(home: &Home, names: &[&str], input: &mut impl BufRead, tty: bool) -> Result<()> {
     let mut gone = Vec::new();
     let done = for_each(names, text::SOME_REMOVES, |name| {
+        if name == BOY && !is_sure(home, input, tty)? {
+            return Ok(());
+        }
         remove_from(home, name, Path::new(apps::FOLDER))?;
+        if name == BOY {
+            println!("{}\n{INSTALL}", text::GET_BACK);
+        }
         gone.push(name);
         Ok(())
     });
@@ -31,9 +50,27 @@ pub fn remove(home: &Home, names: &[&str]) -> Result<()> {
         let user = std::env::var_os("HOME").context("HOME is not set")?;
         Ok(PathBuf::from(user))
     };
-    let tty = std::io::stdin().is_terminal();
-    traces(home, &gone, user, &mut std::io::stdin().lock(), tty)?;
+    traces(home, &gone, user, input, tty)?;
     done
+}
+
+/// Whether to remove boy itself. The other programs stay and go on working, but nothing
+/// updates them any more, so boy asks first.
+fn is_sure(home: &Home, input: &mut impl BufRead, tty: bool) -> Result<bool> {
+    if !Lock::load(&home.lock())?.pkgs.contains_key(BOY) {
+        // There is nothing to ask about: `remove_from` says so.
+        return Ok(true);
+    }
+    if !tty {
+        eprintln!("{}", text::NOBODY);
+        return Ok(false);
+    }
+    let yes = talk::ask(text::REMOVE_BOY, input);
+    stop::check()?;
+    if !yes {
+        println!("{}", text::UNCHANGED);
+    }
+    Ok(yes)
 }
 
 /// The programs are gone; if their definitions list traces under `user`, offer to move them
@@ -447,6 +484,39 @@ mod tests {
         assert!(app.join("Contents/MacOS/cli").is_file());
         assert!(home.bins().join("zed").exists());
         assert!(recorded(&home));
+    }
+
+    #[test]
+    fn boy_goes_only_after_a_yes_and_the_others_stay() {
+        let (_d, home) = setup();
+        let mut lock = Lock::default();
+        inserted(&home, &mut lock, "boy", "0.9.2");
+        inserted(&home, &mut lock, "jq", "1.8.2");
+        lock.save(&home.lock()).unwrap();
+        let there = || {
+            let lock = Lock::load(&home.lock()).unwrap();
+            lock.pkgs.keys().cloned().collect::<Vec<_>>()
+        };
+        for (answer, tty) in [("\n", true), ("n\n", true), ("y\n", false)] {
+            remove_with(&home, &["boy"], &mut answer.as_bytes(), tty).unwrap();
+            assert_eq!(there(), ["boy", "jq"], "{answer:?} {tty}");
+        }
+
+        remove_with(&home, &["boy"], &mut "y\n".as_bytes(), true).unwrap();
+
+        assert_eq!(there(), ["jq"]);
+        assert!(home.bins().join("jq").exists());
+        assert!(std::fs::symlink_metadata(home.bins().join("boy")).is_err());
+        // Not there: an error and no question.
+        let mut left = "y\n".as_bytes();
+        let err = remove_with(&home, &["boy"], &mut left, true).unwrap_err();
+        assert!(err.to_string().starts_with("boy is not inserted"), "{err}");
+        assert_eq!(left.len(), 2);
+    }
+
+    #[test]
+    fn the_way_back_is_the_one_of_the_readme() {
+        assert!(include_str!("../../README.md").contains(INSTALL));
     }
 
     #[test]

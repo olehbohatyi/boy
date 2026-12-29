@@ -636,6 +636,16 @@ insert bat 0.25.0
 some inserts failed
 ```
 
+**Removing boy:** `boy r boy` asks first, and without a terminal does nothing. With yes only boy goes: the other programs, their records and `init.sh` stay, so they go on working. The install script puts boy back into the same home (section 9).
+
+```
+$ boy r boy
+remove boy, really? [y/N] y
+remove boy 0.9.2
+to get it back, run
+curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | sh
+```
+
 **Several at once:** `boy i` and `boy u` look for up to 8 releases at once and download up to 4 files at once, checksums included. Everything else (questions, unpacking, links, `lock.toml`) is done for one program at a time, as soon as its file is here, so the results come in the order of the downloads. Two versions of one program, `boy i jq jq@1.7.1`, are done in turn. While a question is open no bar is drawn and other messages wait. What a host makes boy wait for is said once, not for each program. After Ctrl+C boy waits at most a second for the downloads to end.
 
 **A program that lost its files:** `lock.toml` says what should be there, but files can be deleted by hand, and on a new Mac with a copied `lock.toml` there are none yet. boy looks (`scan`) whether the folder in `pkgs/`, or the app, is there, and in `bins/` a link to a file in it for each command. It does not look into the files. `boy l` and `boy u` do this for every program, `boy i <name>` and `boy u <name>` only for those named; `boy r` and `boy s` do not.
