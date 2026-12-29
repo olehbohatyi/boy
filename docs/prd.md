@@ -616,7 +616,7 @@ gh 2.108.0  unpacking
 | Command | Behavior |
 |---|---|
 | `boy i <name>` | Install the latest version and record it in `lock.toml`. If it is installed, look whether its files are there and repair it when not. |
-| `boy i <name>@<version>` | Install that exact version and keep it (`keep = true`). If another version is installed, switch to this one and delete the old one (this is the rollback). A version that is still in `pkgs/` with all its commands, because it was not cleared after an update, comes back without the network. Then ask whether to tell about updates. |
+| `boy i <name>@<version>` | Install that exact version and keep it (`keep = true`). If another version is installed, switch to this one (this is the rollback). The old one stays in `pkgs/` until the user clears it with `boy u`, and a version that is there with all its commands comes back without the network. Then ask whether to tell about updates. |
 | `boy r <name>` | Remove the package folder and its symlinks, and drop it from `lock.toml`. For an app, also delete its `.app` from `/Applications`. If the definition has `[data]`, then ask whether to move its traces to the Trash too (section 6.6). |
 | `boy l` | List installed packages with their versions, marking kept ones and those that lost their files. |
 | `boy s [query]` | Search the local registry copy by name, description and commands, ignoring case; without a query, list every program. No network, except that the very first search fetches the registry. |
@@ -755,7 +755,7 @@ remove jq 1.7.1
 remove just 1.58.0
 ```
 
-Without a yes the old versions stay, and the next `boy u` asks again. `boy i jq@1.7.1` takes such a version from the disk. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site, unless it was named above:
+A switch to another version leaves the old one too, so it is in this list, also when it is the newer one. Without a yes the old versions stay, and the next `boy u` asks again. `boy i jq@1.7.1` takes such a version from the disk. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site, unless it was named above:
 
 ```
 $ boy u
