@@ -684,7 +684,7 @@ move it, then retry
 nothing has changed
 ```
 
-**The same command in another folder:** macOS or another package manager may have a command of the same name, and a shell remembers where it found a command it ran before. So after an insert, or taking over an app, boy looks through `PATH` and names the first other folder that has it. It changes nothing there. When the command has another name than the program, a line says whose it is.
+**The same command in another folder:** macOS or another package manager may have a command of the same name, and a shell remembers where it found a command it ran before. So after an insert, or taking over an app, boy looks through `PATH` and names the first other folder that has it. It changes nothing there. Each folder is one line with the first command found there; `(+11)` is how many more commands of the program it has. When the command has another name than the program, a line says whose it is: `runs as`, or `also has` for an app and for a program that has a command of its own name too.
 
 ```
 $ boy i git
@@ -696,6 +696,18 @@ $ boy i ripgrep
 insert ripgrep 16.0.0
 ripgrep runs as rg
 another rg is in /opt/local/bin
+open a new terminal
+
+$ boy i jdk
+insert jdk 27.0.1
+jdk runs as java
+another java is in /usr/bin (+11)
+open a new terminal
+
+$ boy i vscode
+insert vscode 1.141.2
+vscode also has code
+another code is in /usr/local/bin
 open a new terminal
 ```
 

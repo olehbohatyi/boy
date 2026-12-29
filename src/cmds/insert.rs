@@ -282,7 +282,7 @@ impl Wish {
             Some(_) if self.repair => {
                 done!("repair {name} {version}{mark}");
                 say_check(release.kind, checked);
-                path::say_others(home, name, &release.bins);
+                path::say_others(home, &release);
             }
             Some(old) => {
                 // An app was replaced in place; only a program leaves a folder behind.
@@ -295,7 +295,7 @@ impl Wish {
             None => {
                 done!("insert {name} {version}{mark}");
                 say_check(release.kind, checked);
-                path::say_others(home, name, &release.bins);
+                path::say_others(home, &release);
             }
         }
         if let Some(note) = self.def.init.as_ref().and_then(|init| init.note.as_ref()) {
