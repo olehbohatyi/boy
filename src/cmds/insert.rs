@@ -239,7 +239,7 @@ fn plan(
         }
         None => {}
     }
-    Ok(Some(Wish {
+    let wish = Wish {
         arg: arg.to_string(),
         repair: repair.is_some(),
         version: repair.or(pin.map(str::to_string)),
@@ -248,7 +248,12 @@ fn plan(
         keep,
         previous,
         mine,
-    }))
+    };
+    if wish.put_back(home, folder)? {
+        wish.end(home, answers)?;
+        return Ok(None);
+    }
+    Ok(Some(wish))
 }
 
 impl Wish {
@@ -259,6 +264,54 @@ impl Wish {
             Some(_) => Ok(()),
             None => check(home, release, self.previous.as_ref(), folder),
         }
+    }
+
+    /// Switch to the version asked for without the network, when it is still in `pkgs/`
+    /// from before an update. A folder there is whole, since it came in one rename after
+    /// the checks; `false`, and nothing is changed, when files of it are gone since.
+    fn put_back(&self, home: &Home, folder: &Path) -> Result<bool> {
+        let (Some(old), Some(version), false) = (&self.previous, &self.version, self.repair) else {
+            return Ok(false);
+        };
+        if self.def.main.kind == Kind::App || version == defs::HOME {
+            return Ok(false);
+        }
+        let release = Release::of(&self.def, version)?;
+        let dir = home.pkgs().join(&release.name).join(version);
+        if !release
+            .bins
+            .iter()
+            .all(|(_, file)| dir.join(file).is_file())
+            || check_home(&dir, release.home.as_deref(), &release.file).is_err()
+        {
+            return Ok(false);
+        }
+        check(home, &release, Some(old), folder)?;
+        switch_to(home, &release, self.keep.clone(), Undo::default())?;
+        self.say_switch(home, &release, old);
+        Ok(true)
+    }
+
+    fn say_switch(&self, home: &Home, release: &Release, old: &Entry) {
+        let Release { name, version, .. } = release;
+        // An app was replaced in place; only a program leaves a folder behind.
+        if release.kind == Kind::Cli {
+            home.drop_version(name, &old.version);
+        }
+        let mark = self.keep.mark();
+        done!("switch {name} {} -> {version}{mark}", old.version);
+    }
+
+    /// What comes below the result: the note of the program and the question about updates.
+    fn end(&self, home: &Home, answers: Option<&mut dyn BufRead>) -> Result<()> {
+        if let Some(note) = self.def.init.as_ref().and_then(|init| init.note.as_ref()) {
+            done!("{note}");
+        }
+        // Only for a version asked for now: a kept program that is back is kept as it was.
+        if self.pinned {
+            ask_tell(home, &self.def.main.name, answers)?;
+        }
+        Ok(())
     }
 
     /// Put `release`, downloaded as `load`, in place and say so.
@@ -285,11 +338,7 @@ impl Wish {
                 path::say_others(home, &release);
             }
             Some(old) => {
-                // An app was replaced in place; only a program leaves a folder behind.
-                if release.kind == Kind::Cli {
-                    home.drop_version(name, &old.version);
-                }
-                done!("switch {name} {} -> {version}{mark}", old.version);
+                self.say_switch(home, &release, old);
                 say_check(release.kind, checked);
             }
             None => {
@@ -298,14 +347,7 @@ impl Wish {
                 path::say_others(home, &release);
             }
         }
-        if let Some(note) = self.def.init.as_ref().and_then(|init| init.note.as_ref()) {
-            done!("{note}");
-        }
-        // Only for a version asked for now: a kept program that is back is kept as it was.
-        if self.pinned {
-            ask_tell(home, name, answers)?;
-        }
-        Ok(())
+        self.end(home, answers)
     }
 }
 
@@ -469,13 +511,6 @@ fn place(home: &Home, release: &Release, keep: Keep, stage: PathBuf) -> Result<(
     // Where a folder of this version that is already there waits until all is done.
     let aside = home.temp().join(format!("{name}-{version}.old"));
 
-    let ours = links_of(name);
-    let link_to = release
-        .home
-        .as_ref()
-        .map(|inside| home_target(version, inside));
-    let home_link = pkg.join(defs::HOME);
-
     let mut undo = Undo::default();
     undo.add({
         let stage = stage.clone();
@@ -501,7 +536,25 @@ fn place(home: &Home, release: &Release, keep: Keep, stage: PathBuf) -> Result<(
     undo.rename(&stage, &pkg_dir)
         .with_context(|| format!("cannot move into {}", show(&pkg_dir)))?;
 
-    let linked = link_commands(home, release, &ours.join(version), &mut undo)?;
+    switch_to(home, release, keep, undo)?;
+    if replaced {
+        home::discard(&aside);
+    }
+    Ok(())
+}
+
+/// Make a release that is in `pkgs/<name>/<version>/` the installed one: links, `home`,
+/// `init.sh` and the lock change together, or on an error none of them, and what `undo`
+/// has from before is taken back too.
+fn switch_to(home: &Home, release: &Release, keep: Keep, mut undo: Undo) -> Result<()> {
+    let Release { name, version, .. } = release;
+    let home_link = home.pkgs().join(name).join(defs::HOME);
+    let link_to = release
+        .home
+        .as_ref()
+        .map(|inside| home_target(version, inside));
+
+    let linked = link_commands(home, release, &links_of(name).join(version), &mut undo)?;
     match &link_to {
         Some(target) => undo.link(target, &home_link)?,
         // A program that no longer has `[init]` loses the link.
@@ -525,9 +578,6 @@ fn place(home: &Home, release: &Release, keep: Keep, stage: PathBuf) -> Result<(
     undo.keep();
 
     pending.announce(home);
-    if replaced {
-        home::discard(&aside);
-    }
     Ok(())
 }
 
