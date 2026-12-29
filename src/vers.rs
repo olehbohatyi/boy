@@ -146,6 +146,7 @@ impl TryFrom<String> for Form {
 
 impl Form {
     /// The form as written, such as `{python}+{build}`.
+    #[cfg(test)]
     pub fn text(&self) -> &str {
         &self.text
     }

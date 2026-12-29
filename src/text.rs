@@ -56,6 +56,8 @@ phrases! {
     // What to do next.
     CHECK_NET = "check your internet";
     TRY_LATER = "please try it later";
+    NOT_FOUND = "release isn't found";
+    LAST_ONE = "the last release is";
     OTHER_VERSION = "try another version";
     CHECK_SIGNER = "check who signed it";
     MOVE_IT = "move it, then retry";

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 
 use crate::apps;
-use crate::cmds::{for_each, insert};
+use crate::cmds::{for_each, insert, say_failed};
 use crate::crew::{Crew, News};
 use crate::defs::{self, Def};
 use crate::home::{Home, Load};
@@ -168,7 +168,7 @@ impl Upgrades {
                 self.unchecked.push(name.to_string());
             }
             None => {
-                fail!("failed {name} {version}\n{}", told(error));
+                say_failed(&format!("{name} {version}"), error);
                 self.failed.push(name.to_string());
             }
         }

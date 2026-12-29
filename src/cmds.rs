@@ -8,8 +8,18 @@ pub mod update;
 
 use anyhow::{Result, bail};
 
+use crate::from::NoRelease;
 use crate::stop;
 use crate::talk::told;
+
+/// Say why `title`, one program of several, failed.
+fn say_failed(title: &str, error: &anyhow::Error) {
+    match error.is::<NoRelease>() {
+        // It names the program itself.
+        true => fail!("{}", told(error)),
+        false => fail!("failed {title}\n{}", told(error)),
+    }
+}
 
 /// The failures of a command that got several names. The error of a single name is the
 /// error of the command. With several, one that fails is said and the others go on; the
@@ -34,7 +44,7 @@ impl Fails {
         }
         // Ctrl+C is for the whole command.
         stop::check()?;
-        fail!("failed {name}\n{}", told(&error));
+        say_failed(name, &error);
         self.any = true;
         Ok(())
     }

@@ -582,6 +582,18 @@ check who signed it
 some updates failed
 ```
 
+- A version that was not released is said with the last one that was. The phrases are the same for every program, and what differs stands to the right of them, so among several programs there is no `failed <name>` above:
+
+```
+$ boy i git@2.98.0 jq@9.9.9 fd
+release isn't found  git@2.98.0
+the last release is  2.98.0-1
+release isn't found  jq@9.9.9
+the last release is  1.8.2
+insert fd 10.5.2
+some inserts failed
+```
+
 Errors about a definition name the key to check and may be longer: they are for whoever writes it.
 
 **Progress:** while a release file comes down, one line on the terminal shows how far it is. After it a word names each slow step: `checking`, `unpacking`, `copying`. The line is drawn over itself and gone when the step ends, so only the results stay. A download without a known size shows only what has come and the speed. Without a terminal nothing of this is printed.
