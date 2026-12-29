@@ -2,8 +2,8 @@
 //! request fails. A failure that may pass (no connection, a timeout, a busy server) is
 //! tried again after 1, 2, 4 and 8 seconds. A host that stays unreachable is not asked
 //! again in the same run, so one dead connection costs one wait, not one per program.
-//! Several threads ask at once: they wait side by side, and what they wait for is said
-//! once. All requests share one client, which keeps connections open for the next ones.
+//! Several threads ask at once: they wait side by side, and one line on the terminal says
+//! what for. All requests share one client, which keeps connections open for the next ones.
 
 #[cfg(test)]
 pub mod fake;
@@ -17,7 +17,7 @@ use anyhow::{Result, anyhow};
 use ureq::typestate::WithoutBody;
 use ureq::{Agent, RequestBuilder};
 
-use crate::line::Bar;
+use crate::line::{Bar, Step};
 use crate::stop;
 use crate::talk::show;
 use crate::text;
@@ -34,9 +34,6 @@ const WAITS: [Duration; 4] = [
 
 /// Hosts that did not answer after all the tries.
 static DOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// The hosts that make boy wait now, each with the number of the try that was said.
-static SAID: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
 
 /// How long a server may be silent in the middle of an answer. A slow download that still
 /// moves has no limit.
@@ -163,24 +160,6 @@ fn is_down(host: &str) -> bool {
     DOWN.lock().is_ok_and(|down| down.iter().any(|h| h == host))
 }
 
-/// Whether nobody has said yet that `host` makes boy wait for the try `tried`.
-fn is_news(host: &str, tried: usize) -> bool {
-    SAID.lock().is_ok_and(|mut said| {
-        let news = !said.iter().any(|(h, t)| h == host && *t == tried);
-        if news {
-            said.push((host.to_string(), tried));
-        }
-        news
-    })
-}
-
-/// `host` answers: when it fails later, that is news again.
-fn is_up(host: &str) {
-    if let Ok(mut said) = SAID.lock() {
-        said.retain(|(h, _)| h != host);
-    }
-}
-
 /// Run one request, trying again when the failure may pass.
 pub fn send<T>(url: &str, call: impl FnMut() -> Result<T, Failure>) -> Result<T> {
     attempt(url, &WAITS, pause, call)
@@ -218,10 +197,7 @@ fn attempt<T>(
             .into());
         }
         let error = match call() {
-            Ok(value) => {
-                is_up(host);
-                return Ok(value);
-            }
+            Ok(value) => return Ok(value),
             Err(Failure::Local(error)) => return Err(error),
             Err(Failure::Request(error)) => error,
         };
@@ -236,13 +212,10 @@ fn attempt<T>(
             return Err(give_up(host, kind));
         };
         tried += 1;
-        if is_news(host, tried) {
-            note!(
-                "{problem}, again in {} s ({tried} of {})",
-                wait.as_secs(),
-                waits.len()
-            );
-        }
+        // One line, drawn over itself, also when several threads wait for the host. What
+        // comes of it is said by the caller.
+        let again = format!("again in {} s ({tried} of {})", wait.as_secs(), waits.len());
+        let _step = Step::new(&problem, again);
         sleep(*wait);
     }
 }
@@ -400,15 +373,6 @@ mod tests {
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
     use std::cell::{Cell, RefCell};
-
-    #[test]
-    fn what_a_host_makes_wait_for_is_said_once_until_it_answers() {
-        assert!(is_news("news.invalid", 1));
-        assert!(!is_news("news.invalid", 1));
-        assert!(is_news("news.invalid", 2) && is_news("other.invalid", 1));
-        is_up("news.invalid");
-        assert!(is_news("news.invalid", 1) && !is_news("other.invalid", 1));
-    }
 
     /// ureq applies this to every hop, so a redirect cannot leave `https` either.
     /// The request is refused before any connection.
