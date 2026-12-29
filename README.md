@@ -28,7 +28,7 @@ update jq 1.7.1 -> 1.8.2
 it updates as usual
 
 jq 1.7.1
-clear old versions? [Y/n]
+clear old versions? [y/N]
 ```
 
 It installs prebuilt programs, command line tools and desktop apps alike, straight from where their authors publish them. Nothing is compiled, and it needs no `sudo`, no account and no token.

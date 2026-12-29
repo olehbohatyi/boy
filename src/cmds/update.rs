@@ -79,7 +79,7 @@ fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead, tty: bool)
     if !stale.is_empty() {
         let list: Vec<String> = stale.iter().map(|(n, v)| format!("{n} {v}")).collect();
         eprintln!("\n{}", list.join(", "));
-        if talk::ask(&format!("{} [Y/n] ", text::CLEAR_OLD), true, input) {
+        if talk::ask(text::CLEAR_OLD, input) {
             for (name, version) in &stale {
                 if home.drop_version(name, version) {
                     println!("remove {name} {version}");
@@ -402,8 +402,7 @@ impl Job {
                 let yes = {
                     let _quiet = line::quiet();
                     eprintln!("{name} {version} -> {latest}");
-                    let question = format!("{} [y/N] ", text::UPDATE_KEPT);
-                    talk::ask(&question, false, &mut input)
+                    talk::ask(text::UPDATE_KEPT, &mut input)
                 };
                 stop::check()?;
                 if !yes {
@@ -917,6 +916,10 @@ mod tests {
         update_with(&home, &["tool"], &mut "y\nn\n".as_bytes(), true).unwrap();
         let entry = Lock::load(&home.lock()).unwrap().pkgs["tool"].clone();
         assert_eq!((entry.version.as_str(), entry.keep), ("2.0", Keep::No));
+        assert!(old.exists());
+
+        // Enter changes nothing.
+        update_with(&home, &[], &mut "\n".as_bytes(), true).unwrap();
         assert!(old.exists());
 
         update_with(&home, &[], &mut "y\n".as_bytes(), true).unwrap();

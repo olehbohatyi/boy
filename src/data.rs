@@ -177,7 +177,7 @@ pub fn offer(
         eprintln!("{}\n{}", text::NOBODY, text::CLEAR_THEM);
         return Ok(());
     }
-    if !talk::ask(&format!("{} [y/N] ", text::TO_TRASH), false, input) {
+    if !talk::ask(text::TO_TRASH, input) {
         eprintln!("{}", text::CLEAR_THEM);
         return Ok(());
     }
