@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::{ask_tell, check_commands, link_commands, say_check};
+use super::{ask_tell, check, check_commands, link_commands, say_check};
 use crate::apps;
 use crate::defs::{self, Def};
 use crate::home::{Home, Load};
@@ -142,6 +142,11 @@ pub(super) fn take_over(
         record_app(home, installed, keep, path)?;
         done!("accept {name} {}{mark}", mine.version);
     }
+    // Closed before its file moves.
+    drop(opened);
+    if replace || installed.version == *version {
+        keep_image(home, release, &load.part);
+    }
     paths::say_others(home, installed);
     if pinned {
         ask_tell(home, name, Some(answers))?;
@@ -172,7 +177,58 @@ fn plan_take_over(
     }
 }
 
-/// Copy the app in the `.dmg` or `.zip` at `part` into `folder` and record it. `old` is the record of the version it replaces.
+/// Where the file of an app stays, as it came: so its version can come back without a
+/// download, also when it is no longer on the site.
+fn image_of(home: &Home, release: &Release) -> PathBuf {
+    let Release {
+        name,
+        version,
+        file,
+        ..
+    } = release;
+    home.pkgs().join(name).join(version).join(file)
+}
+
+/// Move the file of an app that is in place now from `part` into `pkgs/`. The app does not
+/// need it, so a failure only warns.
+fn keep_image(home: &Home, release: &Release, part: &Path) {
+    let image = image_of(home, release);
+    let dir = image.parent().expect("inside pkgs/");
+    if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| std::fs::rename(part, &image)) {
+        warn!("cannot keep {}: {e}", show(&image));
+    }
+}
+
+/// Put an app in place from its file in `pkgs/`, without a download. `false`, and nothing
+/// is changed, when the file is not there or is not good any more: it comes down again,
+/// and what is wrong with it then is said.
+pub(super) fn put_back(
+    home: &Home,
+    release: &Release,
+    keep: Keep,
+    old: &Entry,
+    folder: &Path,
+) -> Result<bool> {
+    let image = image_of(home, release);
+    if !image.is_file() {
+        return Ok(false);
+    }
+    check(home, release, Some(old), folder)?;
+    let opened = open(home, release, &image).and_then(|opened| {
+        check_app(release, opened.app(), old.app())?;
+        Ok(opened)
+    });
+    stop::check()?;
+    let Ok(opened) = opened else {
+        return Ok(false);
+    };
+    place_app(home, release, keep, &opened, old.app(), folder)?;
+    drop_old_links(home, old, release);
+    Ok(true)
+}
+
+/// Copy the app in the `.dmg` or `.zip` at `part` into `folder` and record it. `old` is
+/// the record of the version it replaces.
 pub(super) fn put_app(
     home: &Home,
     release: &Release,
@@ -183,9 +239,9 @@ pub(super) fn put_app(
 ) -> Result<()> {
     install_app(home, release, keep, part, old.and_then(Entry::app), folder)?;
     if let Some(old) = old {
-        let commands: Vec<String> = release.bins.iter().map(|(name, _)| name.clone()).collect();
-        drop_old_links(home, old, &commands);
+        drop_old_links(home, old, release);
     }
+    keep_image(home, release, part);
     Ok(())
 }
 
@@ -277,16 +333,17 @@ fn record_app(home: &Home, release: &Release, keep: Keep, path: &Path) -> Result
 }
 
 /// Remove the links into the old app that the new one no longer provides.
-fn drop_old_links(home: &Home, old: &Entry, new: &[String]) {
+fn drop_old_links(home: &Home, old: &Entry, new: &Release) {
     if let Some(app) = old.app() {
-        home.unlink_into(app, new);
+        let commands: Vec<String> = new.bins.iter().map(|(name, _)| name.clone()).collect();
+        home.unlink_into(app, &commands);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmds::insert::{check, insert_into};
+    use crate::cmds::insert::insert_into;
     use crate::undo::link;
 
     /// An app already in the folder stops before any network or change.
@@ -503,6 +560,65 @@ mod tests {
         assert_eq!(std::fs::read_dir(third.temp()).unwrap().count(), 0);
     }
 
+    /// Hits the network; run with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_version_of_an_app_comes_back_from_its_file_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Applications");
+        std::fs::create_dir(&folder).unwrap();
+        let app = folder.join("Transmission.app");
+        let home = Home::at(dir.path().join("home"));
+        let insert = |pin| insert_into(&home, "transmission", pin, &folder, None).unwrap();
+        let is = |version: &str| {
+            assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), version);
+            let entry = Lock::load(&home.lock()).unwrap().pkgs["transmission"].clone();
+            assert_eq!(entry.version, version);
+            assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+        };
+        insert(Some("4.1.4"));
+        insert(Some("4.1.5"));
+        is("4.1.5");
+
+        // From here on any request panics.
+        let _web = crate::http::fake::Web::new();
+        insert(Some("4.1.4"));
+        is("4.1.4");
+        insert(Some("4.1.5"));
+        is("4.1.5");
+        // Deleted by hand: repaired from there too.
+        std::fs::remove_dir_all(&app).unwrap();
+        insert(None);
+        is("4.1.5");
+
+        crate::cmds::remove::remove_from(&home, "transmission", &folder).unwrap();
+        assert!(!home.pkgs().join("transmission").exists());
+    }
+
+    #[test]
+    fn a_file_on_the_disk_that_is_not_good_changes_nothing() {
+        let (dir, home, folder, app) = app_setup();
+        let release = app_release("");
+        let old = app_entry(&app, &[]);
+        let put = || put_back(&home, &release, Keep::No, &old, &folder).unwrap();
+        assert!(!put(), "none is there");
+
+        // Not signed, and then not an image at all.
+        let dmg = crate::pack::tests::image(dir.path(), |root| {
+            crate::apps::tests::app_with_version(&root.join("Zed.app"), "1.0")
+        });
+        keep_image(&home, &release, &dmg);
+        assert!(!dmg.exists() && image_of(&home, &release).is_file());
+        let before = crate::http::fake::contents(&folder);
+        assert!(!put());
+        std::fs::write(image_of(&home, &release), "half").unwrap();
+        assert!(!put());
+
+        assert_eq!(crate::http::fake::contents(&folder), before);
+        assert!(!home.lock().exists());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
+    }
+
     #[test]
     fn a_running_app_is_refused_before_the_download() {
         let dir = tempfile::tempdir().unwrap();
@@ -711,8 +827,7 @@ mod tests {
         link(Path::new("elsewhere"), &home.bins().join("c")).unwrap();
 
         let new = app_release("a = \"Contents/cli\"");
-        let commands: Vec<String> = new.bins.iter().map(|(name, _)| name.clone()).collect();
-        drop_old_links(&home, &app_entry(&app, &["a", "b", "c"]), &commands);
+        drop_old_links(&home, &app_entry(&app, &["a", "b", "c"]), &new);
 
         let there = |name: &str| std::fs::symlink_metadata(home.bins().join(name)).is_ok();
         assert!(there("a") && !there("b") && there("c"));

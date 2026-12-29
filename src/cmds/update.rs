@@ -257,6 +257,11 @@ fn upgrade_all(
             News::Found(found) => found.and_then(|release| {
                 job.latest = Some(release.version.clone());
                 if job.repair {
+                    let keep = job.keep(home)?;
+                    if insert::put_back(home, &release, keep.clone(), &job.entry, folder)? {
+                        done.repair(&job.name, &release.version, &keep);
+                        return Ok(());
+                    }
                     insert::check(home, &release, Some(&job.entry), folder)?;
                     crew.load(id, release);
                     return Ok(());

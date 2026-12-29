@@ -116,19 +116,10 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     after.pkgs.remove(name);
     let pending = init::prepare(home, &after)?;
 
-    // 1. Move the package out of pkgs/ in one rename. Until the lock is saved this is
-    //    undone on any error, so a failed removal leaves the package as it was.
-    let pkg_dir = home.pkgs().join(name);
-    let trash = home.temp().join(format!("{name}.removing"));
-    if trash.exists() {
-        std::fs::remove_dir_all(&trash)?;
-    }
+    // 1. Until the lock is saved this is undone on any error, so a failed removal leaves
+    //    the package as it was.
     let mut undo = Undo::default();
-    let moved = match undo.rename(&pkg_dir, &trash) {
-        Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(e).with_context(|| format!("cannot remove {}", show(&pkg_dir))),
-    };
+    let trash = move_out(home, name, &mut undo)?;
 
     let ours = Path::new("..").join("pkgs").join(name);
     pending.commit_with(&mut undo)?;
@@ -137,11 +128,26 @@ pub fn remove_from(home: &Home, name: &str, folder: &Path) -> Result<()> {
     pending.announce(home);
 
     // 4. The package is gone for boy now; deleting the moved files can only leave clutter.
-    if moved {
+    if let Some(trash) = trash {
         home::discard(&trash);
     }
     println!("remove {name} {}", entry.version);
     Ok(())
+}
+
+/// Move all versions of a program, or the release files of an app, out of `pkgs/` in one
+/// rename. Returns where they are now, if there were any.
+fn move_out(home: &Home, name: &str, undo: &mut Undo) -> Result<Option<PathBuf>> {
+    let pkg_dir = home.pkgs().join(name);
+    let trash = home.temp().join(format!("{name}.removing"));
+    if trash.exists() {
+        std::fs::remove_dir_all(&trash)?;
+    }
+    match undo.rename(&pkg_dir, &trash) {
+        Ok(()) => Ok(Some(trash)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("cannot remove {}", show(&pkg_dir))),
+    }
 }
 
 /// Remove an app the same way: set it aside, drop its links and record, then delete.
@@ -161,6 +167,8 @@ fn remove_app(
         None
     };
 
+    let images = move_out(home, name, &mut undo)?;
+
     // An app's commands are links into the app itself.
     unlink_and_forget(home, lock, name, &entry.bins, path, &mut undo)?;
     undo.keep();
@@ -170,6 +178,9 @@ fn remove_app(
             home::discard(&aside);
         }
         None => println!("{}\n{}", show(path), text::GONE),
+    }
+    if let Some(images) = images {
+        home::discard(&images);
     }
     println!("remove {name} {}", entry.version);
     Ok(())
@@ -418,10 +429,13 @@ mod tests {
         let (dir, home) = setup();
         let (folder, app) = app_inserted(dir.path(), &home);
         std::fs::create_dir(folder.join("Mine.app")).unwrap();
+        let images = home.pkgs().join("zed");
+        std::fs::create_dir_all(images.join("1.0")).unwrap();
 
         remove_from(&home, "zed", &folder).unwrap();
 
-        assert!(!app.exists());
+        assert!(!app.exists() && !images.exists());
+        assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
         assert!(std::fs::symlink_metadata(home.bins().join("zed")).is_err());
         assert!(!recorded(&home));
         let left: Vec<_> = std::fs::read_dir(&folder)
@@ -478,9 +492,12 @@ mod tests {
         let (dir, home) = setup();
         let (folder, app) = app_inserted(dir.path(), &home);
         std::fs::create_dir(home.lock().with_extension("toml.tmp")).unwrap();
+        let images = home.pkgs().join("zed/1.0");
+        std::fs::create_dir_all(&images).unwrap();
 
         assert!(remove_from(&home, "zed", &folder).is_err());
 
+        assert!(images.is_dir());
         assert!(app.join("Contents/MacOS/cli").is_file());
         assert!(home.bins().join("zed").exists());
         assert!(recorded(&home));
