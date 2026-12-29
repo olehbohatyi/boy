@@ -27,7 +27,8 @@ it is kept, update? [y/N] y
 update jq 1.7.1 -> 1.8.2
 it updates as usual
 
-jq 1.7.1
+old versions remain
+jq 1.7.1  now 1.8.2
 clear old versions? [y/N]
 ```
 

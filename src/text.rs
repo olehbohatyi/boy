@@ -25,6 +25,7 @@ phrases! {
     GONE = "it was already gone";
     IN_PLACE = "it is left in place";
     // Questions.
+    OLD_REMAIN = "old versions remain";
     CLEAR_OLD = "clear old versions?";
     TO_TRASH = "move them to Trash?";
     TAKE_OVER = "take over this app?";

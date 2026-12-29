@@ -79,10 +79,10 @@ fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead, tty: bool)
     }
 
     // 3. Clear old versions, including ones kept by an earlier `n`.
-    let stale = stale_versions(home, &Lock::load(&home.lock())?)?;
+    let lock = Lock::load(&home.lock())?;
+    let stale = stale_versions(home, &lock)?;
     if !stale.is_empty() {
-        let list: Vec<String> = stale.iter().map(|(n, v)| format!("{n} {v}")).collect();
-        eprintln!("\n{}", list.join(", "));
+        eprintln!("\n{}\n{}", text::OLD_REMAIN, beside_new(&stale, &lock));
         if talk::ask(text::CLEAR_OLD, input) {
             for (name, version) in &stale {
                 if home.drop_version(name, version) {
@@ -558,6 +558,20 @@ fn stale_versions(home: &Home, lock: &Lock) -> Result<Vec<(String, String)>> {
     Ok(stale)
 }
 
+/// A line for each old version, with the one that is installed beside it, in columns.
+fn beside_new(stale: &[(String, String)], lock: &Lock) -> String {
+    let names = stale.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    let versions = stale.iter().map(|(_, old)| old.len()).max().unwrap_or(0);
+    let lines: Vec<String> = stale
+        .iter()
+        .map(|(name, old)| {
+            let now = &lock.pkgs[name].version;
+            format!("{name:names$} {old:versions$}  now {now}")
+        })
+        .collect();
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,6 +782,31 @@ mod tests {
         lock.pkgs.insert("jdk".into(), entry("25.0.2"));
 
         assert!(stale_versions(&home, &lock).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_old_version_is_named_beside_the_installed_one() {
+        let (_d, home) = home();
+        let mut lock = Lock::default();
+        for (name, now, old) in [
+            ("bat", "0.27.0", &["0.26.1"][..]),
+            ("fd", "10.5.2", &["10.4.0", "9.0"]),
+            ("jq", "1.8.2", &[]),
+        ] {
+            for version in old.iter().chain([&now]) {
+                std::fs::create_dir_all(home.pkgs().join(name).join(version)).unwrap();
+            }
+            lock.pkgs.insert(name.into(), entry(now));
+        }
+
+        let stale = stale_versions(&home, &lock).unwrap();
+
+        assert_eq!(
+            beside_new(&stale, &lock),
+            "bat 0.26.1  now 0.27.0\n\
+             fd  10.4.0  now 10.5.2\n\
+             fd  9.0     now 10.5.2"
+        );
     }
 
     /// An app deleted by hand comes back too, in its version when nothing is newer.

@@ -740,14 +740,16 @@ jq         1.8.2  Command-line JSON processor
 just              Command runner for project tasks
 ```
 
-`boy u` does three steps: refresh the registry, upgrade the packages, clear old versions. Upgrading extracts the new version next to the old one and switches the symlinks. At the end boy asks one question for everything it updated:
+`boy u` does three steps: refresh the registry, upgrade the packages, clear old versions. Upgrading extracts the new version next to the old one and switches the symlinks. At the end boy names each old version that is still there, with the installed one beside it, and asks one question for all of them:
 
 ```
 looking for updates
 update jq 1.7.1 -> 1.8.2
 update just 1.58.0 -> 1.59.0
 
-jq 1.7.1, just 1.58.0
+old versions remain
+jq   1.7.1   now 1.8.2
+just 1.58.0  now 1.59.0
 clear old versions? [y/N] y
 remove jq 1.7.1
 remove just 1.58.0
@@ -805,7 +807,8 @@ it is kept, update? [y/N] y
 update bat 0.25.0 -> 0.26.1
 it updates as usual
 
-bat 0.25.0
+old versions remain
+bat 0.25.0  now 0.26.1
 clear old versions? [y/N] y
 remove bat 0.25.0
 
