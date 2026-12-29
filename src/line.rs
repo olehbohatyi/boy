@@ -4,6 +4,7 @@
 //! nothing is drawn. Files come down in several threads, so whatever is printed meanwhile
 //! goes through `say`, and a question through `quiet`.
 
+use std::borrow::Cow;
 use std::io::{IsTerminal, Write};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -53,7 +54,7 @@ struct Line {
 }
 
 enum State {
-    Word(&'static str),
+    Word(Cow<'static, str>),
     Load {
         done: u64,
         /// The size of the file, if the server said it.
@@ -185,8 +186,8 @@ impl Drop for Quiet {
 pub struct Step(usize);
 
 impl Step {
-    pub fn new(title: &str, word: &'static str) -> Self {
-        Self(board().add(title, State::Word(word)))
+    pub fn new(title: &str, word: impl Into<Cow<'static, str>>) -> Self {
+        Self(board().add(title, State::Word(word.into())))
     }
 }
 
@@ -278,9 +279,9 @@ fn render(lines: &[Line], color: bool) -> Vec<String> {
     shown
         .iter()
         .map(|line| {
-            let what = match line.state {
+            let what = match &line.state {
                 State::Word(word) => word.to_string(),
-                State::Load { done, total, time } => bar(done, total, time, size, color),
+                State::Load { done, total, time } => bar(*done, *total, *time, size, color),
             };
             format!("{:<name$}  {what}", line.title)
         })
@@ -349,7 +350,7 @@ mod tests {
             load("uv 0.14.0", 6 * MB, Some(20 * MB)),
             load("gh 2.108.0", 60 * MB, Some(119 * MB)),
             load("x 1", 3 * MB, None),
-            line("jq 1.8.2", State::Word("unpacking")),
+            line("jq 1.8.2", State::Word("unpacking".into())),
         ];
         assert_eq!(
             render(&lines, false),
@@ -365,7 +366,7 @@ mod tests {
 
     #[test]
     fn of_two_steps_of_one_program_the_newer_is_shown() {
-        let steps = ["copying", "checking"].map(|word| line("zed 1.0", State::Word(word)));
+        let steps = ["copying", "checking"].map(|word| line("zed 1.0", State::Word(word.into())));
         assert_eq!(render(&steps, false), ["zed 1.0  checking"]);
         assert_eq!(render(&steps[..1], false), ["zed 1.0  copying"]);
     }

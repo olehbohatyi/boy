@@ -50,11 +50,15 @@ fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead, tty: bool)
 
     // 1. Refresh the registry. Offline, the local copy still lets boy check versions.
     eprintln!("{}", text::LOOKING);
+    let mut said = None;
     if let Err(e) = sync::refresh(home) {
         stop::check()?;
         match http::unreachable_host(&e) {
             // What to check comes at the end, with what could not be updated.
-            Some(host) => warn!("cannot reach {host}\n{}", text::LAST_COPY),
+            Some(host) => {
+                warn!("cannot reach {host}\n{}", text::LAST_COPY);
+                said = Some(host.to_string());
+            }
             None => warn!("{}\n{}", told(&e), text::LAST_COPY),
         }
     }
@@ -88,7 +92,7 @@ fn update_with(home: &Home, names: &[&str], input: &mut impl BufRead, tty: bool)
         }
     }
 
-    if let Some(problem) = done.problem() {
+    if let Some(problem) = done.problem(said.as_deref()) {
         bail!("{problem}");
     }
     Ok(())
@@ -188,15 +192,19 @@ impl Upgrades {
         .all(|names| names.is_empty())
     }
 
-    /// The error that ends `boy u` when something could not be done.
-    fn problem(&self) -> Option<String> {
+    /// The error that ends `boy u` when something could not be done. The host `said` was
+    /// named above already.
+    fn problem(&self, said: Option<&str>) -> Option<String> {
         let mut lines = Vec::new();
         if !self.failed.is_empty() {
             lines.push(text::SOME_FAILED.to_string());
         }
         if !self.down.is_empty() {
-            let down: Vec<&str> = self.down.iter().map(String::as_str).collect();
-            lines.push(format!("cannot reach {}", down.join(", ")));
+            let hosts = self.down.iter().map(String::as_str);
+            let down: Vec<&str> = hosts.filter(|host| Some(*host) != said).collect();
+            if !down.is_empty() {
+                lines.push(format!("cannot reach {}", down.join(", ")));
+            }
             lines.push(text::CHECK_NET.to_string());
         }
         (!lines.is_empty()).then(|| lines.join("\n"))
@@ -618,13 +626,22 @@ mod tests {
     #[test]
     fn the_final_error_says_what_to_check() {
         let mut done = Upgrades::default();
-        assert_eq!(done.problem(), None);
+        assert_eq!(done.problem(None), None);
         done.failed = names(&["a"]);
-        assert_eq!(done.problem().as_deref(), Some("some updates failed"));
+        let problem = |done: &Upgrades, said| done.problem(said).unwrap();
+        assert_eq!(problem(&done, None), "some updates failed");
         done.down.insert("x.org".into());
         assert_eq!(
-            done.problem().as_deref(),
-            Some("some updates failed\ncannot reach x.org\ncheck your internet")
+            problem(&done, None),
+            "some updates failed\ncannot reach x.org\ncheck your internet"
+        );
+        // Said when the registry could not be fetched.
+        done.failed.clear();
+        assert_eq!(problem(&done, Some("x.org")), "check your internet");
+        done.down.insert("y.org".into());
+        assert_eq!(
+            problem(&done, Some("x.org")),
+            "cannot reach y.org\ncheck your internet"
         );
     }
 
@@ -1097,7 +1114,7 @@ mod tests {
             for answers in [Some("n\n"), Some("\n"), Some(""), None] {
                 let done = run(&home, &["tool"], answers);
                 assert_eq!((done.kept.len(), done.updated.len()), (1, 0));
-                assert!(done.problem().is_none());
+                assert!(done.problem(None).is_none());
                 assert_eq!(fake::contents(dir.path()), before, "{answers:?}");
             }
         }
@@ -1287,7 +1304,7 @@ mod tests {
         let done = upgraded(&home, &[], &folder, None);
         assert_eq!(done.paused, ["zed 1.0 -> 1.2"]);
         assert!(done.failed.is_empty() && !done.is_fresh());
-        assert_eq!(done.problem(), None);
+        assert_eq!(done.problem(None), None);
         assert_eq!(fake::contents(dir.path()), before);
 
         // It updated itself: that is recorded, and the line goes by the installed version.

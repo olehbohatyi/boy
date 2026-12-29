@@ -532,7 +532,7 @@ boy uses no GitHub API and no tokens. It only follows public links.
 
 All requests, redirects included, must be `https`.
 
-**When the network fails:** a failure that may pass (no connection, a timeout, a busy server answering 5xx or 429) is tried again four times, after 1, 2, 4 and 8 seconds, and boy says so on each try. A server that goes silent for 30 seconds in the middle of an answer counts as a timeout; a slow download that still moves has no limit. A missing file (404) or a refusal is not tried again. If the host still does not answer, boy stops with one line that names it and says to check the internet connection, and does not ask that host again in the same run. Nothing is changed on a failed request.
+**When the network fails:** a failure that may pass (no connection, a timeout, a busy server answering 5xx or 429) is tried again four times, after 1, 2, 4 and 8 seconds. Meanwhile one line on the terminal says so, `cannot reach github.com  again in 4 s (3 of 4)`; it is drawn over itself and gone when the wait ends, like the progress of a download (section 8). A server that goes silent for 30 seconds in the middle of an answer counts as a timeout; a slow download that still moves has no limit. A missing file (404) or a refusal is not tried again. If the host still does not answer, boy stops with one line that names it and says to check the internet connection, and does not ask that host again in the same run. Nothing is changed on a failed request.
 
 **Ctrl+C:** boy ends the step it is in, takes back what is not finished, as after an error, prints `stopped by the user` and exits with 130. What `boy i` and `boy u` finished before stays. At a question it means no. A second Ctrl+C ends boy at once; the next command that changes the home cleans up `temp/`.
 
@@ -646,7 +646,7 @@ to get it back, run
 curl -fsSL https://github.com/olehbohatyi/boy/raw/main/install.sh | sh
 ```
 
-**Several at once:** `boy i` and `boy u` look for up to 8 releases at once and download up to 4 files at once, checksums included. Everything else (questions, unpacking, links, `lock.toml`) is done for one program at a time, as soon as its file is here, so the results come in the order of the downloads. Two versions of one program, `boy i jq jq@1.7.1`, are done in turn. While a question is open no bar is drawn and other messages wait. What a host makes boy wait for is said once, not for each program. After Ctrl+C boy waits at most a second for the downloads to end.
+**Several at once:** `boy i` and `boy u` look for up to 8 releases at once and download up to 4 files at once, checksums included. Everything else (questions, unpacking, links, `lock.toml`) is done for one program at a time, as soon as its file is here, so the results come in the order of the downloads. Two versions of one program, `boy i jq jq@1.7.1`, are done in turn. While a question is open no bar is drawn and other messages wait. A host that makes boy wait has one line, not one for each program. After Ctrl+C boy waits at most a second for the downloads to end.
 
 **A program that lost its files:** `lock.toml` says what should be there, but files can be deleted by hand, and on a new Mac with a copied `lock.toml` there are none yet. boy looks (`scan`) whether the folder in `pkgs/`, or the app, is there, and in `bins/` a link to a file in it for each command. It does not look into the files. `boy l` and `boy u` do this for every program, `boy i <name>` and `boy u <name>` only for those named; `boy r` and `boy s` do not.
 
@@ -753,7 +753,16 @@ remove jq 1.7.1
 remove just 1.58.0
 ```
 
-Without a yes the old versions stay, and the next `boy u` asks again. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site.
+Without a yes the old versions stay, and the next `boy u` asks again. With nothing newer, boy prints `everything is fresh`. If the registry cannot be fetched, boy warns and checks versions against its local copy. A package that fails to update is reported, the others still update, and `boy u` exits with an error. When the network does not answer, each program that could not be checked is a line, `missed jq 1.8.2`, `boy u` does not say that everything is fresh, and it ends with an error that names the site, unless it was named above:
+
+```
+$ boy u
+looking for updates
+cannot reach github.com
+using the last copy
+missed jq 1.8.2
+check your internet
+```
 
 **A kept program:** some programs are kept for good, because newer versions do not work well here, and some only until a bug is fixed. So for each one the user chooses whether to hear about newer versions. After `boy i <name>@<version>` inserted a version, switched to it, took over an app or kept what was there, boy asks; the default is no. The same command for a version that is kept already asks again, which is how to change the answer: when boy tells already, the question is the opposite one, `mute update notice?`, so that Enter leaves everything as it was. A switch to another version keeps the choice too. `boy i <name>` does not ask.
 
