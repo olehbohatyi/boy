@@ -91,7 +91,18 @@ fn say_error(text: &str) {
 fn run(cmd: &str, args: &[&str]) -> Result<()> {
     // The same word given twice counts once; `jq jq@1.7.1` are two wishes, done in turn.
     let mut seen = BTreeSet::new();
-    let args: Vec<&str> = args.iter().copied().filter(|a| seen.insert(*a)).collect();
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| {
+            if cmd == "s" {
+                arg.to_string()
+            } else {
+                small(arg)
+            }
+        })
+        .filter(|arg| seen.insert(arg.clone()))
+        .collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let args = args.as_slice();
     let home = home::Home::discover()?;
     // Held until the command ends: one boy at a time changes the home.
@@ -118,9 +129,24 @@ fn run(cmd: &str, args: &[&str]) -> Result<()> {
     }
 }
 
+/// `arg` with its name in small letters, as every name in the registry is, so `JQ` is
+/// `jq`. A version stays as it is.
+fn small(arg: &str) -> String {
+    match arg.split_once('@') {
+        Some((name, version)) => format!("{}@{version}", name.to_lowercase()),
+        None => arg.to_lowercase(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_in_small_letters_and_a_version_as_it_is() {
+        assert_eq!(small("JQ"), "jq");
+        assert_eq!(small("Copilot-CLI@1.0-RC1"), "copilot-cli@1.0-RC1");
+    }
 
     #[test]
     fn the_help_is_19_characters_wide() {
