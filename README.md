@@ -31,6 +31,8 @@ jq 1.7.1
 clear old versions? [y/N]
 ```
 
+The capital letter is what Enter means, and in `boy` that is always no: nothing changes until you type `y`.
+
 It installs prebuilt programs, command line tools and desktop apps alike, straight from where their authors publish them. Nothing is compiled, and it needs no `sudo`, no account and no token.
 
 I made it for myself and use it on a Mac with an Intel processor, so that is the only ready binary for now. More is planned, see [Under development](#under-development).
@@ -237,7 +239,7 @@ these are left over
 move them to Trash? [y/N]
 ```
 
-Enter means no. With `y` they go to the Trash, so a mistake can be undone.
+With `y` they go to the Trash, so a mistake can be undone.
 
 `boy r boy` asks, and then removes only `boy`: your programs stay and work. The install script brings it back into the same folder.
 
