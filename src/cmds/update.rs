@@ -267,6 +267,10 @@ fn upgrade_all(
                     None => Ask::Nobody,
                 };
                 if job.is_wanted(home, &release.version, ask, &mut done)? {
+                    if insert::put_back(home, &release, Keep::No, &job.entry, folder)? {
+                        job.say_update(&release, true, &mut done);
+                        return Ok(());
+                    }
                     insert::check(home, &release, Some(&job.entry), folder)?;
                     crew.load(id, release);
                 } else if job.miss && !job.relink(home, &mut done)? {
@@ -468,6 +472,11 @@ impl Job {
             return Ok(());
         }
         insert::put(home, release, Keep::No, Some(&self.entry), folder, part)?;
+        self.say_update(release, checked, done);
+        Ok(())
+    }
+
+    fn say_update(&self, release: &Release, checked: bool, done: &mut Upgrades) {
         done.update(format!(
             "{} {} -> {}",
             self.name, self.entry.version, release.version
@@ -476,7 +485,6 @@ impl Job {
         if self.entry.keep.is_on() {
             done!("{}", text::AS_USUAL);
         }
-        Ok(())
     }
 }
 
@@ -1015,9 +1023,15 @@ mod tests {
         // But no link to a command that only the old version has.
         assert!(std::fs::symlink_metadata(home.bins().join("gone")).is_err());
 
+        // `boy u` takes the latest from the disk too.
+        insert::insert(&home, "tool", Some("1.0")).unwrap();
+        update_with(&home, &["tool"], &mut "y\nn\n".as_bytes(), true).unwrap();
+        assert_eq!(web.asked(&fake::file_url("tool", "2.0")), 1);
+        assert_eq!(command(&home, "tool"), "tool 2.0");
+        assert_eq!(entry_of(&home, "tool").keep, Keep::No);
+
         // A folder without the command is not that version: it is downloaded.
-        // Kept now, so the first answer is to update it.
-        update_to("3.0", "y\nn\n");
+        update_to("3.0", "n\n");
         std::fs::remove_dir_all(&old).unwrap();
         std::fs::create_dir(&old).unwrap();
         std::fs::write(old.join("note"), "").unwrap();

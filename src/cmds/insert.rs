@@ -266,30 +266,17 @@ impl Wish {
         }
     }
 
-    /// Switch to the version asked for without the network, when it is still in `pkgs/`
-    /// from before an update. A folder there is whole, since it came in one rename after
-    /// the checks; `false`, and nothing is changed, when files of it are gone since.
+    /// Switch to the version asked for without the network, when it is on the disk.
     fn put_back(&self, home: &Home, folder: &Path) -> Result<bool> {
         let (Some(old), Some(version), false) = (&self.previous, &self.version, self.repair) else {
             return Ok(false);
         };
-        if self.def.main.kind == Kind::App || version == defs::HOME {
-            return Ok(false);
-        }
         let release = Release::of(&self.def, version)?;
-        let dir = home.pkgs().join(&release.name).join(version);
-        if !release
-            .bins
-            .iter()
-            .all(|(_, file)| dir.join(file).is_file())
-            || check_home(&dir, release.home.as_deref(), &release.file).is_err()
-        {
-            return Ok(false);
+        let back = put_back(home, &release, self.keep.clone(), old, folder)?;
+        if back {
+            self.say_switch(home, &release, old);
         }
-        check(home, &release, Some(old), folder)?;
-        switch_to(home, &release, self.keep.clone(), Undo::default())?;
-        self.say_switch(home, &release, old);
-        Ok(true)
+        Ok(back)
     }
 
     fn say_switch(&self, home: &Home, release: &Release, old: &Entry) {
@@ -477,6 +464,33 @@ pub fn put(
         Kind::Cli => put_version(home, release, keep, part),
         Kind::App => bundle::put_app(home, release, keep, old, folder, &part),
     }
+}
+
+/// Put `release` in place without a download, when it is still in `pkgs/` from before an
+/// update or a switch. A folder there is whole, since it came in one rename after the
+/// checks; `false`, and nothing is changed, when files of it are gone since. An app has no
+/// folder there.
+pub fn put_back(
+    home: &Home,
+    release: &Release,
+    keep: Keep,
+    old: &Entry,
+    folder: &Path,
+) -> Result<bool> {
+    let Release { name, version, .. } = release;
+    if release.kind == Kind::App || version == defs::HOME {
+        return Ok(false);
+    }
+    let dir = home.pkgs().join(name).join(version);
+    let there = |(_, file): &(String, PathBuf)| dir.join(file).is_file();
+    if !release.bins.iter().all(there)
+        || check_home(&dir, release.home.as_deref(), &release.file).is_err()
+    {
+        return Ok(false);
+    }
+    check(home, release, Some(old), folder)?;
+    switch_to(home, release, keep, Undo::default())?;
+    Ok(true)
 }
 
 /// Unpack one version into `pkgs/<name>/<version>/`, point the links at it and record it
