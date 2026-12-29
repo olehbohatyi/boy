@@ -82,7 +82,7 @@ pub(super) fn look(home: &Home, def: &Def, path: &Path, ask: bool) -> Result<Min
 /// Take over the app `mine`, with `release` downloaded as `load`: only when it has the
 /// bundle identifier and Team ID of the release's app, and only after a yes. An older app
 /// is replaced by the release; one of the same or a newer version is recorded as it is and
-/// not touched. On any error, or without a yes, `folder` and the lock are left as they were.
+/// not touched. With a no, or on any error, `folder` and the lock are left as they were.
 pub(super) fn take_over(
     home: &Home,
     mine: &Mine,
@@ -125,8 +125,11 @@ pub(super) fn take_over(
         };
         talk::ask(&format!("{question} [y/N] "), false, &mut answers)
     };
+    stop::check()?;
     if !yes {
-        bail!("{}", not_mine(path));
+        // The user's choice, not a failure.
+        done!("{}", text::IN_PLACE);
+        return Ok(());
     }
 
     let keep = if pinned { Keep::Quiet } else { Keep::No };
@@ -456,7 +459,7 @@ mod tests {
         let err = insert_into(&home, "transmission", None, &folder, None).unwrap_err();
         assert!(err.to_string().contains("not inserted by boy"), "{err}");
         let mut no: &[u8] = b"n\n";
-        assert!(insert_into(&home, "transmission", None, &folder, Some(&mut no)).is_err());
+        insert_into(&home, "transmission", None, &folder, Some(&mut no)).unwrap();
         assert_eq!(lock_of(&home), None);
         assert_eq!(apps::version_of(&app, apps::SHORT).unwrap(), "4.1.4");
         assert_eq!(std::fs::read_dir(home.temp()).unwrap().count(), 0);
