@@ -3,14 +3,35 @@
 #
 # Downloads the latest boy release by direct link (no GitHub API), checks it against
 # SHA256SUMS, and lets that boy install itself into the boy home with `boy i boy`.
-# The boy home is $BOY_HOME, else ~/.boy. At the end it offers to add one line to your
-# shell startup file (`source` of <home>/init.sh, which sets PATH); the file is changed
-# only when you answer yes.
+# The boy home is $BOY_HOME, else the one whose bins folder is on PATH, else ~/.boy: boy
+# comes back to the programs it left there. When its bins are not on PATH yet, it offers to
+# add one line to your shell startup file (`source` of <home>/init.sh, which sets PATH);
+# the file is changed only when you answer yes.
 
 set -eu
 
 repo="olehbohatyi/boy"
-home="${BOY_HOME:-$HOME/.boy}"
+
+# The boy home on PATH: a folder with an init.sh that boy wrote, next to its bins.
+home_on_path() {
+    (
+        IFS=:
+        set -f
+        for dir in $PATH; do
+            root=${dir%/bins}
+            [ "$root" != "$dir" ] && [ -f "$root/init.sh" ] || continue
+            case "$(head -n 1 "$root/init.sh")" in
+                "# written by boy"*)
+                    printf '%s' "$root"
+                    break
+                    ;;
+            esac
+        done
+    )
+}
+
+home="${BOY_HOME:-$(home_on_path)}"
+home="${home:-$HOME/.boy}"
 
 # Each argument is a line. Like boy itself: names on a line of their own, and below it
 # phrases of 19 characters.
@@ -66,6 +87,10 @@ latest_tag() {
 # also puts the bins folder on PATH. A release that does not write init.sh yet gets the
 # PATH line instead, so the startup file never points at a file that is not there.
 offer_startup() {
+    # The shell knows it already.
+    case ":$PATH:" in
+        *":$home/bins:"*) return ;;
+    esac
     case "$home" in
         "$HOME"/*) where="\$HOME/${home#"$HOME"/}" ;;
         *) where="$home" ;;
@@ -73,9 +98,6 @@ offer_startup() {
     if [ -f "$home/init.sh" ]; then
         line="source \"$where/init.sh\""
     else
-        case ":$PATH:" in
-            *":$home/bins:"*) return ;;
-        esac
         line="export PATH=\"$where/bins:\$PATH\""
     fi
     case "${SHELL:-}" in
@@ -84,8 +106,13 @@ offer_startup() {
         *) rc="" ;;
     esac
 
-    if [ -n "$rc" ] && [ -f "$rc" ] && grep -qxF "$line" "$rc"; then
-        say "$(show "$rc")" "it is already there" "open a new terminal"
+    # The line may be written in another way, such as `[ -f ... ] && . ...`: what counts is
+    # that a line, not a comment, names the init.sh of this home. A terminal opened before
+    # the line was added does not have it on PATH.
+    named="${home#"$HOME"}/init.sh"
+    if [ -n "$rc" ] && [ -f "$rc" ] &&
+        grep -v '^[[:space:]]*#' "$rc" | grep -qF -e "$line" -e "$named"; then
+        say "it is already there  $(show "$rc")" "open a new terminal"
         return
     fi
 
@@ -130,6 +157,7 @@ main() {
     trap 'exit 130' INT TERM # stop here; the EXIT trap still cleans up
 
     say "downloading boy $version"
+    [ -n "${BOY_HOME:-}" ] || [ "$home" = "$HOME/.boy" ] || say "boy lives elsewhere  $(show "$home")"
     curl -fsSL -o "$tmp/$file" "$base/$file" || fail "cannot download $file" "check your internet"
     curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "cannot download SHA256SUMS" "check your internet"
     (cd "$tmp" && awk -v f="$file" '$2 == f || $2 == "*" f' SHA256SUMS | grep . | shasum -a 256 -c -s) ||
