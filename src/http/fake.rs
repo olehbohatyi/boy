@@ -71,6 +71,7 @@ pub fn answer(
         return next.handle(request);
     }
     let url = request.uri().to_string();
+    let seen = request.headers().get("if-none-match").cloned();
     // The real check comes later, on the way to the network.
     assert!(url.starts_with("https://"), "not https: {url}");
     let reply = with(|web| {
@@ -79,7 +80,16 @@ pub fn answer(
     });
     let respond = |status: u16, body: Body| Ok(Response::builder().status(status).body(body)?);
     match reply.unwrap_or_else(|| panic!("the fake web has no answer for {url}")) {
-        Reply::Data(data) => respond(200, Body::builder().data(data)),
+        // Like GitHub, the mark of a file goes by what is in it.
+        Reply::Data(data) => {
+            let mark = format!("\"{}\"", hex(&data));
+            if seen.is_some_and(|seen| seen == mark.as_str()) {
+                return respond(304, Body::builder().data(""));
+            }
+            Ok(Response::builder()
+                .header("etag", mark)
+                .body(Body::builder().data(data))?)
+        }
         Reply::Moved(to) => Ok(Response::builder()
             .status(302)
             .header("location", to)
@@ -89,6 +99,12 @@ pub fn answer(
         Reply::Cut(data) => respond(200, Body::builder().reader(Cursor::new(data).chain(Broken))),
         Reply::Gone => Err(ureq::Error::HostNotFound),
     }
+}
+
+/// The SHA-256 of `data`.
+fn hex(data: &[u8]) -> String {
+    let sum = Sha256::digest(data);
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The end of a connection that broke.
@@ -134,10 +150,7 @@ impl Web {
 
     /// The release file of `version` holds `data`, and its checksum fits.
     pub fn file(&self, name: &str, version: &str, data: Vec<u8>) {
-        let sum: String = Sha256::digest(&data)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let sum = hex(&data);
         let sums = format!("{sum}  {name}-{version}.tar.gz\n");
         self.on(&file_url(name, version), Reply::Data(data));
         self.on(&sums_url(name, version), Reply::Data(sums.into_bytes()));
