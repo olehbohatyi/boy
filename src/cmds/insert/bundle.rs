@@ -142,7 +142,7 @@ pub(super) fn take_over(
         record_app(home, installed, keep, path)?;
         done!("accept {name} {}{mark}", mine.version);
     }
-    paths::say_others(home, name, &installed.bins);
+    paths::say_others(home, installed);
     if pinned {
         ask_tell(home, name, Some(answers))?;
     }

@@ -5,21 +5,24 @@ use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::defs::Kind;
 use crate::home::Home;
+use crate::rels::Release;
 use crate::talk::show;
 use crate::text;
 
-/// Say which commands of `name`, just inserted, are in another folder of `PATH` too.
-pub fn say_others(home: &Home, name: &str, bins: &[(String, PathBuf)]) {
+/// Say which commands of `release`, just put in place, are in another folder of `PATH`
+/// too: a line for each folder.
+pub fn say_others(home: &Home, release: &Release) {
     let Some(path) = std::env::var_os("PATH") else {
         return;
     };
-    let commands: Vec<&str> = bins.iter().map(|(command, _)| command.as_str()).collect();
-    let found = others(&home.bins(), &commands, &path);
+    let commands: Vec<&str> = release.bins.iter().map(|(c, _)| c.as_str()).collect();
+    let found = by_folder(others(&home.bins(), &commands, &path));
     if found.is_empty() {
         return;
     }
-    if let Some(line) = runs_as(name, &commands, &found) {
+    if let Some(line) = runs_as(&release.name, release.kind, &commands, &found) {
         note!("{line}");
     }
     let (first, later): (Vec<Other>, Vec<Other>) = found.into_iter().partition(|o| o.first);
@@ -43,16 +46,34 @@ struct Other {
     dir: PathBuf,
     /// The folder comes before `bins/`, so its command is the one that runs.
     first: bool,
+    /// How many more commands of the program are in the folder.
+    more: usize,
 }
 
-/// How the commands in `found` belong to the program, when their names do not tell.
-fn runs_as(name: &str, commands: &[&str], found: &[Other]) -> Option<String> {
-    let strange: Vec<&str> = found
-        .iter()
-        .map(|other| other.command.as_str())
-        .filter(|command| *command != name)
-        .collect();
-    let how = if commands.contains(&name) {
+/// One for each folder: its first command stands for the rest. A JDK has 12 commands, and
+/// macOS has something in `/usr/bin` for each of them.
+fn by_folder(found: Vec<Other>) -> Vec<Other> {
+    let mut folders: Vec<Other> = Vec::new();
+    for other in found {
+        match folders.iter_mut().find(|folder| folder.dir == other.dir) {
+            Some(folder) => folder.more += 1,
+            None => folders.push(other),
+        }
+    }
+    folders
+}
+
+/// How the commands in `found` belong to the program, when their names do not tell. An app
+/// is opened by itself, so a command is something it has besides.
+fn runs_as(name: &str, kind: Kind, commands: &[&str], found: &[Other]) -> Option<String> {
+    let mut strange: Vec<&str> = Vec::new();
+    for other in found {
+        let command = other.command.as_str();
+        if command != name && !strange.contains(&command) {
+            strange.push(command);
+        }
+    }
+    let how = if kind == Kind::App || commands.contains(&name) {
         "also has"
     } else {
         "runs as"
@@ -60,11 +81,17 @@ fn runs_as(name: &str, commands: &[&str], found: &[Other]) -> Option<String> {
     (!strange.is_empty()).then(|| format!("{name} {how} {}", strange.join(", ")))
 }
 
-/// A line for each command.
+/// A line for each folder.
 fn said(others: &[Other]) -> String {
     let lines: Vec<String> = others
         .iter()
-        .map(|other| format!("another {} is in {}", other.command, show(&other.dir)))
+        .map(|other| {
+            let more = match other.more {
+                0 => String::new(),
+                more => format!(" (+{more})"),
+            };
+            format!("another {} is in {}{more}", other.command, show(&other.dir))
+        })
         .collect();
     lines.join("\n")
 }
@@ -94,6 +121,7 @@ fn others(bins: &Path, commands: &[&str], path: &OsStr) -> Vec<Other> {
             command: command.to_string(),
             dir: dir.clone(),
             first: i < at,
+            more: 0,
         })
     };
     commands.iter().filter_map(other).collect()
@@ -138,6 +166,7 @@ mod tests {
                 command: command.into(),
                 dir: root.join("after"),
                 first,
+                more: 0,
             })
         };
         let commands = ["git", "scalar"];
@@ -163,28 +192,49 @@ mod tests {
     }
 
     #[test]
-    fn it_is_said_with_the_folder_and_whose_command_it_is() {
-        let other = |command: &str| Other {
-            command: command.into(),
-            dir: "/usr/bin".into(),
-            first: false,
+    fn a_folder_is_said_once_with_whose_command_it_is() {
+        // Each command and the folder it is in too.
+        let line = |name: &str, kind, commands: &[&str], found: &[(&str, &str)]| {
+            let found = found.iter().map(|(command, dir)| Other {
+                command: command.to_string(),
+                dir: dir.into(),
+                first: false,
+                more: 0,
+            });
+            let found = by_folder(found.collect());
+            let mut lines: Vec<String> = Vec::new();
+            lines.extend(runs_as(name, kind, commands, &found));
+            lines.push(said(&found));
+            lines.join("\n")
         };
+        let usr = "/usr/bin";
+        let cli = Kind::Cli;
         assert_eq!(
-            said(&[other("git"), other("scalar")]),
-            "another git is in /usr/bin\nanother scalar is in /usr/bin"
-        );
-        let line = |name, commands: &[&str], found: &[&str]| {
-            let found: Vec<Other> = found.iter().map(|command| other(command)).collect();
-            runs_as(name, commands, &found)
-        };
-        assert_eq!(line("git", &["git", "scalar"], &["git"]), None);
-        assert_eq!(
-            line("git", &["git", "scalar"], &["git", "scalar"]).unwrap(),
-            "git also has scalar"
+            line("git", cli, &["git", "scalar"], &[("git", usr)]),
+            "another git is in /usr/bin"
         );
         assert_eq!(
-            line("ripgrep", &["rg"], &["rg"]).unwrap(),
-            "ripgrep runs as rg"
+            line("ripgrep", cli, &["rg"], &[("rg", usr)]),
+            "ripgrep runs as rg\nanother rg is in /usr/bin"
+        );
+        let jdk = ["java", "javac", "jar"];
+        assert_eq!(
+            line("jdk", cli, &jdk, &jdk.map(|command| (command, usr))),
+            "jdk runs as java\nanother java is in /usr/bin (+2)"
+        );
+        let python = ["python3", "python", "pip3"];
+        assert_eq!(
+            line("python", cli, &python, &[("python3", usr), ("pip3", usr)]),
+            "python also has python3\nanother python3 is in /usr/bin (+1)"
+        );
+        // Two folders, and an app.
+        assert_eq!(
+            line("jdk", cli, &jdk, &[("java", "/a"), ("javac", "/b")]),
+            "jdk runs as java, javac\nanother java is in /a\nanother javac is in /b"
+        );
+        assert_eq!(
+            line("vscode", Kind::App, &["code"], &[("code", usr)]),
+            "vscode also has code\nanother code is in /usr/bin"
         );
     }
 }
