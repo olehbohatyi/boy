@@ -1,16 +1,39 @@
 //! Where a program's version comes from: a GitHub tag or a page read with `[vers]`. Each
 //! source finds the latest release and checks that a pinned one exists.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use crate::defs::{self, Def};
 use crate::http;
 use crate::rels::Release;
 use crate::text;
-use crate::vers::Vers;
+use crate::vers::{Form, Vers};
 
 mod github;
 pub use github::{download_url, files_url, shown_sum};
+
+/// The error for a version that was not released. The phrases are the same for every
+/// program, and what differs stands to the right of them, so it needs no line above that
+/// says which program failed.
+#[derive(Debug)]
+pub struct NoRelease {
+    /// What was asked for, such as `git@2.98.0`.
+    asked: String,
+    /// The version of the latest release, when it could be found.
+    latest: Option<String>,
+}
+
+impl std::fmt::Display for NoRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "{}  {}", text::NOT_FOUND, self.asked)?;
+        match &self.latest {
+            Some(latest) => write!(f, "{}  {latest}", text::LAST_ONE),
+            None => f.write_str(text::OTHER_VERSION),
+        }
+    }
+}
+
+impl std::error::Error for NoRelease {}
 
 #[derive(Debug, Clone, Copy)]
 pub enum Source<'a> {
@@ -56,20 +79,19 @@ impl<'a> Source<'a> {
                 let tag = def.tag_pattern().tag(version);
                 github::tag_exists(&def.main.repo, &tag)?
             }
+            // A version of another form has no link to look at.
             Self::Site(vers) => {
-                if let Some(form) = &vers.form
-                    && form.split(version).is_none()
-                {
-                    bail!(
-                        "{name} has no release {version}\nits versions look like {}",
-                        form.text()
-                    );
-                }
-                http::exists(&release.link)?
+                let fits = |form: &Form| form.split(version).is_some();
+                vers.form.as_ref().is_none_or(fits) && http::exists(&release.link)?
             }
         };
         if !found {
-            bail!("{name} has no release {version}\n{}", text::OTHER_VERSION);
+            return Err(NoRelease {
+                asked: format!("{name}@{version}"),
+                // Only a hint: without it the version is still not there.
+                latest: self.latest(def).ok(),
+            }
+            .into());
         }
         Ok(())
     }
@@ -106,6 +128,23 @@ mod tests {
     fn an_empty_repo_is_a_missing_one() {
         let err = read("").unwrap_err().to_string();
         assert!(err.contains("`repo` is missing"), "{err}");
+    }
+
+    #[test]
+    fn a_version_that_was_not_released_is_said_with_the_last_one() {
+        let said = |latest: Option<&str>| {
+            let asked = "git@2.98.0".to_string();
+            let latest = latest.map(String::from);
+            NoRelease { asked, latest }.to_string()
+        };
+        assert_eq!(
+            said(Some("2.98.0-1")),
+            "release isn't found  git@2.98.0\nthe last release is  2.98.0-1"
+        );
+        assert_eq!(
+            said(None),
+            "release isn't found  git@2.98.0\ntry another version"
+        );
     }
 
     #[test]

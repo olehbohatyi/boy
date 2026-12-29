@@ -1408,13 +1408,25 @@ mod tests {
         let (dir, home) = home_with("tool");
         let web = Web::new();
         let tag = "https://github.com/fake/tool/releases/tag/9.9";
+        web.release("tool", "1.1");
         web.on(tag, Reply::Status(404));
         let before = fake::contents(dir.path());
 
         let err = insert(&home, "tool", Some("9.9")).unwrap_err().to_string();
 
-        assert!(err.contains("no release 9.9"), "{err}");
+        assert_eq!(
+            err,
+            "release isn't found  tool@9.9\nthe last release is  1.1"
+        );
         assert_eq!(fake::contents(dir.path()), before);
+
+        // The last one is only a hint.
+        web.on(
+            "https://github.com/fake/tool/releases/latest",
+            Reply::Status(404),
+        );
+        let err = insert(&home, "tool", Some("9.9")).unwrap_err().to_string();
+        assert_eq!(err, "release isn't found  tool@9.9\ntry another version");
     }
 
     /// The fallback in `install`: a home without `defs/` fetches the registry first.
@@ -1481,7 +1493,8 @@ mod tests {
 
         // A missing version is explained and changes nothing.
         let err = insert(&home, "jq", Some("0.0.0")).unwrap_err();
-        assert!(err.to_string().contains("no release 0.0.0"), "{err}");
+        let said = "release isn't found  jq@0.0.0\nthe last release is  ";
+        assert!(err.to_string().starts_with(said), "{err}");
         assert_eq!(
             Lock::load(&home.lock()).unwrap().pkgs["jq"].version,
             "1.8.2"
