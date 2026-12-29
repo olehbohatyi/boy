@@ -266,14 +266,18 @@ impl Wish {
         }
     }
 
-    /// Switch to the version asked for without the network, when it is on the disk.
+    /// Switch to the version asked for, or repair an app, without the network, when it is
+    /// on the disk.
     fn put_back(&self, home: &Home, folder: &Path) -> Result<bool> {
-        let (Some(old), Some(version), false) = (&self.previous, &self.version, self.repair) else {
+        let (Some(old), Some(version)) = (&self.previous, &self.version) else {
             return Ok(false);
         };
         let release = Release::of(&self.def, version)?;
         let back = put_back(home, &release, self.keep.clone(), old, folder)?;
-        if back {
+        if back && self.repair {
+            done!("repair {}{}", release.title(), self.keep.mark());
+            path::say_others(home, &release);
+        } else if back {
             self.say_switch(home, &release, old);
         }
         Ok(back)
@@ -468,8 +472,8 @@ pub fn put(
 
 /// Put `release` in place without a download, when it is still in `pkgs/` from before an
 /// update or a switch. A folder there is whole, since it came in one rename after the
-/// checks; `false`, and nothing is changed, when files of it are gone since. An app has no
-/// folder there.
+/// checks; `false`, and nothing is changed, when files of it are gone since. Of an app
+/// the release file is there.
 pub fn put_back(
     home: &Home,
     release: &Release,
@@ -478,8 +482,11 @@ pub fn put_back(
     folder: &Path,
 ) -> Result<bool> {
     let Release { name, version, .. } = release;
-    if release.kind == Kind::App || version == defs::HOME {
+    if version == defs::HOME {
         return Ok(false);
+    }
+    if release.kind == Kind::App {
+        return bundle::put_back(home, release, keep, old, folder);
     }
     let dir = home.pkgs().join(name).join(version);
     let there = |(_, file): &(String, PathBuf)| dir.join(file).is_file();

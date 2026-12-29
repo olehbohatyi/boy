@@ -46,7 +46,7 @@ cargo test -- --ignored   # tests that hit the network
 - `src/sync.rs`: the local registry copy, refreshed from this repository's archive by direct link, only when it changed (`defs/mark` holds its `ETag`).
 - `src/undo.rs`: the undo guard: each step records how to take it back, and an early return takes them all back.
 - `src/cmds.rs`, `src/cmds/`: the commands `insert`, `listed`, `remove`, `search`, `update`; `for_each` in `cmds.rs` does several names of one command.
-  - `src/cmds/insert/bundle.rs`: the app side of `insert`: placing, recording and taking over an app.
+  - `src/cmds/insert/bundle.rs`: the app side of `insert`: placing, recording and taking over an app, and keeping its release file in `pkgs/`.
 - `defs/`: the registry, one TOML file per program.
 - `docs/example.toml`: every key of a definition on a made-up program; a test reads it, so a new key goes there too.
 - `install.sh`: the first install (POSIX sh), served raw from `main`; it is the only place that may touch a shell startup file, and only after the user says yes.

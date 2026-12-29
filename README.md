@@ -222,6 +222,7 @@ Desktop apps work the same way: `boy i zed` puts `Zed.app` into `/Applications`,
 
   An app from Homebrew or the App Store is left alone, and `boy` tells you who owns it.
 - **Updated itself?** Fine. `boy u` sees the new version and only corrects its record.
+- **Going back.** `boy` keeps the `.dmg` or `.zip` of each version, so `boy i zed@1.32.0` needs no download when you had that version. After an update `boy u` offers to clear the old ones; it asks each time until you say `y`.
 - **Running?** Before an update or a removal `boy` asks you to quit the app, and changes nothing until then.
 - **Deleted by hand?** `boy i zed` puts it back.
 
