@@ -73,7 +73,7 @@ boy i [name]@[vers]
 |---|---|
 | `boy i jq` | install the latest version |
 | `boy i jq just fd` | install several programs |
-| `boy i jq@1.7.1` | install this version, or switch to it, and keep it |
+| `boy i jq@1.7.1` | install this version, or switch to it, and keep it; an old one that is still there needs no download |
 | `boy r jq just` | remove programs, then ask once about their settings and caches |
 | `boy l` | show what is installed, and what has lost its files |
 | `boy s` | show every program there is |

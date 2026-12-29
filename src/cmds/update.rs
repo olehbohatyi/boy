@@ -983,6 +983,43 @@ mod tests {
         assert_eq!(command(&home, "tool"), "tool 2.0");
     }
 
+    #[test]
+    fn an_old_version_comes_back_without_the_network_when_it_is_whole() {
+        let web = Web::new();
+        let (_d, home) = home_with(&web, &["tool"]);
+        let asked = || {
+            let urls = [fake::file_url("tool", "1.0"), fake::sums_url("tool", "1.0")];
+            urls.map(|url| web.asked(&url))
+        };
+        let update_to = |version: &str, answers: &str| {
+            web.release("tool", version);
+            update_with(&home, &["tool"], &mut answers.as_bytes(), true).unwrap();
+            assert_eq!(command(&home, "tool"), format!("tool {version}"));
+        };
+        let old = home.pkgs().join("tool").join("1.0");
+
+        update_to("2.0", "n\n");
+        insert::insert(&home, "tool", Some("1.0")).unwrap();
+
+        assert_eq!(asked(), [1, 1], "only the first insert");
+        assert_eq!(command(&home, "tool"), "tool 1.0");
+        let entry = entry_of(&home, "tool");
+        assert_eq!((entry.version.as_str(), entry.keep), ("1.0", Keep::Quiet));
+        assert!(!home.pkgs().join("tool").join("2.0").exists());
+
+        // A folder without the command is not that version: it is downloaded.
+        // Kept now, so the first answer is to update it.
+        update_to("3.0", "y\nn\n");
+        std::fs::remove_dir_all(&old).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("note"), "").unwrap();
+        insert::insert(&home, "tool", Some("1.0")).unwrap();
+
+        assert_eq!(asked(), [2, 2]);
+        assert_eq!(command(&home, "tool"), "tool 1.0");
+        assert!(!old.join("note").exists());
+    }
+
     const LATEST: &str = "https://github.com/fake/tool/releases/latest";
 
     fn keep(home: &Home, name: &str, keep: Keep) {
