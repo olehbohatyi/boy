@@ -641,6 +641,16 @@ check bins in conda.toml
 nothing has changed
 ```
 
+When no program of boy has it, a file somebody put into `bins/` is in the way, and the definition is right:
+
+```
+$ boy i fzf
+fzf has a command fzf
+it is taken by ~/.boy/bins/fzf
+move it, then retry
+nothing has changed
+```
+
 **The same command in another folder:** macOS or another package manager may have a command of the same name, and a shell remembers where it found a command it ran before. So after an insert, or taking over an app, boy looks through `PATH` and names the first other folder that has it. It changes nothing there. When the command has another name than the program, a line says whose it is.
 
 ```
