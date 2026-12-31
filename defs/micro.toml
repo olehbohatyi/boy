@@ -1,0 +1,13 @@
+[main]
+name = "micro"
+info = "Easy terminal text editor with mouse and Ctrl keys"
+repo = "micro-editor/micro"
+bins = ["micro"]
+sums = "{file}.sha"
+
+[data]
+dirs = ["~/.config/micro"]
+
+[plat]
+macos-amd64 = { file = "micro-{version}-osx.tar.gz", path = "micro-{version}/micro" }
+macos-arm64 = { file = "micro-{version}-macos-arm64.tar.gz", path = "micro-{version}/micro" }
