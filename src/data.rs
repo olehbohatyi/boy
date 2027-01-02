@@ -25,7 +25,9 @@ impl Data {
         if self.dirs.is_empty() {
             bail!("`dirs` is empty (check `dirs`)");
         }
-        self.dirs.iter().try_for_each(|path| check_path(path))?;
+        self.dirs
+            .iter()
+            .try_for_each(|path| check_path(path, "dirs"))?;
         // Moving a folder takes what is inside it along, so a path that is listed twice or
         // lies inside another listed path says the same thing twice.
         for (i, a) in self.dirs.iter().enumerate() {
@@ -39,12 +41,12 @@ impl Data {
     }
 }
 
-/// A path of a definition is text that ends up in a deletion, so it is very plain:
-/// `~/` and then at least two names, none of them `.`, `..` or empty, and no pattern or
-/// variable characters.
-fn check_path(path: &str) -> Result<()> {
+/// A path of a definition is text that ends up in a deletion, or in `init.sh` for
+/// `[init] path`, so it is very plain: `~/` and then at least two names, none of them
+/// `.`, `..` or empty, and no pattern or variable characters. `key` is where it stands.
+pub fn check_path(path: &str, key: &str) -> Result<()> {
     let Some(rest) = path.strip_prefix("~/") else {
-        bail!("`{path}` must start with `~/` (check `dirs`)");
+        bail!("`{path}` must start with `~/` (check `{key}`)");
     };
     let parts: Vec<&str> = rest.split('/').collect();
     let names = parts
@@ -52,10 +54,12 @@ fn check_path(path: &str) -> Result<()> {
         .all(|p| !p.is_empty() && *p != "." && *p != "..");
     let plain = !rest.contains(|c: char| c.is_control() || "*?[]{}$`\\".contains(c));
     if !names || !plain {
-        bail!("`{path}` must be plain names with no `.`, `..`, pattern or variable (check `dirs`)");
+        bail!(
+            "`{path}` must be plain names with no `.`, `..`, pattern or variable (check `{key}`)"
+        );
     }
     if parts.len() < 2 {
-        bail!("`{path}` is too shallow: it needs at least two names below `~/` (check `dirs`)");
+        bail!("`{path}` is too shallow: it needs at least two names below `~/` (check `{key}`)");
     }
     Ok(())
 }
@@ -235,7 +239,7 @@ mod tests {
             "~/Library/Application Support/Zed",
             "~/a/b.plist",
         ] {
-            check_path(ok).unwrap();
+            check_path(ok, "dirs").unwrap();
         }
         for bad in [
             "",
@@ -260,7 +264,7 @@ mod tests {
             "~/a/\\b",
             "~other/a/b",
         ] {
-            assert!(check_path(bad).is_err(), "{bad:?} must be refused");
+            assert!(check_path(bad, "dirs").is_err(), "{bad:?} must be refused");
         }
         assert!(dirs(&[]).check().is_err());
     }

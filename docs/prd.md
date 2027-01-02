@@ -383,7 +383,7 @@ Neither has code for one program. A program whose version neither gives is not a
 
 ### 6.4 Per-program setup
 
-Some programs need more than a command in `bins/`: a variable (`JAVA_HOME` for `jdk`) or a line the shell runs at startup (`starship`, `zoxide`, `fzf`).
+Some programs need more than a command in `bins/`: a variable (`JAVA_HOME` for `jdk`), a folder in `PATH` (programs that install commands themselves, such as `coursier`), or a line the shell runs at startup (`starship`, `zoxide`, `fzf`).
 
 A definition declares this in an optional `[init]` table, for `cli` programs only. It describes; there are no install scripts.
 
@@ -391,6 +391,7 @@ A definition declares this in an optional `[init]` table, for `cli` programs onl
 |---|---|
 | `home` | The program's home folder inside the package, the one variables like `JAVA_HOME` point to, for example `jdk-{version}.jdk/Contents/Home`. Default: the version folder itself. |
 | `envs` | Environment variables to set. A value is plain text and may use `{home}`. |
+| `path` | Folders for the end of `PATH`, each starting with `~/`: where the program puts the commands it installs itself. |
 | `eval` | One command of the program itself whose output the shell runs at startup. It may use `{shell}` (`zsh` or `bash`). |
 | `note` | Message printed after insert. |
 
@@ -399,6 +400,10 @@ A definition declares this in an optional `[init]` table, for `cli` programs onl
 [init]
 home = "jdk-{version}.jdk/Contents/Home"
 envs = { JAVA_HOME = "{home}" }
+
+# coursier
+[init]
+path = ["~/Library/Application Support/Coursier/bin"]
 
 # zoxide
 [init]
@@ -423,6 +428,10 @@ case ":$PATH:" in
   *":$boy_home/bins:"*) ;;
   *) export PATH="$boy_home/bins:$PATH" ;;
 esac
+case ":$PATH:" in
+  *":$HOME/Library/Application Support/Coursier/bin:"*) ;;
+  *) export PATH="$PATH:$HOME/Library/Application Support/Coursier/bin" ;;
+esac
 
 export JAVA_HOME="$boy_home/pkgs/jdk/home"
 eval "$("$boy_home/bins/starship" init "$boy_shell")"
@@ -435,7 +444,7 @@ unset boy_shell boy_home
 - `PATH` comes first (added once, however often the file is read), then the variables, then the `eval` lines, each in the order of program names.
 - boy rewrites it on insert, update and remove, from `lock.toml` and the local definitions. It is written in `temp/` and moved onto `init.sh` in one rename. Removing a program therefore removes its setup. The file is never deleted, so the line that reads it never fails.
 - **All or nothing:** the `home` link and `init.sh` change in the same step as the links in `bins/` and `lock.toml`. If any of them cannot be written, all are left as they were and the insert, update or remove fails.
-- `boy u` also rewrites it at the end, whatever it updated, so it exists after an update by a boy that did not write it yet. A program whose definition got `[init]` after it was inserted has no `home` link: `boy u` makes it for the installed version, and warns if that version has no such folder (then the program is inserted again). Its variables are left out until the link exists. An `eval` line needs no link.
+- `boy u` also rewrites it at the end, whatever it updated, so it exists after an update by a boy that did not write it yet. A program whose definition got `[init]` after it was inserted has no `home` link: `boy u` makes it for the installed version, and warns if that version has no such folder (then the program is inserted again). Its variables are left out until the link exists. An `eval` line and a `path` folder need no link.
 - **It works at once:** there is no question per program. Inserting `starship` changes the prompt in the next terminal.
 
 **The one line in the shell startup file** is `source "$HOME/.boy/init.sh"` (or the path of the boy home). `install.sh` adds it instead of the `PATH` line, after asking, to `~/.zshrc` for zsh or `~/.bash_profile` for bash. Other shells are not supported: the `PATH` line is printed for them. boy itself never edits shell startup files: when it creates `init.sh` for the first time, for example after updating from an older boy, it prints the line for the user to add in place of the old `PATH`, `JAVA_HOME`, `starship init` and `zoxide init` lines.
@@ -444,7 +453,9 @@ unset boy_shell boy_home
 
 - `eval` starts with one of the program's own `bins`, which boy runs by its path in `bins/`. Its arguments are plain words; `{shell}` is the only placeholder, and shell syntax (quotes, `$`, `;`, `|`, `&`, redirects, new lines) is refused.
 - A variable name is letters, digits and `_`, and is not `PATH`. Two registry definitions may not set the same variable.
-- No extra `PATH` folders and no aliases: nothing needs the first, and aliases are the user's own.
+- `eval` is only for a program that works inside the shell itself (a prompt, keys, `cd`). A program that installs others gets `path` and no `eval`: nothing of it runs when a terminal opens.
+- A `path` folder is plain names below `~/`, at least two, as in `[data]` (section 6.6), and has no `"` or `:`. It goes to the end of `PATH`, so a command in it never hides one of boy or of the system. Programs may share a folder; it is added once.
+- No aliases: they are the user's own.
 - One version of a program at a time, so there is nothing to choose between two JDKs yet.
 
 **Older boy:** boy 0.8.0 and older reject unknown keys, so they cannot read a definition with `[init]` (`jdk`, `starship`, `zoxide`, `fzf`): they report `bad definition` until `boy u boy` has run.

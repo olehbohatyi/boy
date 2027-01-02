@@ -42,6 +42,7 @@ form = "{train}+{build}"                             # [optional] the parts of a
 [init]                                          # [optional]
 home = "example-{version}"                      # [optional] a folder in the package, {home} below
 envs = { EXAMPLE_HOME = "{home}" }              # [optional] environment variables
+path = ["~/.example/bin"]                       # [optional] folders for the end of PATH: the commands it installs itself
 eval = "example init {shell}"                   # [optional] a command whose output the shell runs
 note = "run `example login` to get started"     # [optional] printed after the install
 

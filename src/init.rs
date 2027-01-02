@@ -35,6 +35,7 @@ const TAIL: &str = "\nunset boy_shell boy_home\n";
 
 /// The text of `init.sh` for the programs in `lock`.
 pub fn render(home: &Home, lock: &Lock) -> Result<String> {
+    let mut dirs: Vec<String> = Vec::new();
     let mut envs = String::new();
     let mut evals = String::new();
     for (name, entry) in &lock.pkgs {
@@ -48,6 +49,12 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
         let Some(init) = &def.init else {
             continue;
         };
+        for path in &init.path {
+            // Two programs may share a folder, such as `~/.local/bin`.
+            if !dirs.contains(path) {
+                dirs.push(path.clone());
+            }
+        }
         if !init.envs.is_empty() {
             let at = home.pkgs().join(name).join(defs::HOME);
             if std::fs::symlink_metadata(at).is_err() {
@@ -68,6 +75,9 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
         }
     }
     let mut text = String::from(HEAD);
+    for dir in &dirs {
+        text.push_str(&path_lines(dir));
+    }
     if !envs.is_empty() || !evals.is_empty() {
         text.push('\n');
     }
@@ -75,6 +85,13 @@ pub fn render(home: &Home, lock: &Lock) -> Result<String> {
     text.push_str(&evals);
     text.push_str(TAIL);
     Ok(text)
+}
+
+/// One `path` of a definition, for the end of `PATH`: a command there never hides one of
+/// boy or of the system. `parse` has checked that it is `~/` and plain names.
+fn path_lines(path: &str) -> String {
+    let dir = path.replacen('~', "$HOME", 1);
+    format!("case \":$PATH:\" in\n  *\":{dir}:\"*) ;;\n  *) export PATH=\"$PATH:{dir}\" ;;\nesac\n")
 }
 
 /// One `eval` of a definition. `parse` has checked that the command is the program's own
@@ -350,6 +367,52 @@ mod tests {
             .unwrap();
         let path = String::from_utf8(out.stdout).unwrap();
         assert_eq!(path.matches("/bins").count(), 1, "{path}");
+    }
+
+    #[test]
+    fn folders_of_a_program_go_to_the_end_of_path_once_and_leave_with_it() {
+        let shared = "[init]\npath = [\"~/.local/bin\"]";
+        let (dir, home, mut lock) = home_with(&[
+            (
+                "cs",
+                "[init]\npath = [\"~/Library/Application Support/Coursier/bin\"]",
+            ),
+            ("uv", shared),
+            ("uw", shared),
+        ]);
+        // A folder needs no home link, unlike a variable.
+        std::fs::remove_file(home.pkgs().join("cs").join("home")).unwrap();
+        prepare(&home, &lock).unwrap().commit().unwrap();
+        let user = dir.path().join("my user");
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            let out = Command::new(shell)
+                .args(if shell.ends_with("zsh") {
+                    vec!["-f", "-c"]
+                } else {
+                    vec!["--norc", "--noprofile", "-c"]
+                })
+                .arg(format!(
+                    "source '{0}'; source '{0}'; echo \"$PATH\"",
+                    home.init().display()
+                ))
+                .env("HOME", &user)
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            let path = String::from_utf8(out.stdout).unwrap();
+            let user = user.display();
+            assert!(
+                path.trim_end().ends_with(&format!(
+                    "/bins:/usr/bin:/bin:{user}/Library/Application Support/Coursier/bin:{user}/.local/bin"
+                )),
+                "{shell}: {path}"
+            );
+        }
+
+        lock.pkgs.remove("cs");
+        let text = render(&home, &lock).unwrap();
+        assert!(!text.contains("Coursier"), "{text}");
+        assert!(text.contains("$HOME/.local/bin"), "{text}");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use anyhow::{Context, Result, bail};
 
 use super::{Bin, Def, Init, Kind, Plat, TagPattern, check_name, is_inside};
+use crate::data::check_path;
 use crate::sums::Sums;
 
 impl Def {
@@ -238,6 +239,13 @@ impl Init {
                 |c: char| c.is_control() || matches!(c, '"' | '$' | '`' | '\\' | '{' | '}');
             if rest.contains(shell_syntax) {
                 bail!("`{name}` must be plain text, with `{{home}}` only (check `envs`)");
+            }
+        }
+        for path in &self.path {
+            check_path(path, "path")?;
+            // It stands in double quotes, and `:` separates the folders of `PATH`.
+            if path.contains(['"', ':']) {
+                bail!("`{path}` cannot be a folder of `PATH` (check `path`)");
             }
         }
         if let Some(eval) = &self.eval {
@@ -484,6 +492,14 @@ mod tests {
             ("envs = { A = 'a\"b' }", "plain text"),
             ("envs = { A = \"a\\nb\" }", "plain text"),
             ("envs = { A = \"{version}\" }", "plain text"),
+            ("path = [\"/usr/local/bin\"]", "check `path`"),
+            ("path = [\"~/bin\"]", "check `path`"),
+            ("path = [\"~/.x/../bin\"]", "check `path`"),
+            ("path = [\"~/.x/$(id)\"]", "check `path`"),
+            ("path = ['~/.x/`id`']", "check `path`"),
+            ("path = ['~/.x/a\"b']", "check `path`"),
+            ("path = [\"~/.x/a:b\"]", "check `path`"),
+            ("path = [\"~/.x/a\\nb\"]", "check `path`"),
             ("eval = \"\"", "`bins`"),
             ("eval = \"rm -rf x\"", "`bins`"),
             ("eval = \"./x\"", "`bins`"),
