@@ -76,6 +76,10 @@ pub struct Init {
     /// Environment variables to set; a value may use `{home}`.
     #[serde(default)]
     pub envs: BTreeMap<String, String>,
+    /// Folders for the end of `PATH`, each starting with `~/`: where the program puts the
+    /// commands it installs itself.
+    #[serde(default)]
+    pub path: Vec<String>,
     /// One command of the program whose output the shell runs; may use `{shell}`.
     pub eval: Option<String>,
     /// Printed after insert.
@@ -812,11 +816,16 @@ mod tests {
         let def = with_init(
             "home = \"jdk-{version}.jdk/Contents/Home\"\n\
              envs = { JAVA_HOME = \"{home}\", _X2 = \"{home}/lib\" }\n\
+             path = [\"~/.x/bin\", \"~/Library/Application Support/X/bin\"]\n\
              eval = \"x init {shell} --cmd=cd\"\nnote = \"open a new terminal\"",
         )
         .unwrap();
         let init = def.init.unwrap();
         assert_eq!(init.envs["JAVA_HOME"], "{home}");
+        assert_eq!(
+            init.path,
+            ["~/.x/bin", "~/Library/Application Support/X/bin"]
+        );
         assert_eq!(init.eval.as_deref(), Some("x init {shell} --cmd=cd"));
         // The other command and `{shell}` inside a word, as fzf needs.
         with_init("eval = \"xx --{shell}\"").unwrap();
